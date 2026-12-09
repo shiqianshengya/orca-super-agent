@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { decide, hasVerification, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
@@ -201,8 +201,22 @@ export class Store {
     if (!goal.trim() || goal.length > 12000) throw new Error('任务描述应为 1 到 12000 个字符。');
     const plan = parseTaskPlan(goal) ?? inferTaskPlan(goal);
     if (plan && options.requiresGitHub) throw new Error('GitHub 建仓请作为独立任务提交。');
+    const { requestId } = options;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9:_-]{8,100}$/.test(requestId))) {
+      throw new Error('提交标识需为 8 至 100 个字母、数字、冒号、下划线或连字符。');
+    }
+    const receipt = requestId && `submit:${requestId}`;
+    const fingerprint = receipt && createHash('sha256').update(JSON.stringify([goal, Boolean(options.requiresGitHub)])).digest('hex');
     return this.transaction(() => {
+      if (receipt) {
+        const stored = this.db.prepare('SELECT task_id, payload FROM events WHERE dedupe = ?').get(receipt);
+        if (stored) {
+          if (JSON.parse(stored.payload).fingerprint !== fingerprint) throw new Error('此提交标识已有不同内容。');
+          return this.get(stored.task_id);
+        }
+      }
       const parent = this.insertTask(plan?.goal ?? goal, false, options);
+      if (receipt) this.event(parent.id, 'submission_received', { fingerprint }, receipt);
       return plan ? this.writePlan(parent, plan) : parent;
     });
   }

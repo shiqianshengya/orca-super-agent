@@ -13,7 +13,8 @@ const tool = (name, description, properties, required = Object.keys(properties))
   name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
 const tools = [
-  tool('submit_task', '向 Super-agent 提交一个任务。可将 SUPER_AGENT_PLAN 加换行及 JSON 计划放入 goal，服务端会一次性建立总任务和子任务。', { goal: brief, requiresGitHub }, ['goal']),
+  tool('submit_task', '提交任务。多子任务时 goal 使用 SUPER_AGENT_PLAN 加换行及 JSON。重试沿用同一个 requestId 和原内容。',
+    { goal: brief, requiresGitHub, requestId: { type: 'string', pattern: '^[A-Za-z0-9:_-]{8,100}$' } }, ['goal']),
   tool('task_status', '查看一个已有任务或列出近期任务。', { taskId }, []),
   tool('task_handoff', '读取任务当前版本的交接记录、成果引用和项目决定。', { taskId }),
   tool('project_memory', '读取项目决定及其来源记录。', {}),

@@ -65,14 +65,16 @@ export class Codex {
   constructor(config) {
     this.project = resolve(config.projectPath);
     this.data = resolve(config.dataDir);
-    this.binary = config.codexPath || defaultCodex;
+    this.peer = config.mode === 'peer';
+    this.binary = this.peer ? config.peerPath : config.codexPath || defaultCodex;
+    this.peerArgs = config.peerArgs ?? [];
     const timeout = config.codexTimeoutMs ?? defaultTimeoutMs;
     if (!Number.isSafeInteger(timeout) || timeout < 1000 || timeout > 24 * 60 * 60 * 1000) {
       throw new Error('codexTimeoutMs must be a whole number between 1000 and 86400000');
     }
     this.timeout = timeout;
     if (process.platform === 'win32' && !this.binary.toLowerCase().endsWith('.exe')) {
-      throw new Error('codexPath must point to the native Codex .exe on Windows');
+      throw new Error('On Windows, the configured worker must be a native .exe.');
     }
   }
 
@@ -84,6 +86,10 @@ export class Codex {
 
   async doctor() {
     await this.projectRoot();
+    if (this.peer) {
+      if (!statSync(this.binary).isFile()) throw new Error('peerPath is not a local executable file.');
+      return { ok: true, available: true, mode: 'peer', project: this.project };
+    }
     const { stdout } = await exec(this.binary, ['--version'], {
       timeout: 10_000, maxBuffer: 32 * 1024, windowsHide: true,
     });
@@ -97,16 +103,22 @@ export class Codex {
 
   async workspaceFor(task) {
     const project = await this.projectRoot();
-    const directory = join(this.data, 'workspaces', key(task.id));
-    const ready = join(this.data, 'workspaces', key(task.id) + '.json');
+    const workspaces = join(this.data, 'workspaces');
+    const directory = task.workspaceFrom ? task.worktreePath : join(workspaces, key(task.id));
+    if (!directory || !/^[a-f0-9]{24}$/.test(relative(workspaces, directory))) {
+      throw new Error('Shared checkout identity could not be verified.');
+    }
+    const ready = join(workspaces, basename(directory) + '.json');
     const existing = readJson(ready);
     if (existing) {
-      if (existing.project !== this.project || existing.taskId !== task.id ||
+      if (existing.project !== this.project || !existing.taskId || key(existing.taskId) !== basename(directory) ||
+          (!task.workspaceFrom && existing.taskId !== task.id) ||
           !existsSync(join(directory, '.git')) || !samePath(directory, await git(['rev-parse', '--show-toplevel'], directory))) {
         throw new Error('Existing task checkout identity could not be verified');
       }
       return { directory, base: existing.base };
     }
+    if (task.workspaceFrom) throw new Error('The shared checkout has no confirmed owner.');
 
     const base = await git(['rev-parse', '--verify', 'HEAD^{commit}'], project);
     if (task.baseCommit && task.baseCommit !== base) throw new Error('Project HEAD changed after task submission');
@@ -128,7 +140,7 @@ export class Codex {
   }
 
   async launch({ task, worker, attempt, prompt }) {
-    if (worker.agent !== 'codex') throw new Error('Direct Codex mode only supports the codex executor');
+    if (!this.peer && worker.agent !== 'codex') throw new Error('Direct Codex mode only supports the codex executor');
     if (worker.effort && !/^[a-z][a-z0-9_-]*$/i.test(worker.effort)) {
       throw new Error('Invalid Codex effort setting');
     }
@@ -145,7 +157,7 @@ export class Codex {
     }
     const { directory, base } = workspace;
     const receipt = {
-      kind: 'direct-codex', taskId: task.id, version: task.version, attempt,
+      kind: this.peer ? 'direct-peer' : 'direct-codex', taskId: task.id, version: task.version, attempt,
       runDir, path: directory, worktreePath: directory, worktreeId: directory, baseCommit: base,
       sessionId: 'direct-codex:' + basename(runDir),
     };
@@ -159,16 +171,14 @@ export class Codex {
       throw new Error('Existing invocation has no complete launch record; refusing to launch a duplicate');
     }
 
-    const sqliteDir = join(this.data, 'codex-sqlite');
-    mkdirSync(sqliteDir, { recursive: true });
-    const args = ['-a', 'never', 'exec', '-c', 'sqlite_home=' + JSON.stringify(sqliteDir),
-      '--sandbox', 'workspace-write', '--ephemeral',
-      '--json', '--color', 'never', '--output-last-message', join(runDir, 'last-message.txt')];
-    if (worker.model) args.push('--model', worker.model);
-    if (worker.effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(worker.effort));
-    args.push('-');
+    const args = this.peer ? this.peerArgs : this.codexArgs(worker, runDir);
+    const input = this.peer ? JSON.stringify({
+      protocol: 'orca-worker-v1', taskId: task.id, version: task.version, attempt,
+      worker: worker.id, readOnly: Boolean(task.readOnly || task.phase !== 'implement'),
+      acceptance: task.acceptance ?? [], prompt,
+    }) : prompt;
     writeJson(join(runDir, 'request.json'), {
-      receipt, binary: this.binary, args, prompt, directory, timeout: this.timeout, time: Date.now(),
+      receipt, binary: this.binary, args, prompt: input, directory, timeout: this.timeout, time: Date.now(),
     });
     const child = spawn(process.execPath, [moduleFile, '--run', runDir], {
       stdio: 'ignore', detached: true, windowsHide: true,
@@ -179,6 +189,16 @@ export class Codex {
     });
     child.unref();
     return receipt;
+  }
+
+  codexArgs(worker, runDir) {
+    const sqlite = join(this.data, 'codex-sqlite');
+    mkdirSync(sqlite, { recursive: true });
+    return ['-a', 'never', 'exec', '-c', 'sqlite_home=' + JSON.stringify(sqlite),
+      '--sandbox', 'workspace-write', '--ephemeral', '--json', '--color', 'never',
+      '--output-last-message', join(runDir, 'last-message.txt'),
+      ...(worker.model ? ['--model', worker.model] : []),
+      ...(worker.effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(worker.effort)] : []), '-'];
   }
 
   async recover({ id, runVersion, attempt }) {
@@ -203,7 +223,8 @@ export class Codex {
       return { state: 'exited', stopped: true, detail: finished.detail };
     }
     if (finished?.status === 'finished') {
-      const report = finished.code === 0 ? loadReport(join(runDir, 'last-message.txt'), run) : undefined;
+      const reportFile = run.kind === 'direct-peer' ? 'events.jsonl' : 'last-message.txt';
+      const report = finished.code === 0 ? loadReport(join(runDir, reportFile), run) : undefined;
       return {
         state: report ? 'idle' : 'exited', report,
         detail: finished.code !== 0 ? 'Codex exited without a successful run. See stderr.log.'

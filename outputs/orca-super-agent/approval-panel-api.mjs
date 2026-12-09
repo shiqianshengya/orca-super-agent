@@ -1,12 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadConfig } from './agent.mjs';
 import { Store } from './controller.mjs';
 import { taskCommand } from './task-commands.mjs';
 
-async function main() {
-  const [configuration, operation, raw = '{}'] = process.argv.slice(2);
-  const input = JSON.parse(raw);
+export function approvalRequest(configuration, operation, input) {
   const config = loadConfig(configuration);
   return Store.using(config, (store) => {
     if (operation === 'list') {
@@ -28,5 +27,10 @@ async function main() {
   });
 }
 
-try { console.log(JSON.stringify({ ok: true, result: await main() })); }
-catch (error) { console.log(JSON.stringify({ ok: false, error: error.message })); }
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [configuration, operation, raw = '{}'] = process.argv.slice(2);
+  try {
+    const result = await approvalRequest(configuration, operation, JSON.parse(raw));
+    console.log(JSON.stringify({ ok: true, result }));
+  } catch (error) { console.log(JSON.stringify({ ok: false, error: error.message })); }
+}

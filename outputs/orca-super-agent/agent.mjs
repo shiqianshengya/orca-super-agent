@@ -64,7 +64,7 @@ export function loadConfig(path) {
     mode: 'orca', dataDir: './state', pollMs: 2000, staleMs: 300000,
     maxParallel: 2, maxAttempts: 12, workers: templates, ...input,
   };
-  if (!['orca', 'codex'].includes(config.mode)) throw new Error('mode 需要为 orca 或 codex。');
+  if (!['orca', 'codex', 'peer'].includes(config.mode)) throw new Error('mode 需要为 orca、codex 或 peer。');
   if (config.adaptiveRouting !== undefined && !['disabled', 'shadow', 'enabled'].includes(config.adaptiveRouting)) {
     throw new Error('adaptiveRouting 应为 disabled、shadow 或 enabled。');
   }
@@ -74,6 +74,13 @@ export function loadConfig(path) {
     config[key] = resolve(base, config[key]);
   }
   config.configPath = file;
+  if (config.mode === 'peer') {
+    if (typeof config.peerPath !== 'string' || !config.peerPath.trim() ||
+        !Array.isArray(config.peerArgs ?? []) || (config.peerArgs ?? []).some((arg) => typeof arg !== 'string' || arg.includes('\0'))) {
+      throw new Error('peer 模式需要受信任的 peerPath 和可选的 peerArgs 参数数组。');
+    }
+    config.peerPath = resolve(base, config.peerPath);
+  }
   if (config.dataDir === config.projectPath) throw new Error('请给状态库单独指定 dataDir。');
   for (const [key, min, max] of [['pollMs', 500, 60000], ['staleMs', 1000, 86400000],
     ['maxParallel', 1, 8], ['maxAttempts', 1, 100]]) {
@@ -106,7 +113,7 @@ export function loadConfig(path) {
 }
 
 async function executorFor(config) {
-  if (config.mode === 'codex') {
+  if (config.mode === 'codex' || config.mode === 'peer') {
     const { Codex } = await import('./codex.mjs');
     return new Codex(config);
   }
@@ -183,7 +190,7 @@ export async function main(args = process.argv.slice(2)) {
     args, allowPositionals: true,
     options: { config: { type: 'string' }, json: { type: 'boolean' }, once: { type: 'boolean' },
       follow: { type: 'boolean' }, recover: { type: 'boolean' }, ensure: { type: 'boolean' }, help: { type: 'boolean' },
-      local: { type: 'boolean' }, gemini: { type: 'boolean' }, port: { type: 'string' } },
+      local: { type: 'boolean' }, gemini: { type: 'boolean' }, port: { type: 'string' }, 'request-id': { type: 'string' } },
   });
   if (!command || command === 'help' || values.help) { console.log(help); return; }
   const configPath = resolve(values.config ?? process.env.ORCA_SUPER_AGENT_CONFIG ?? join(here, 'config.json'));
@@ -269,7 +276,7 @@ export async function main(args = process.argv.slice(2)) {
     };
     const apply = (operation, input) => taskCommand(store, config, operation, input);
     const consoleActions = new Map([['更新', 'update'], ['暂停', 'pause'], ['继续', 'resume'], ['取消', 'cancel']]);
-    if (command === 'new') display(apply('submit', { text: words.join(' ') }));
+    if (command === 'new') display(apply('submit', { text: words.join(' '), requestId: values['request-id'] }));
     else if (command === 'answer') print(apply('answer', {
       id: id(), version: Number(words[1]), questionId: words[2], text: words.slice(3).join(' '),
     }));
