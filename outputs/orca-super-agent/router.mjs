@@ -6,6 +6,10 @@ const PHASE_ROLES = {
 }
 const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 const PHASE_CAPABILITY = { investigate: 'investigation', implement: 'coding', verify: 'verification' }
+const MODEL_FAMILIES = [
+  [/\b(?:gpt|codex)\b/, 'openai'], [/\bgemini\b/, 'gemini'],
+  [/\b(?:deepseek|dsh)\b/, 'deepseek'], [/\bclaude\b/, 'anthropic'],
+]
 const DOMAIN_SIGNALS = {
   visual: /(?:\b(?:ui|ux|design|screenshot|visual|browser layout|responsive|pixel|typography|spacing|contrast)\b|界面|视觉|设计稿|截图|布局|交互|移动端|像素|配色|可访问性)/i,
   frontend: /(?:\b(?:frontend|front.end|react|vue|svelte|css|html|dashboard|webpage|landing page)\b|前端|网页|页面|响应式|组件|样式)/i,
@@ -25,9 +29,10 @@ const WRITE_REQUEST = /(?:\b(?:fix|implement|change|modify|update|add|rewrite|pa
 const WRITE_DIRECTIVE = /(?:^|[\n，。；,;])\s*(?:(?:现在|接下来|下一步|改为|继续|直接|开始|请|可以|先|再)\s*)*(?:修复|修改|改成|改代码|实现|新增|补上|添加|调整|落地|(?:please\s+|now\s+|go ahead and\s+)*(?:fix|implement|modify|update|add|rewrite|patch)\b)|(?:请把|把)\s*[^\n，。；,;]{1,80}改(?:成|为)/i
 const ENVIRONMENT = /(?:device offline|missing (?:tool|dependency|credential)|access denied|permission denied|cannot access|设备离线|缺少依赖|缺少凭据|权限不足|拒绝访问|环境不可用)/i
 
-function clean(value, limit) {
-  return typeof value === 'string' ? value.trim().slice(0, limit) : ''
-}
+const clean = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : ''
+const array = (value) => Array.isArray(value) ? value : []
+const failedChecks = (report) => array(report?.checks).filter((check) => check?.status === 'failed')
+const phaseAction = (phase) => phase === 'verify' ? 'review' : 'dispatch'
 
 function currentEvidence(evidence, task) {
   return evidence?.taskId === task.id && evidence.version === task.version && PHASES.includes(evidence.phase)
@@ -59,7 +64,7 @@ export function reviewSample(task, report, history, workers) {
   if (!currentEvidence(report, task) || report.phase !== 'verify' || report.question || report.quota ||
       !['success', 'failed'].includes(report.outcome)) return null
   const passed = hasVerification(report, task)
-  const failed = verificationStatus(report).failedChecks.some((check) => clean(check.details, 120) &&
+  const failed = failedChecks(report).some((check) => clean(check.details, 120) &&
     (!task.acceptance || task.acceptance.some(({ id }) => id === check.criterionId)))
   if (!passed && (!failed || ENVIRONMENT.test(report.summary ?? ''))) return null
   const producer = producerReport(recentReports(history, null, task).filter((item) => item.attempt < report.attempt))
@@ -68,16 +73,14 @@ export function reviewSample(task, report, history, workers) {
   const reviewer = workers.find(({ id }) => id === report.workerId)
   if (!worker || !reviewer) return null
   const identity = (profile, evidence) => workerIdentity({ ...profile, model: evidence.model ?? profile.model })
-  const former = identity(worker, producer)
-  const latter = identity(reviewer, report)
-  if (worker.id === reviewer.id || former.model === latter.model || !former.family || !latter.family || former.family === latter.family) return null
+  if (reviewIndependence(reviewer.id, identity(reviewer, report), { id: worker.id, ...identity(worker, producer) }) !== 'different-family') return null
   return { workerId: worker.id, phase: producer.phase, producerAttempt: producer.attempt,
     reviewedAttempt: report.attempt, reviewerId: reviewer.id, passed, method: 'independent_review' }
 }
 
 function unsuccessfulReport(report, task) {
   return report.outcome !== 'success' || (report.phase === 'verify' && !hasVerification(report, task)) ||
-    (report.phase === 'implement' && verificationStatus(report).failedChecks.length > 0)
+    (report.phase === 'implement' && failedChecks(report).length > 0)
 }
 
 function workerIdentity(worker) {
@@ -92,27 +95,18 @@ function workerIdentity(worker) {
     }
   }
   const agent = clean(worker.agent, 100).toLowerCase()
-  const families = [
-    [/\b(?:gpt|codex)\b/, 'openai'], [/\bgemini\b/, 'gemini'],
-    [/\b(?:deepseek|dsh)\b/, 'deepseek'], [/\bclaude\b/, 'anthropic'],
-  ]
-  const knownFamily = families.find(([pattern]) => pattern.test(model)) ?? families.find(([pattern]) => pattern.test(agent))
+  const knownFamily = MODEL_FAMILIES.find(([pattern]) => pattern.test(model)) ??
+    MODEL_FAMILIES.find(([pattern]) => pattern.test(agent))
   return {
     model: model.replace(/^(?:openai|google|deepseek|anthropic)[/:]/, '') || `${agent}:default`,
     family: clean(worker.family, 100).toLowerCase() || knownFamily?.[1] || null,
   }
 }
 
-function configuredCapabilities(worker) {
-  const roles = Array.isArray(worker.roles) ? worker.roles : []
-  const explicit = Array.isArray(worker.capabilities) ? worker.capabilities : []
-  return new Set([...explicit, ...roles.filter((role) => role === 'reasoning' || role === 'coding')])
-}
-
 function requirementsFor(task, phase) {
   const requirements = task.requiredCapabilities
   const names = Array.isArray(requirements) ? requirements : requirements?.[phase]
-  return Array.isArray(names) ? [...new Set(names.map((name) => clean(name, 80)).filter(Boolean))] : []
+  return [...new Set(array(names).map((name) => clean(name, 80)).filter(Boolean))]
 }
 
 function preferenceFor(phase, traits, uncertainty) {
@@ -126,13 +120,15 @@ function preferenceFor(phase, traits, uncertainty) {
   return preference
 }
 
-function reviewIndependence(worker, producer) {
+function reviewIndependence(id, identity, producer) {
   if (!producer) return 'unneeded'
-  const identity = workerIdentity(worker)
-  if (worker.id === producer.id || identity.model === producer.model) return 'same-model'
+  if (id === producer.id || identity.model === producer.model) return 'same-model'
   if (!identity.family || !producer.family) return 'different-profile'
   return identity.family === producer.family ? 'same-family' : 'different-family'
 }
+
+const byRank = (a, b, scoreA = a.score, scoreB = b.score) => a.unsuccessfulAttempts - b.unsuccessfulAttempts ||
+  scoreB - scoreA || a.worker.id.localeCompare(b.worker.id)
 
 function workerRanking({ workers, phase, preference, required, producer, failures, urgent, readOnly, feedback, adaptive }) {
   const phaseRoles = PHASE_ROLES[phase]
@@ -140,9 +136,9 @@ function workerRanking({ workers, phase, preference, required, producer, failure
   const excluded = []
   for (const worker of workers) {
     const workerId = worker.id
-    const roles = Array.isArray(worker.roles) ? worker.roles : []
+    const roles = array(worker.roles)
     const matching = phaseRoles.filter((role) => roles.includes(role))
-    const capabilities = configuredCapabilities(worker)
+    const capabilities = new Set([...array(worker.capabilities), ...roles.filter((role) => role === 'reasoning' || role === 'coding')])
     const missing = required.filter((capability) => !capabilities.has(capability))
     const reason = worker.enabled === false ? 'disabled' : !clean(workerId, 100) || !clean(worker.agent, 100) ? 'missing-config' :
       phase === 'implement' && (readOnly || worker.readOnly === true) ? 'read-only' :
@@ -154,7 +150,8 @@ function workerRanking({ workers, phase, preference, required, producer, failure
     const mappedEffort = EFFORTS.indexOf(worker.effort)
     const effort = mappedEffort < 0 ? 2 : mappedEffort
     const specialty = Object.keys(preference).filter((capability) => capabilities.has(capability))
-    const independence = reviewIndependence(worker, producer)
+    const identity = workerIdentity(worker)
+    const independence = reviewIndependence(workerId, identity, producer)
     const history = feedback?.[workerId]
     const feedbackWeight = history?.samples >= 5 ? Math.round(4 * (history.passed / history.samples - 0.5)) : 0
     const breakdown = {
@@ -165,7 +162,6 @@ function workerRanking({ workers, phase, preference, required, producer, failure
       priority: Number.isFinite(worker.priority) ? Math.max(-5, Math.min(5, worker.priority)) : 0,
       ...(adaptive === 'enabled' && { feedback: feedbackWeight }),
     }
-    const identity = workerIdentity(worker)
     const unsuccessfulAttempts = failures.filter((report) => report.phase === phase && report.workerId === workerId).length
     eligible.push({ worker, breakdown, specialty, independence, ...identity, unsuccessfulAttempts,
       ...(['shadow', 'enabled'].includes(adaptive) && { feedback: { weight: feedbackWeight, samples: history?.samples ?? 0 } }),
@@ -177,8 +173,7 @@ function workerRanking({ workers, phase, preference, required, producer, failure
     excluded.push({ workerId: worker.id, reason: 'same-model-as-producer' })
     return false
   })
-  ranked.sort((a, b) => a.unsuccessfulAttempts - b.unsuccessfulAttempts || b.score - a.score ||
-    a.worker.id.localeCompare(b.worker.id))
+  ranked.sort(byRank)
   return { ranked, excluded, required, preference }
 }
 
@@ -203,11 +198,9 @@ function instructionFor(phase, context) {
 
 function taskSignals(scopeText, task, latest) {
   const signals = []
-  const artifacts = [
-    ...(Array.isArray(latest?.files) ? latest.files : []),
-    ...(Array.isArray(latest?.checks) ? latest.checks.map((check) => check?.name) : []),
-  ].map((artifact) => clean(artifact, 300))
-  const tags = new Set(Array.isArray(task.tags) ? task.tags : [])
+  const artifacts = [...array(latest?.files), ...array(latest?.checks).map((check) => check?.name)]
+    .map((artifact) => clean(artifact, 300))
+  const tags = new Set(array(task.tags))
   for (const [signal, pattern] of Object.entries(DOMAIN_SIGNALS)) {
     if (tags.has(signal)) signals.push({ signal, source: 'task-tag' })
     else if (pattern.test(scopeText)) signals.push({ signal, source: 'user-request' })
@@ -221,11 +214,6 @@ function taskSignals(scopeText, task, latest) {
   return signals
 }
 
-function verificationStatus(report) {
-  const checks = Array.isArray(report?.checks) ? report.checks : []
-  return { failedChecks: checks.filter((check) => check?.status === 'failed') }
-}
-
 function decisionContext({ task, workers, history, evidence, feedback, adaptive }) {
   const reports = recentReports(history, evidence, task)
   const failures = reports.filter((report) => unsuccessfulReport(report, task))
@@ -235,31 +223,30 @@ function decisionContext({ task, workers, history, evidence, feedback, adaptive 
     Number.isSafeInteger(version) && version <= task.version && clean(text, 12_000))
     .sort((a, b) => a.version - b.version)
   const directive = userInstructions.findLast(({ text }) => NO_WRITES.test(text) || WRITE_DIRECTIVE.test(text))
-  const readOnly = task.parentId && task.readOnly === true ? true : directive ? NO_WRITES.test(directive.text) : task.readOnly === true || NO_WRITES.test(goal) ||
-    (READ_ONLY.test(goal) && !WRITE_REQUEST.test(goal))
+  const readOnly = (task.parentId && task.readOnly === true) ||
+    (directive ? NO_WRITES.test(directive.text) :
+      task.readOnly === true || NO_WRITES.test(goal) || (READ_ONLY.test(goal) && !WRITE_REQUEST.test(goal)))
   const scopeText = [goal, ...userInstructions.slice(-12).map(({ text }) => text)].join('\n')
   const signals = taskSignals(scopeText, task, latest)
-  const checked = verificationStatus(latest)
-  if (checked.failedChecks.length) signals.push({ signal: 'failed-checks', source: 'worker-report' })
+  const failed = failedChecks(latest)
+  if (failed.length) signals.push({ signal: 'failed-checks', source: 'worker-report' })
   if (latest?.outcome === 'failed' || latest?.outcome === 'blocked') signals.push({ signal: latest.outcome, source: 'worker-report' })
   const traits = Object.fromEntries(signals.map(({ signal }) => [signal, true]))
   const signal = task.lastSignal ?? history.findLast(({ kind }) => kind === 'signal')?.payload
   const observedSignal = clean(signal?.text, 1_200) ? {
     source: clean(signal.source, 80), text: clean(signal.text, 1_200), at: clean(signal.at, 40),
   } : null
-  const reportText = [latest?.summary, ...(Array.isArray(latest?.blockers) ? latest.blockers : [])].join('\n')
+  const reportText = [latest?.summary, ...array(latest?.blockers)].join('\n')
   const uncertain = traits.failed || traits.blocked || traits['failed-checks'] || NO_PROGRESS.test(reportText)
   const producerId = producerReport(reports)?.workerId
   const producer = workers.find((worker) => worker.id === producerId) ?? (producerId ? { id: producerId } : null)
-  const rankings = Object.fromEntries(PHASES.map((phase) => {
-    const reviewProducer = producer && phase === 'verify' ? { ...workerIdentity(producer), id: producer.id } : null
-    return [phase, workerRanking({ workers, phase, preference: preferenceFor(phase, traits, uncertain),
-      required: requirementsFor(task, phase), producer: reviewProducer, failures, readOnly,
-      feedback: feedback[phase], adaptive,
-      urgent: uncertain || (traits.complexity && phase !== 'investigate') })]
-  }))
+  // Ordinary local decisions only need one phase ranking. Model planning can ask for more.
+  const rankings = Object.create(null)
+  const rank = (phase) => rankings[phase] ??= workerRanking({ workers, phase, preference: preferenceFor(phase, traits, uncertain),
+    required: requirementsFor(task, phase), producer: producer && phase === 'verify' ? { ...workerIdentity(producer), id: producer.id } : null,
+    failures, readOnly, feedback: feedback[phase], adaptive, urgent: uncertain || (traits.complexity && phase !== 'investigate') })
   return { latest, reports, failures, goal, userInstructions, observedSignal, readOnly, traits, signals,
-    reportText, uncertain, checked, rankings }
+    reportText, uncertain, failed, rank }
 }
 
 function needsInput(phase, reason, instructions = '') {
@@ -267,7 +254,7 @@ function needsInput(phase, reason, instructions = '') {
 }
 
 function pick(phase, reason, context, preferredWorker) {
-  const { ranked, required } = context.rankings[phase]
+  const { ranked, required } = context.rank(phase)
   const selected = ranked.find(({ worker }) => worker.id === preferredWorker) ?? ranked[0]
   if (!selected) return needsInput(phase, `当前没有具备${{ investigate: '调查', implement: '实现', verify: '复核' }[phase]}能力的可用 Worker。`,
     required.length ? `需要以下能力：${required.join('、')}。` : '')
@@ -275,13 +262,13 @@ function pick(phase, reason, context, preferredWorker) {
     context.failures.includes(context.latest) ? ' 本轮由其他合适的 Worker 接手。' : ''
   const independenceNote = selected.independence === 'same-model' ? ' 当前复核使用相同模型。' : ''
   return {
-    action: phase === 'verify' ? 'review' : 'dispatch', phase, workerId: selected.worker.id,
+    action: phaseAction(phase), phase, workerId: selected.worker.id,
     reason: reason + retryNote + independenceNote, instructions: instructionFor(phase, context),
   }
 }
 
 function localDecision(task, context) {
-  const { latest, reports, failures, traits, checked, readOnly, reportText, uncertain } = context
+  const { latest, reports, failures, traits, failed, readOnly, reportText, uncertain } = context
   if (hasVerification(latest, task)) {
     return { action: 'finish', phase: 'verify', workerId: null, reason: '最新需求版本已有完整通过的复核报告。', instructions: '' }
   }
@@ -291,8 +278,9 @@ function localDecision(task, context) {
       '上一位 Worker 未能完成本轮，保留原工作区并选择可用 Worker 接手。'
     return pick(task.retryPhase, reason, context, answer?.workerId)
   }
-  if (clean(latest?.question, 1_000)) {
-    return needsInput(latest.phase, 'Worker 需要补充任务所需的信息。', clean(latest.question, 1_000))
+  const question = clean(latest?.question, 1_000)
+  if (question) {
+    return needsInput(latest.phase, 'Worker 需要补充任务所需的信息。', question)
   }
   if (uncertain && ENVIRONMENT.test(reportText)) {
     return needsInput(latest.phase, '当前证据指向环境阻塞，恢复条件后再继续。', clean(latest.summary, 1_000))
@@ -307,13 +295,13 @@ function localDecision(task, context) {
     return pick('implement', '当前需求可以直接实现，完成后独立复核。', context)
   }
   if (latest.phase === 'verify') {
-    if (readOnly || !checked.failedChecks.length) {
+    if (readOnly || !failed.length) {
       return pick('verify', '逐项验证证据需要补齐，继续核对原交付条件。', context)
     }
     return pick('implement', '复核发现未通过项，按失败证据补修后重新验证。', context)
   }
-  if (!readOnly && latest.phase === 'implement' && checked.failedChecks.length) {
-    const actionable = checked.failedChecks.some((check) => clean(check.details, 200)) &&
+  if (!readOnly && latest.phase === 'implement' && failed.length) {
+    const actionable = failed.some((check) => clean(check.details, 200)) &&
       (latest.files?.length || reports.some((report) => report.phase === 'investigate' && report.outcome === 'success'))
     return actionable
       ? pick('implement', '上一轮已留下可操作的失败证据，交给适合的 Worker 修正并重跑检查。', context)
@@ -332,11 +320,11 @@ function reportExcerpt(report) {
   return {
     phase: report.phase, outcome: report.outcome, workerId: report.workerId,
     summary: clean(report.summary, 1_200),
-    files: Array.isArray(report.files) ? report.files.slice(0, 10).map((file) => clean(file, 160)) : [],
-    findings: Array.isArray(report.findings) ? report.findings.slice(0, 5).map((entry) => clean(entry, 250)) : [],
-    checks: Array.isArray(report.checks) ? report.checks.slice(0, 10).map(({ name, status, details }) => ({
+    files: array(report.files).slice(0, 10).map((file) => clean(file, 160)),
+    findings: array(report.findings).slice(0, 5).map((entry) => clean(entry, 250)),
+    checks: array(report.checks).slice(0, 10).map(({ name, status, details }) => ({
       name: clean(name, 140), status, details: clean(details, 250),
-    })) : [],
+    })),
   }
 }
 
@@ -351,11 +339,11 @@ function endpointFor(router) {
 }
 
 function permittedPhases(context) {
-  const { latest, readOnly, traits, checked } = context
+  const { latest, readOnly, traits, failed } = context
   if (!latest) return readOnly || traits.complexity || traits['unclear-scope'] ? ['investigate'] : ['investigate', 'implement']
-  if (latest.phase === 'verify') return readOnly || !checked.failedChecks.length ? ['investigate', 'verify'] : PHASES
+  if (latest.phase === 'verify') return readOnly || !failed.length ? ['investigate', 'verify'] : PHASES
   if (latest.phase === 'implement') {
-    return latest.outcome === 'success' && !checked.failedChecks.length ? ['investigate', 'verify'] : ['investigate', 'implement']
+    return latest.outcome === 'success' && !failed.length ? ['investigate', 'verify'] : ['investigate', 'implement']
   }
   if (latest.outcome !== 'success') return ['investigate']
   return readOnly ? ['investigate', 'verify'] : ['investigate', 'implement']
@@ -369,7 +357,7 @@ function rankedEntry(entry) {
 
 function modelOptions(context) {
   return Object.fromEntries(permittedPhases(context).map((phase) => {
-    const { ranked } = context.rankings[phase]
+    const { ranked } = context.rank(phase)
     const best = ranked[0]
     const shortlist = ranked.filter((entry) => entry.unsuccessfulAttempts === best.unsuccessfulAttempts &&
       entry.score >= best.score - 12).slice(0, 3)
@@ -414,13 +402,13 @@ async function modelDecision(task, context, router, fallback, workspaceNotes, op
   const planner = router.provider === 'gemini-cli' ? (await import('./gemini-router.mjs')).geminiDecision : httpDecision
   const raw = await planner({ system: ROUTER_SYSTEM, input, router })
   const result = typeof raw === 'string' ? JSON.parse(clean(raw, 6_000).replace(/^```(?:json)?\s*|\s*```$/g, '')) : raw
-  if (!Object.hasOwn(options, result.phase) || !clean(result.reason, 450)) throw new Error('Invalid Router decision')
   const reason = clean(result.reason, 450)
+  if (!Object.hasOwn(options, result.phase) || !reason) throw new Error('Invalid Router decision')
   const guidance = clean(result.instructions, 850)
   if (result.action === 'needs_input' && guidance && result.workerId === null) {
     return needsInput(result.phase, reason, guidance)
   }
-  const expectedAction = result.phase === 'verify' ? 'review' : 'dispatch'
+  const expectedAction = phaseAction(result.phase)
   if (result.action !== expectedAction || !options[result.phase].some(({ id }) => id === result.workerId)) {
     throw new Error('Invalid Router action or Worker')
   }
@@ -431,11 +419,10 @@ async function modelDecision(task, context, router, fallback, workspaceNotes, op
 }
 
 function routingTrace(decision, context, defaultDecision, planner) {
-  const { ranked, excluded, required, preference } = context.rankings[decision.phase]
+  const { ranked, excluded, required, preference } = context.rank(decision.phase)
   const adaptive = ranked.some(({ feedback }) => feedback)
   const adjusted = (entry) => entry.score - (entry.breakdown.feedback ?? 0) + (entry.feedback?.weight ?? 0)
-  const suggestion = adaptive ? ranked.toSorted((a, b) => a.unsuccessfulAttempts - b.unsuccessfulAttempts ||
-    adjusted(b) - adjusted(a) || a.worker.id.localeCompare(b.worker.id))[0] : null
+  const suggestion = adaptive ? ranked.toSorted((a, b) => byRank(a, b, adjusted(a), adjusted(b)))[0] : null
   return {
     signals: context.signals, readOnly: context.readOnly, required, preference, planner,
     baseline: { phase: defaultDecision.phase, action: defaultDecision.action, workerId: defaultDecision.workerId },

@@ -3,17 +3,16 @@ import { promisify } from 'node:util';
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, normalize, resolve } from 'node:path';
-import { evaluateActionPolicy } from './action-policy.mjs';
+import { approvalTaskId, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
 import { hasVerification } from './router.mjs';
 import { taskQuestion } from './worker-report.mjs';
 
 const exec = promisify(execFile);
-const taskId = /^A-[0-9]+(?:\.[0-9]+)?$/;
 const sha = /^[a-f0-9]{40,64}$/;
 const stamp = () => new Date().toISOString();
 const activeCards = ['pending', 'approved', 'applying'];
-const handoffRef = (id, version) => `refs/heads/super-agent/accepted/${id.toLowerCase()}-v${version}`;
 const currentResult = (task, version) => task.version === version && task.result?.version === version;
+const awaitsApproval = (task, version) => task.version === version && task.state === 'awaiting_approval';
 const branchCard = (task, kind, details) => ({
   id: randomUUID(), kind, taskId: task.id, version: task.version, ...details, workspace: task.worktreePath, createdAt: stamp(),
 });
@@ -140,22 +139,22 @@ export class Approvals {
 
   byTask(id, version, kind) {
     const row = kind === 'merge'
-      ? this.db.prepare("SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind LIKE 'merge:%' ORDER BY rowid DESC LIMIT 1")
+      ? this.store.statement("SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind LIKE 'merge:%' ORDER BY rowid DESC LIMIT 1")
         .get(id, version)
-      : this.db.prepare('SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind=?')
+      : this.store.statement('SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind=?')
         .get(id, version, kind);
     return row ? JSON.parse(row.data) : null;
   }
 
   get(id) {
-    const row = this.db.prepare('SELECT data FROM approval_cards WHERE id=?').get(id);
+    const row = this.store.statement('SELECT data FROM approval_cards WHERE id=?').get(id);
     if (!row) throw new Error('找不到这张审批卡。');
     return JSON.parse(row.data);
   }
 
   put(card) {
     const kind = card.kind === 'merge' ? `merge:${card.id}` : card.kind;
-    this.db.prepare('INSERT INTO approval_cards VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
+    this.store.statement('INSERT INTO approval_cards VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
       .run(card.id, card.taskId, card.version, kind, JSON.stringify(card));
   }
 
@@ -164,24 +163,13 @@ export class Approvals {
     if (card.status === 'denied') return card;
     const { id: approvalId, source, target, expected, version } = card;
     const ready = card.status === 'applied';
-    task.state = ready ? 'completed' : 'awaiting_approval';
     if (card.kind === 'merge') task.blockedMergeTarget = null;
-    task.detail = detail;
-    this.store.put(task);
-    this.store.event(task.id, ready ? 'approval_not_needed' : 'approval_requested', { approvalId, source, target, expected, version });
+    this.store.put({ ...task, state: ready ? 'completed' : 'awaiting_approval', detail },
+      ready ? 'approval_not_needed' : 'approval_requested', { approvalId, source, target, expected, version });
     return card;
   }
 
-  async prepareMerge(id, version, branch) {
-    if (!taskId.test(id)) throw new Error('任务编号无效。');
-    const task = this.store.get(id);
-    const previous = this.byTask(id, version, 'merge');
-    const usable = (row) => row.state === 'completed' || (row.state === 'needs_input' &&
-      (row.blockedMergeTarget === branch || (previous && ['stale', 'blocked', 'rejected'].includes(previous.status))));
-    if (!currentResult(task, version) || !usable(task) ||
-        !sha.test(task.result?.verifiedCommit ?? '') || !task.worktreePath) {
-      throw new Error('需要先复核当前版本的干净提交，再申请合并。');
-    }
+  async #mergeDraft(task, branch) {
     const project = this.config.projectPath;
     const target = await resolveBranch(project, branch);
     const [source, expected, checkedOut] = await Promise.all([
@@ -196,46 +184,55 @@ export class Approvals {
     const already = preview.method === 'already';
     const description = already ? '' :
       (await git(project, 'diff', '--stat', expected, preview.tree ?? source, '--')).slice(0, 1600);
-    return this.store.transaction(() => {
-      const latest = this.store.get(id);
-      if (latest.version !== version || latest.result?.verifiedCommit !== source || !usable(latest)) {
-        throw new Error('任务或复核记录已变化，请刷新。');
-      }
-      const prior = this.byTask(id, version, 'merge');
-      if (prior && activeCards.includes(prior.status)) throw new Error('这项任务已有进行中的合并审批。');
-      if (prior?.status === 'applied' && prior.target === target && prior.resultHead === expected) {
-        return prior;
-      }
-      const card = branchCard(task, 'merge', { status: already ? 'applied' : 'pending', source, target, expected,
-        ...preview, description });
-      if (already) card.resultHead = expected;
-      return this.register(card, latest, already ? `本地分支 ${branch} 已经包含已复核的来源提交。` :
-        `等待批准合入本地分支 ${branch}。`);
-    });
+    return { source, target, expected, preview, already, description };
   }
 
-  async prepare(id, version) {
-    if (!taskId.test(id)) throw new Error('任务编号无效。');
-    const task = this.store.get(id);
-    if (!currentResult(task, version) || task.state !== 'completed' || !task.worktreePath) {
-      throw new Error('需要当前版本已通过验证且具有独立工作区的任务。');
-    }
-    const existing = this.byTask(id, version, 'handoff');
-    if (existing) return existing;
+  async #handoffDraft(task, id) {
     const source = await verifiedCommit(this.config, task.worktreePath, '交接工作区有未提交改动，需先在该工作区准备一个干净的交接提交。');
     const description = (await git(task.worktreePath, 'show', '--format=%s', '--stat', '--stat-width=88', source, '--')).slice(0, 1600);
-    const target = handoffRef(id, version);
+    return { source, target: handoffRef(id, task.version), description };
+  }
+
+  prepareMerge(id, version, branch) { return this.#prepareBranch('merge', id, version, branch); }
+  prepare(id, version) { return this.#prepareBranch('handoff', id, version); }
+
+  async #prepareBranch(kind, id, version, branch) {
+    if (!approvalTaskId.test(id)) throw new Error('任务编号无效。');
+    const task = this.store.get(id);
+    const merging = kind === 'merge';
+    const previous = merging ? this.byTask(id, version, kind) : null;
+    const usable = (row) => row.state === 'completed' || (merging && row.state === 'needs_input' &&
+      (row.blockedMergeTarget === branch || ['stale', 'blocked', 'rejected'].includes(previous?.status)));
+    if (!currentResult(task, version) || !usable(task) || !task.worktreePath ||
+        (merging && !sha.test(task.result?.verifiedCommit ?? ''))) {
+      throw new Error(merging ? '需要先复核当前版本的干净提交，再申请合并。' :
+        '需要当前版本已通过验证且具有独立工作区的任务。');
+    }
+    const existing = !merging && this.byTask(id, version, kind);
+    if (existing) return existing;
+    const { source, target, expected, preview, already, description } = merging
+      ? await this.#mergeDraft(task, branch) : await this.#handoffDraft(task, id);
     return this.store.transaction(() => {
       const latest = this.store.get(id);
-      if (latest.version !== version || latest.state !== 'completed' || latest.worktreePath !== task.worktreePath) {
-        throw new Error('任务已有变化，请刷新后重新申请。');
+      const unchanged = merging ? latest.result?.verifiedCommit === source : latest.worktreePath === task.worktreePath;
+      if (latest.version !== version || !unchanged || !usable(latest)) {
+        throw new Error(merging ? '任务或复核记录已变化，请刷新。' : '任务已有变化，请刷新后重新申请。');
       }
-      const prior = this.byTask(id, version, 'handoff');
+      const prior = this.byTask(id, version, kind);
+      if (merging) {
+        if (activeCards.includes(prior?.status)) throw new Error('这项任务已有进行中的合并审批。');
+        if (prior?.status === 'applied' && prior.target === target && prior.resultHead === expected) return prior;
+        const card = branchCard(task, kind, { status: already ? 'applied' : 'pending', source, target, expected,
+          ...preview, description });
+        if (already) card.resultHead = expected;
+        return this.register(card, latest, already ? `本地分支 ${branch} 已经包含已复核的来源提交。` :
+          `等待批准合入本地分支 ${branch}。`);
+      }
       if (prior) return prior;
       const policy = this.handoffPolicy(latest, source, target);
       if (policy.mode) this.store.event(id, 'action_policy_evaluated', { ...policy, source, target, version });
       const automatic = policy.decision === 'allow';
-      const card = branchCard(task, 'handoff', {
+      const card = branchCard(task, kind, {
         status: policy.decision === 'deny' ? 'denied' : automatic ? 'approved' : 'pending',
         source, target, description,
       });
@@ -258,9 +255,9 @@ export class Approvals {
       card.decidedAt = stamp();
       this.put(card);
       if (card.status === 'rejected') {
-        task.state = 'needs_input';
-        task.detail = card.kind === 'merge' ? '本地合并已拒绝。可重新申请或修改任务要求。' : '本地交接操作已拒绝。可修改任务要求后继续。';
-        this.store.put(task);
+        const detail = card.kind === 'merge'
+          ? '本地合并已拒绝。可重新申请或修改任务要求。' : '本地交接操作已拒绝。可修改任务要求后继续。';
+        this.store.put({ ...task, state: 'needs_input', detail });
       }
       this.store.event(task.id, 'approval_decided', { approvalId: card.id, decision });
       return card;
@@ -323,32 +320,33 @@ export class Approvals {
         (policy.decision !== 'allow' || policy.policyFingerprint !== card.policy?.policyFingerprint))) {
       throw new Error('项目规则已变化或拒绝当前交接，旧批准无效。');
     }
-    const latest = this.store.get(card.taskId);
-    if (latest.version !== task.version || latest.state !== 'awaiting_approval') throw new Error('任务版本已变化。');
+    if (!awaitsApproval(this.store.get(card.taskId), task.version)) throw new Error('任务版本已变化。');
     await git(project, 'update-ref', '--no-deref', card.target, card.source, '0'.repeat(card.source.length));
   }
 
   async execute() {
-    const rows = this.db.prepare(`SELECT data FROM approval_cards WHERE (kind='handoff' OR kind LIKE 'merge:%')
+    const rows = this.store.statement(`SELECT data FROM approval_cards WHERE (kind='handoff' OR kind LIKE 'merge:%')
       AND json_extract(data, '$.status') IN ('approved', 'applying')`).all();
     for (const { data } of rows) {
       const card = JSON.parse(data);
       const task = this.store.get(card.taskId);
-      if (task.version !== card.version || task.state !== 'awaiting_approval') {
+      if (!awaitsApproval(task, card.version)) {
         this.put({ ...card, status: 'stale' });
         continue;
       }
-      const expectedRef = handoffRef(card.taskId, card.version);
-      if ((card.kind === 'handoff' && card.target !== expectedRef) || !sha.test(card.source)) throw new Error('审批记录的 Git 操作超出范围。');
+      const isMerge = card.kind === 'merge';
+      if ((card.kind === 'handoff' && card.target !== handoffRef(card.taskId, card.version)) || !sha.test(card.source)) {
+        throw new Error('审批记录的 Git 操作超出范围。');
+      }
       let settled = { ...card, status: 'applying' };
       this.put(settled);
       let failure;
       try {
-        if (card.kind === 'merge') settled = await this.applyMerge(settled);
+        if (isMerge) settled = await this.applyMerge(settled);
         else await this.applyHandoff(settled, task);
       } catch (error) {
         if (error.killed || error.code === 'ETIMEDOUT') continue;
-        if (card.kind === 'merge') await this.#cleanMergeWorktree(card);
+        if (isMerge) await this.#cleanMergeWorktree(card);
         settled = this.get(card.id);
         const alreadyApplied = settled.resultHead &&
           await refHead(this.config.projectPath, card.target).catch(() => '') === settled.resultHead;
@@ -359,12 +357,11 @@ export class Approvals {
         const stale = failure && /旧批准无效|重新复核/.test(failure);
         this.put({ ...settled, status: failure ? (stale ? 'stale' : 'blocked') : 'applied', finishedAt: stamp(), failure });
         this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, target: card.target, resultHead: settled.resultHead });
-        if (latest.version !== card.version || latest.state !== 'awaiting_approval') return;
-        latest.state = failure ? 'needs_input' : 'completed';
-        latest.detail = failure ?? (card.kind === 'merge'
+        if (!awaitsApproval(latest, card.version)) return;
+        const detail = failure ?? (isMerge
           ? `本地分支 ${card.target.slice(11)} 已包含批准的提交。`
           : `已创建本地交接分支 ${card.target.slice(11)}。`);
-        this.store.put(latest);
+        this.store.put({ ...latest, state: failure ? 'needs_input' : 'completed', detail });
       });
     }
   }
@@ -391,10 +388,12 @@ export class Approvals {
     });
   }
 
-  snapshot() {
+  snapshot(input = {}) {
     const tasks = this.store.list();
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const title = (task, limit = 180) => task.goal.split(/\r?\n/, 1)[0].slice(0, limit);
     const row = (task) => ({
-      id: task.id, version: task.version, title: task.goal.split(/\r?\n/, 1)[0].slice(0, 180),
+      id: task.id, version: task.version, title: title(task),
       detail: (task.detail ?? '').slice(0, 420), worktree: task.worktreePath,
       checks: (task.result?.checks ?? []).slice(0, 8).map(({ name, status, details }) =>
         ({ name, status, details: details?.slice(0, 400) })),
@@ -405,31 +404,52 @@ export class Approvals {
         reportPath: task.workerReceipt.reportPath, summary: task.workerReceipt.summary?.slice(0, 800),
       } : undefined,
       children: task.result?.children?.map(({ id, summary }) => ({ id, summary: summary?.slice(0, 180) })),
-      reworkChoices: task.childIds?.map((id) => {
-        const child = this.store.get(id);
-        return { id, title: child.goal.split(/\r?\n/, 1)[0].slice(0, 90) };
-      }),
+      reworkChoices: task.childIds?.map((id) => ({ id, title: title(byId.get(id) ?? this.store.get(id), 90) })),
     });
-    const reviews = [], accepted = [];
+    const approvals = [], reviews = [], accepted = [], blocked = [];
     for (const task of tasks) {
-      if (task.state !== 'completed' || !currentResult(task, task.version)) continue;
-      if (this.byTask(task.id, task.version, 'review')) accepted.push(task);
-      else if (!task.parentId) reviews.push(task);
+      if (task.state === 'awaiting_approval') {
+        let card = this.byTask(task.id, task.version, 'merge');
+        if (!activeCards.includes(card?.status)) card = this.byTask(task.id, task.version, 'handoff');
+        if (activeCards.includes(card?.status)) approvals.push({ task, card });
+      } else if (task.state === 'completed' && currentResult(task, task.version)) {
+        if (this.byTask(task.id, task.version, 'review')) accepted.push(task);
+        else if (!task.parentId) reviews.push({ task });
+      }
+      if ((task.pausedAt && task.state !== 'cancelled') ||
+          (!task.childIds && ['needs_input', 'attention'].includes(task.state) && !this.store.pausedBy(task))) {
+        blocked.push({ task });
+      }
     }
-    return {
-      project: this.config.projectPath,
-      approvals: tasks.filter((task) => task.state === 'awaiting_approval').flatMap((task) => {
-        const card = ['merge', 'handoff'].map((kind) => this.byTask(task.id, task.version, kind))
-          .find((item) => item && activeCards.includes(item.status));
-        return card ? [{ ...row(task), card }] : [];
-      }),
-      reviews: reviews.map(row),
-      accepted: accepted.slice(-12).reverse().map(row),
-      blocked: tasks.filter((task) => (task.pausedAt && task.state !== 'cancelled') ||
-        (!task.childIds && ['needs_input', 'attention'].includes(task.state) && !this.store.pausedBy(task)))
-        .map((task) => ({ ...row(task), pausedAt: task.pausedAt, recoverable: !task.pausedAt && task.state === 'needs_input',
-          question: taskQuestion(task) ?? undefined,
-          mergeRetry: this.byTask(task.id, task.version, 'merge')?.target?.slice(11) ?? task.blockedMergeTarget })),
+    const lists = { approvals, reviews, blocked };
+    let pagination;
+    if (Number.isSafeInteger(input?.page) && input.page >= 0) {
+      const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
+      const sections = Object.keys(lists);
+      const counts = {}, pages = {};
+      for (const name of sections) {
+        const items = lists[name];
+        counts[name] = items.length;
+        if (query) lists[name] = items.filter(({ task }) => `${task.id} ${title(task)}`.toLowerCase().includes(query));
+        pages[name] = Math.max(1, Math.ceil(lists[name].length / 24));
+      }
+      const section = sections.includes(input.section) ? input.section : sections.find((name) => counts[name]) ?? 'blocked';
+      const page = Math.min(input.page, pages[section] - 1);
+      for (const name of sections) {
+        const start = name === section ? page * 24 : 0;
+        lists[name] = lists[name].slice(start, start + 24);
+      }
+      pagination = { section, counts, page, pages, query };
+    }
+    return { project: this.config.projectPath,
+      approvals: lists.approvals.map(({ task, card }) => ({ ...row(task), card })),
+      reviews: lists.reviews.map(({ task }) => row(task)), accepted: accepted.slice(-12).reverse().map(row),
+      blocked: lists.blocked.map(({ task }) => ({
+        ...row(task), pausedAt: task.pausedAt, recoverable: !task.pausedAt && task.state === 'needs_input',
+        question: taskQuestion(task) ?? undefined,
+        mergeRetry: this.byTask(task.id, task.version, 'merge')?.target?.slice(11) ?? task.blockedMergeTarget,
+      })),
+      ...(pagination && { pagination }),
     };
   }
 }

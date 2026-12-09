@@ -9,7 +9,7 @@ export function approvalRequest(configuration, operation, input) {
   const config = loadConfig(configuration);
   return Store.using(config, (store) => {
     if (operation === 'list') {
-      const board = taskCommand(store, config, 'listApprovals');
+      const board = taskCommand(store, config, 'listApprovals', input ?? {});
       const root = dirname(config.configPath);
       const pending = join(root, 'dispatcher-name.txt');
       if (existsSync(pending) && !existsSync(join(root, 'dispatcher-connected.txt'))) {

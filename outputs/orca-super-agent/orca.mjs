@@ -19,13 +19,14 @@ function quotaFromTranscript(entries) {
     (entry.kind === 'error' || entry.role === 'assistant') && isQuotaError(entry.text ?? entry.message));
 }
 
-const installedOrca = process.platform === 'win32'
+const windows = process.platform === 'win32';
+const installedOrca = windows
   ? [process.env.LOCALAPPDATA, path.join(homedir(), 'AppData', 'Local')]
     .filter(Boolean)
     .map((directory) => path.join(directory, 'Programs', 'orca', 'resources', 'bin', 'orca.exe'))
     .find(existsSync)
   : undefined;
-const defaultOrca = installedOrca || (process.platform === 'win32' ? 'orca.exe' : 'orca');
+const defaultOrca = installedOrca || (windows ? 'orca.exe' : 'orca');
 const safeLaunchRefusals = new Set([
   'invalid_argument', 'incompatible_runtime', 'selector_ambiguous', 'selector_not_found',
   'LINEAGE_PARENT_AMBIGUOUS', 'agent_launch_model_unsupported', 'agent_launch_effort_unsupported',
@@ -49,6 +50,12 @@ function commandArgument(label, value) {
   return value;
 }
 
+function workerPrompt(value, extra = '') {
+  const prompt = commandArgument('Worker 指令', value);
+  if (prompt.length > 24_000) throw fault('invalid_argument', `Worker 指令超过本地 CLI 长度上限${extra}。`);
+  return prompt;
+}
+
 function repoSelector(config) {
   if (config.repoId) return `id:${config.repoId.replace(/^id:/, '')}`;
   if (config.projectPath) return `path:${path.resolve(config.projectPath)}`;
@@ -57,6 +64,10 @@ function repoSelector(config) {
 
 function worktreeSelector(id) {
   return id.startsWith('id:') ? id : `id:${id}`;
+}
+
+function belongsToRepo(worktreeId, selector) {
+  return worktreeId && worktreeSelector(worktreeId).startsWith(`${selector}::`);
 }
 
 function sessionAddress(id) {
@@ -78,7 +89,7 @@ function matchingReport(entries, run) {
 function sameLocalPath(a, b) {
   const normalize = (value) => {
     const absolute = path.resolve(value);
-    return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    return windows ? absolute.toLowerCase() : absolute;
   };
   return typeof a === 'string' && typeof b === 'string' && normalize(a) === normalize(b);
 }
@@ -99,10 +110,18 @@ function agentTerminal(effects) {
   return effects?.find(({ kind, role }) => kind === 'terminal' && role === 'agent');
 }
 
-function launchReceipt(task, worker, attempt, fields) {
+function launchReceipt(task, worker, attempt, { worktreePath, ...fields }) {
   return { taskId: task.id, version: task.version, attempt, workerId: worker.id,
-    worktreePath: workspaceDetail(fields.worktreeId), requestedModel: worker.model || null,
+    worktreePath: worktreePath || workspaceDetail(fields.worktreeId), requestedModel: worker.model || null,
     requestedEffort: worker.effort || null, ...fields };
+}
+
+function claimRecovery(store, key, next, claimed) {
+  return store?.transaction(() => {
+    const current = store.coordinatorRecovery(key);
+    if (!claimed(current)) store.setCoordinatorRecovery(key, next);
+    return current;
+  });
 }
 
 export class Orca {
@@ -113,7 +132,7 @@ export class Orca {
     this.execute = execute;
     this.coordinatorHandle = config.orcaCoordinatorHandle;
     this.executable = config.orcaPath || defaultOrca;
-    if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(this.executable)) {
+    if (windows && /\.(cmd|bat)$/i.test(this.executable)) {
       throw fault('invalid_argument', '请使用 Orca 自带的 orca.exe。批处理包装器无法安全传递 Worker 指令。');
     }
   }
@@ -124,7 +143,7 @@ export class Orca {
       // Reserve for libuv quoting of spaces, embedded quotes and backslashes.
       return total + value.length + (value.match(/["\\]/g)?.length || 0) + 3;
     }, 0);
-    if (process.platform === 'win32' && windowsCommandLength > 30_000) {
+    if (windows && windowsCommandLength > 30_000) {
       throw fault('invalid_argument', 'Worker 指令超过 Windows 进程参数长度，请缩短证据和指令。');
     }
     return new Promise((resolve, reject) => {
@@ -159,19 +178,21 @@ export class Orca {
 
   async #requestLaunch(args, retryFlag, requestIdField, condition) {
     const options = { timeout: 55_000, mutation: true };
-    return this.#request(args, options).catch((error) => {
+    try { return await this.#request(args, options); }
+    catch (error) {
       const requestId = error[requestIdField];
       if (!requestId || !error[condition]) throw error;
-      return this.#request([...args, retryFlag, requestId], options).catch((replayError) => {
+      try { return await this.#request([...args, retryFlag, requestId], options); }
+      catch (replayError) {
         replayError.uncertain = true;
         replayError[requestIdField] ??= requestId;
         throw replayError;
-      });
-    });
+      }
+    }
   }
 
-  #workerShow(dispatchId) {
-    return this.#request(['orchestration', 'worker-show', '--dispatch', dispatchId, '--full']);
+  #dispatchRequest(command, dispatchId, extra = [], options) {
+    return this.#request(['orchestration', command, '--dispatch', dispatchId, ...extra, '--full'], options);
   }
 
   #project() {
@@ -214,17 +235,24 @@ export class Orca {
     }
   }
 
-  async #createCoordinator(workspacePath = this.config.projectPath) {
-    const repo = await this.#project();
-    const { worktree } = await this.#result(['worktree', 'show', '--worktree', `path:${path.resolve(workspacePath)}`]);
-    if (!worktree?.id || !worktreeSelector(worktree.id).startsWith(`id:${repo.id}::`)) {
-      throw fault('project_mismatch', '总控终端必须建立在配置的 Orca 项目内。');
+  async #createCoordinator(workspacePath = this.config.projectPath, store, key, pending) {
+    let handle;
+    try {
+      const repo = await this.#project();
+      const { worktree } = await this.#result(['worktree', 'show', '--worktree', `path:${path.resolve(workspacePath)}`]);
+      if (!belongsToRepo(worktree?.id, `id:${repo.id}`)) {
+        throw fault('project_mismatch', '总控终端必须建立在配置的 Orca 项目内。');
+      }
+      handle = await this.#createPersistentTerminal(worktreeSelector(worktree.id), 'Super-agent coordinator');
+      if (!handle || !/^term_[a-z\d-]+$/i.test(handle)) {
+        throw fault('orca_terminal_unconfirmed', 'Orca 未返回专用终端句柄，请先在 Orca 核对是否已创建。', { uncertain: true });
+      }
+    } catch (error) {
+      if (!error.uncertain) store?.setCoordinatorRecovery(key, null);
+      throw error;
     }
-    const orcaCoordinatorHandle = await this.#createPersistentTerminal(worktreeSelector(worktree.id), 'Super-agent coordinator');
-    if (!orcaCoordinatorHandle || !/^term_[a-z\d-]+$/i.test(orcaCoordinatorHandle)) {
-      throw fault('orca_terminal_unconfirmed', 'Orca 未返回专用终端句柄，请先在 Orca 核对是否已创建。', { uncertain: true });
-    }
-    return orcaCoordinatorHandle;
+    store?.setCoordinatorRecovery(key, { ...pending, handle });
+    return handle;
   }
 
   async #createPersistentTerminal(workspace, title, ...args) {
@@ -276,12 +304,7 @@ export class Orca {
       }
       if (!runtimeId) throw fault('orca_runtime_unconfirmed', '无法确认当前 Orca 运行实例，已暂停新派工。');
       store.setCoordinatorRecovery(runId, { runtimeId });
-      try { handle = await this.#createCoordinator(); }
-      catch (error) {
-        if (!error.uncertain) store.setCoordinatorRecovery(runId, null);
-        throw error;
-      }
-      store.setCoordinatorRecovery(runId, { runtimeId, handle });
+      handle = await this.#createCoordinator(undefined, store, runId, { runtimeId });
     }
     try {
       const args = ['orchestration', 'run-use', '--id', runId, '--from', handle];
@@ -302,25 +325,10 @@ export class Orca {
 
   async setupCoordinator(workspacePath = this.config.projectPath, store) {
     const key = 'initial-supervision';
-    let pending;
-    if (store) {
-      pending = store.transaction(() => {
-        const existing = store.coordinatorRecovery(key);
-        if (!existing) store.setCoordinatorRecovery(key, { terminalPending: true });
-        return existing;
-      });
-      if (pending?.binding) return pending.binding;
-      if (pending && !pending.handle) throw fault('orca_terminal_unconfirmed', '原总控终端创建结果待确认。', { uncertain: true });
-    }
-    let handle = pending?.handle;
-    if (!handle) {
-      try { handle = await this.#createCoordinator(workspacePath); }
-      catch (error) {
-        if (!error.uncertain) store?.setCoordinatorRecovery(key, null);
-        throw error;
-      }
-      store?.setCoordinatorRecovery(key, { handle });
-    }
+    const pending = claimRecovery(store, key, { terminalPending: true }, Boolean);
+    if (pending?.binding) return pending.binding;
+    if (pending && !pending.handle) throw fault('orca_terminal_unconfirmed', '原总控终端创建结果待确认。', { uncertain: true });
+    const handle = pending?.handle || await this.#createCoordinator(workspacePath, store, key);
     const args = ['orchestration', 'run-create', '--from', handle,
       '--objective', 'Local Super-agent durable worker management'];
     const save = (runId) => {
@@ -329,19 +337,13 @@ export class Orca {
       store?.setCoordinatorRecovery(key, { binding });
       return binding;
     };
-    if (store) {
-      const started = store.transaction(() => {
-        const existing = store.coordinatorRecovery(key);
-        if (!existing?.runStarted && !existing?.binding) store.setCoordinatorRecovery(key, { handle, runStarted: true });
-        return existing;
-      });
-      if (started?.binding) return started.binding;
-      if (started?.runStarted) {
-        const current = await this.#currentRun(handle).catch(() => null);
-        if (current?.runId) return save(current.runId);
-        if (!started.requestId) throw fault('orca_run_unconfirmed', '原监督 Run 创建结果待确认。', { uncertain: true });
-        return save((await this.#result([...args, '--retry-request', started.requestId], { mutation: true })).runId);
-      }
+    const started = claimRecovery(store, key, { handle, runStarted: true }, (record) => record?.runStarted || record?.binding);
+    if (started?.binding) return started.binding;
+    if (started?.runStarted) {
+      const current = await this.#currentRun(handle).catch(() => null);
+      if (current?.runId) return save(current.runId);
+      if (!started.requestId) throw fault('orca_run_unconfirmed', '原监督 Run 创建结果待确认。', { uncertain: true });
+      return save((await this.#result([...args, '--retry-request', started.requestId], { mutation: true })).runId);
     }
     try {
       const { runId } = await this.#result(args, { mutation: true });
@@ -354,17 +356,15 @@ export class Orca {
 
   async startPreview(worktreeId, directory, port) {
     const repo = await this.#project();
-    const workspace = worktreeSelector(worktreeId);
-    if (!workspace.startsWith(`id:${repo.id}::`)) {
+    if (!belongsToRepo(worktreeId, `id:${repo.id}`)) {
       throw fault('project_mismatch', '预览终端必须使用当前 Orca 项目的任务工作区。');
     }
     const token = randomUUID();
     const script = fileURLToPath(new URL('./preview.mjs', import.meta.url));
-    const windows = process.platform === 'win32';
     const quote = windows ? (value) => `'${value.replaceAll("'", "''")}'`
       : (value) => `'${value.replaceAll("'", "'\\''")}'`;
     const command = `${windows ? '& ' : ''}${[process.execPath, script, directory, String(port), token].map(quote).join(' ')}`;
-    const terminal = await this.#createPersistentTerminal(workspace, 'Super-agent preview', '--command', command,
+    const terminal = await this.#createPersistentTerminal(worktreeSelector(worktreeId), 'Super-agent preview', '--command', command,
       ...(windows ? ['--shell', 'powershell.exe'] : []));
     if (!terminal) throw fault('orca_preview_unconfirmed', 'Orca 未返回预览终端句柄。', { uncertain: true });
     const ready = new RegExp(`^ORCA_PREVIEW ${token} (http://127\\.0\\.0\\.1:[0-9]+/)\\s*$`);
@@ -383,16 +383,13 @@ export class Orca {
   }
 
   async launch({ task, worker, attempt, prompt }) {
-    const repo = await this.#project();
-    const projectRepoId = `id:${repo.id}`;
-    const promptText = commandArgument('Worker 指令', prompt);
-    if (promptText.length > 24_000) {
-      throw fault('invalid_argument', 'Worker 指令超过本地 CLI 长度上限，请缩短证据和指令。');
-    }
+    const { id } = await this.#project();
+    const projectRepoId = `id:${id}`;
+    const promptText = workerPrompt(prompt, '，请缩短证据和指令');
     const launchFlags = agentLaunchFlags(worker);
     const name = `super-agent-${String(task.id).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 56)}`;
     const previousWorktreeId = task.worktreeId && worktreeSelector(task.worktreeId);
-    if (previousWorktreeId && !previousWorktreeId.startsWith(`${projectRepoId}::`)) {
+    if (previousWorktreeId && !belongsToRepo(previousWorktreeId, projectRepoId)) {
       throw fault('project_mismatch', '待复用的 worktree 不属于当前 Orca 仓库。');
     }
     if (this.coordinatorHandle || this.config.orcaRunId) {
@@ -414,14 +411,14 @@ export class Orca {
     const outcome = launch.outcome;
     const handle = outcome?.handle || envelope.agentTerminalHandle;
     const worktreeId = launch.worktreeId || envelope.worktree?.id || task.worktreeId;
-    if (!handle || !worktreeId || !worktreeSelector(worktreeId).startsWith(`${projectRepoId}::`)) {
+    if (!handle || !belongsToRepo(worktreeId, projectRepoId)) {
       throw fault('orca_launch_unconfirmed', 'Orca 未返回可关联的 Worker 与 worktree 身份，需核对已有会话后再派工。', {
         uncertain: true, operationId: launch.operationId,
       });
     }
     const kind = outcome?.kind === 'structured' ? 'chat' : 'terminal';
     return launchReceipt(task, worker, attempt, { kind, handle, worktreeId,
-      worktreePath: envelope.worktree?.path || workspaceDetail(worktreeId),
+      worktreePath: envelope.worktree?.path,
       sessionId: sessionAddress(outcome?.sessionId || (kind === 'chat' ? handle : undefined)),
       runtimeId: result._meta?.runtimeId, operationId: launch.operationId,
       promptOutcome: launch.prompt?.outcome,
@@ -456,9 +453,10 @@ export class Orca {
     const effects = Array.isArray(receipt.effects) ? receipt.effects : [];
     let worktreeId = receipt.worktreeId ?? effects.find((effect) => effect.kind === 'worktree')?.id
       ?? (previousWorktreeId ? previousWorktreeId.slice(3) : undefined);
-    const shown = dispatchId && !worktreeId ? (await this.#workerShow(dispatchId).catch(() => null))?.result : null;
+    const shown = dispatchId && !worktreeId
+      ? (await this.#dispatchRequest('worker-show', dispatchId).catch(() => null))?.result : null;
     worktreeId ??= shown?.projection?.workspace?.id ?? shown?.worker?.worktreeId;
-    if (!dispatchId || !worktreeId || !worktreeSelector(worktreeId).startsWith(`${projectRepoId}::`)) {
+    if (!dispatchId || !belongsToRepo(worktreeId, projectRepoId)) {
       throw fault('orca_worker_start_unconfirmed', 'Orca 未返回同一项目中可关联的监督任务和 worktree，需核对现有派工。', {
         uncertain: Boolean(dispatchId || worktreeId || receipt.state !== 'failed'), dispatchId,
       });
@@ -475,21 +473,21 @@ export class Orca {
   }
 
   async #inspectSupervised(run) {
-    const shown = await this.#workerShow(run.dispatchId);
-    const value = shown.result;
-    const dispatchId = value.dispatch?.id ?? value.worker?.dispatchId;
-    if (dispatchId !== run.dispatchId || (run.orcaRunId && value.dispatch?.runId && value.dispatch.runId !== run.orcaRunId)) {
+    const shown = await this.#dispatchRequest('worker-show', run.dispatchId);
+    const { dispatch, worker, projection, observation, terminalResource } = shown.result;
+    const dispatchId = dispatch?.id ?? worker?.dispatchId;
+    if (dispatchId !== run.dispatchId || (run.orcaRunId && dispatch?.runId && dispatch.runId !== run.orcaRunId)) {
       return { state: 'unknown', detail: 'Orca 未确认监督记录属于本任务。' };
     }
 
-    const agentEffect = agentTerminal(value.worker?.effects);
-    let sessionId = sessionAddress(value.worker?.orcaSessionId ?? agentEffect?.sessionId ?? run.sessionId);
-    const handle = value.worker?.agentTerminalHandle ?? value.terminalResource?.terminalHandle ?? agentEffect?.id ?? run.handle;
-    const live = value.projection?.liveness?.verdict;
-    const activity = value.projection?.stage?.activity;
-    const dispatchStatus = value.dispatch?.status ?? value.worker?.state;
+    const agentEffect = agentTerminal(worker?.effects);
+    let sessionId = sessionAddress(worker?.orcaSessionId ?? agentEffect?.sessionId ?? run.sessionId);
+    const handle = worker?.agentTerminalHandle ?? terminalResource?.terminalHandle ?? agentEffect?.id ?? run.handle;
+    const live = projection?.liveness?.verdict;
+    const activity = projection?.stage?.activity;
+    const dispatchStatus = dispatch?.status ?? worker?.state;
     const settled = ['completed', 'failed', 'cancelled', 'stopped', 'succeeded'].includes(dispatchStatus);
-    if (!settled && value.observation?.agentWait) {
+    if (!settled && observation?.agentWait) {
       return { state: 'running', sessionId, detail: '监督 Worker 等待在 Orca 中处理交互。' };
     }
     const kind = handle?.startsWith('term_') ? 'terminal' : 'chat';
@@ -502,25 +500,24 @@ export class Orca {
     if (!settled && !stopped && (direct?.state === 'running' || direct?.report)) return direct;
     sessionId = direct?.sessionId ?? sessionId;
     if (!settled && !stopped && direct?.state !== 'idle' && !['idle', 'done'].includes(activity)) {
-      return live === 'live' || ['starting', 'ready', 'running'].includes(value.worker?.state)
+      return live === 'live' || ['starting', 'ready', 'running'].includes(worker?.state)
         ? { state: 'running', sessionId }
         : { state: 'unknown', sessionId, detail: 'Orca 尚未确认监督 Worker 的执行状态。' };
     }
-    const read = direct?.report ? null : await this.#result(
-      ['orchestration', 'worker-read', '--dispatch', run.dispatchId, '--source', 'transcript', '--limit', '16', '--full'],
-    ).catch(() => null);
+    const read = direct?.report ? null : (await this.#dispatchRequest('worker-read', dispatchId,
+      ['--source', 'transcript', '--limit', '16']).catch(() => null))?.result;
     const exact = read?.sourceExact === true ? !read.dispatchId || read.dispatchId === dispatchId
       : read?.dispatchId === dispatchId && read.sourceIdentity && !read.fallbackReason && read.sourceExact !== false;
     const entries = read?.source === 'transcript' && exact ? read.transcript?.messages?.map(({ role, blocks }) => ({
       kind: 'message', role, text: blocks?.filter(({ type }) => type === 'text').map(({ text }) => text).join('\n'),
     })) : undefined;
     const report = direct?.report ?? matchingReport(entries, run);
-    const quota = !report && (direct?.quota || quotaFromError(value.worker?.lastError) ||
-      quotaFromError(value.dispatch?.lastFailure) || quotaFromTranscript(entries));
+    const quota = !report && (direct?.quota || quotaFromError(worker?.lastError) ||
+      quotaFromError(dispatch?.lastFailure) || quotaFromTranscript(entries));
     const state = stopped ? 'exited' : 'idle';
     if (!report && !quota && (dispatchStatus === 'completed' ||
-        value.projection?.outcome === 'succeeded' || value.worker?.state === 'succeeded')) {
-      const receipt = await this.#completionReceipt(run, value.dispatch?.taskId ?? value.projection?.taskId).catch(() => null);
+        projection?.outcome === 'succeeded' || worker?.state === 'succeeded')) {
+      const receipt = await this.#completionReceipt(run, dispatch?.taskId ?? projection?.taskId).catch(() => null);
       return { state, sessionId, completion: receipt ?? { dispatchId, outcome: 'succeeded' } };
     }
     const detail = stopped ? 'Orca 确认监督 Worker 已退出。'
@@ -560,7 +557,7 @@ export class Orca {
     const rows = (owned.workers ?? []).filter((row) => row.taskId === matches[0].id && row.runId === runId);
     if (rows.length !== 1) return null;
     const dispatchId = rows[0].dispatchId;
-    const shown = await this.#workerShow(dispatchId);
+    const shown = await this.#dispatchRequest('worker-show', dispatchId);
     const detail = shown.result;
     const workspace = detail.worker?.worktreeId;
     const repo = await this.#project();
@@ -618,9 +615,8 @@ export class Orca {
       if (!address) return { state: 'unknown', detail: '等待 Orca 报告此 Worker 的会话 ID。' };
       const location = settled ? null : await this.#result(['agent', 'show', address]).catch(() => null);
       const places = location?.places;
-      const active = places?.some((place) => ['working', 'waiting', 'blocked'].includes(place.state));
-      if (active) {
-        const needsPerson = places.some((place) => ['waiting', 'blocked'].includes(place.state));
+      const needsPerson = places?.some((place) => place.state === 'waiting' || place.state === 'blocked');
+      if (needsPerson || places?.some((place) => place.state === 'working')) {
         return { state: 'running', sessionId: address, detail: needsPerson ? 'Worker 等待在 Orca 中处理交互。' : undefined };
       }
       let readError;
@@ -655,8 +651,7 @@ export class Orca {
   }
 
   async send(run, prompt) {
-    const message = commandArgument('Worker 指令', prompt);
-    if (message.length > 24_000) throw fault('invalid_argument', 'Worker 指令超过本地 CLI 长度上限。');
+    const message = workerPrompt(prompt);
     if (run.kind === 'chat') {
       const address = sessionAddress(run.sessionId);
       if (!address) throw fault('session_required', '无法确定 Orca 聊天会话。');
@@ -675,10 +670,7 @@ export class Orca {
   async stop(run) {
     try {
       if (run.kind === 'supervised') {
-        const receipt = await this.#result(
-          ['orchestration', 'worker-stop', '--dispatch', run.dispatchId, '--full'],
-          { timeout: 35_000, mutation: true },
-        );
+        const { result: receipt } = await this.#dispatchRequest('worker-stop', run.dispatchId, [], { timeout: 35_000, mutation: true });
         const helpersUnconfirmed = receipt.helperStopError
           || receipt.helpers?.some((helper) => ['unconfirmed', 'starting'].includes(helper.outcome));
         const confirmed = receipt.dispatchId === run.dispatchId && !helpersUnconfirmed

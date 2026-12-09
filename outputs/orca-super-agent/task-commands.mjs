@@ -4,6 +4,7 @@ import { handoffFor, projectNotes } from './handoff.mjs';
 export function taskCommand(store, config, operation, input = {}) {
   const { id, version, text } = input;
   switch (operation) {
+    case 'status': return id ? store.get(id) : store.list({ recentRoots: input.recentRoots });
     case 'submit': return store.create(text, input);
     case 'update': return store.update(id, text, input);
     case 'pause': return store.setPaused(id, true);
@@ -23,13 +24,13 @@ export function taskCommand(store, config, operation, input = {}) {
       return { id: store.update(id, instruction, { expected }).id };
     }
   }
-  if (operation === 'listApprovals') return new Approvals(store, config).snapshot();
-  if (!config.approvals) throw new Error('此项目尚未启用审批。');
+  if (operation !== 'listApprovals' && !config.approvals) throw new Error('此项目尚未启用审批。');
   const approvals = new Approvals(store, config);
   switch (operation) {
+    case 'listApprovals': return approvals.snapshot(input);
     case 'decide': return approvals.decide(id, input.decision);
-    case 'review': return approvals.review(id, version);
-    case 'prepare': return approvals.prepare(id, version);
+    case 'review':
+    case 'prepare': return approvals[operation](id, version);
     case 'prepareMerge': return approvals.prepareMerge(id, version, input.branch);
     case 'rework': return store.rework(id, version, text, { childId: input.childId, all: input.all,
       isAccepted: (taskId, taskVersion) => Boolean(approvals.byTask(taskId, taskVersion, 'review')) });

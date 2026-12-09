@@ -90,6 +90,59 @@ async function dispatchDuringRecovery({ Store, Controller }, label) {
   return { p50: +durations[9].toFixed(3), p95: +durations[18].toFixed(3) };
 }
 
+async function observeMixedHistory(previous, current) {
+  const trials = 35;
+  const queueSize = 5000;
+  const startAt = new Date(Date.now() - 70_000).toISOString();
+  function prepare({ Store, Controller }, label) {
+    const queue = new Store(join(fixture, `mixed-${label}`));
+    const inspected = [];
+    const controller = new Controller({ maxParallel: 2, staleMs: 60_000 }, queue, {
+      async inspect(run) { inspected.push(run.dispatchId); return { state: 'running' }; },
+    });
+    queue.transaction(() => {
+      for (let i = 1; i <= queueSize; i++) {
+        const active = i === 1;
+        queue.put({ id: `A-${i}`, version: 1, goal: 'x'.repeat(1500),
+          state: active ? 'running' : i % 3 === 0 ? 'cancelled' : 'needs_input',
+          ...(active && { run: { dispatchId: 'live' }, attempt: 1, updatedRunAt: startAt }),
+        });
+      }
+    });
+    controller.start();
+    const tasks = queue.list();
+    return { controller, queue, tasks, inspected, timings: { tick: [], watchdog: [] } };
+  }
+  const subjects = [prepare(previous, 'reference'), prepare(current, 'current')];
+  const collect = (durations) => {
+    durations.sort((a, b) => a - b);
+    return { p50: +durations[17].toFixed(3), p95: +durations[33].toFixed(3) };
+  };
+  try {
+    for (const { controller } of subjects) { await controller.tick(); controller.watchdog(); }
+    for (let i = 0; i < trials; i++) {
+      for (const { controller, timings } of (i % 2 ? subjects.slice().reverse() : subjects)) {
+        const start = performance.now();
+        await controller.tick();
+        const ticked = performance.now();
+        controller.watchdog();
+        timings.tick.push(ticked - start);
+        timings.watchdog.push(performance.now() - ticked);
+      }
+    }
+    const results = subjects.map(({ queue, tasks, inspected, timings }) => {
+      assert.deepEqual(queue.list(), tasks);
+      assert.deepEqual(inspected, Array(trials + 1).fill('live'));
+      const notices = queue.history('A-1', 10, 'worker_progress_unconfirmed');
+      assert.deepEqual(notices.map(({ payload }) => payload), [{ attempt: 1, since: startAt }]);
+      return { tick: collect(timings.tick), watchdog: collect(timings.watchdog) };
+    });
+    return { tasks: queueSize, trials, previous: results[0], current: results[1] };
+  } finally {
+    for (const { controller, queue } of subjects) { controller.close(); queue.close(); }
+  }
+}
+
 try {
   seed(store);
   const legacy = () => store.list().filter((task) => !task.parentId).slice(-8);
@@ -113,7 +166,8 @@ try {
     }
   }
   console.log(JSON.stringify({ tasks: 5000, events: 100000, trials: 35, unit: 'ms', previous, current,
-    idleControllerTick, dispatchWith200msRecovery }, null, 2));
+    idleControllerTick, dispatchWith200msRecovery,
+    mixedHistory: baseline && await observeMixedHistory(baseline, implementations.current) }, null, 2));
 } finally {
   store.close();
   rmSync(fixture, { recursive: true, force: true });

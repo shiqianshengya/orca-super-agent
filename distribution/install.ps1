@@ -23,6 +23,10 @@ function Write-Utf8([string]$Path, [string]$Value) {
     [IO.File]::WriteAllText($Path, $Value, $utf8)
 }
 
+function Read-Json([string]$Path) {
+    Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+
 function Pick-Project {
     Add-Type -AssemblyName System.Windows.Forms
     $picker = New-Object Windows.Forms.FolderBrowserDialog
@@ -89,9 +93,7 @@ $instance = if ($root -ne $defaultRoot) {
     finally { $sha.Dispose() }
 }
 $configPath = Join-Path $root 'project.json'
-if (Test-Path -LiteralPath $configPath) {
-    $existing = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-}
+if (Test-Path -LiteralPath $configPath) { $existing = Read-Json $configPath }
 if (!$ProjectPath) {
     $ProjectPath = if ($ChooseProject) { Pick-Project } elseif ($existing.projectPath) { $existing.projectPath } else { New-TrialProject $root }
 }
@@ -127,11 +129,13 @@ if (!$repo.ok) {
 if (!$repo.result.repo.id) { throw 'Orca 没有返回项目 ID。' }
 
 $agentDir = Join-Path $root 'orca-super-agent'
+$agent = Join-Path $agentDir 'agent.mjs'
+$bridge = Join-Path $agentDir 'approval-panel-api.mjs'
 $panelDir = Join-Path $root 'orca-approval-card'
 $panelSrc = Join-Path $panelDir 'src'
 New-Item -ItemType Directory -Path $root,$agentDir,$panelDir,$panelSrc -Force | Out-Null
 Copy-Item -Path (Join-Path $PSScriptRoot 'orca-super-agent\*') -Destination $agentDir -Force
-$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'orca-approval-card\orca-plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$manifest = Read-Json (Join-Path $PSScriptRoot 'orca-approval-card\orca-plugin.json')
 if ($instance) {
     $label = Split-Path -Leaf $project
     $manifest.id = "superagent-queue-$instance"
@@ -146,13 +150,9 @@ foreach ($file in 'run-queue.ps1','setup-dispatcher.ps1','dispatcher.md','Verify
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $root -Force
 }
 
-if (!$GitHubRepository) {
-    $GitHubRepository = $existing.github.repository
-    if (!$GitHubRepository) {
-        $GitHubRepository = ((Split-Path -Leaf $project) -replace '[^a-zA-Z0-9._-]+', '-') -replace '^[-.]+|[-.]+$', ''
-        if (!$GitHubRepository) { $GitHubRepository = 'super-agent-project' }
-    }
-}
+if (!$GitHubRepository) { $GitHubRepository = $existing.github.repository }
+if (!$GitHubRepository) { $GitHubRepository = ((Split-Path -Leaf $project) -replace '[^a-zA-Z0-9._-]+', '-') -replace '^[-.]+|[-.]+$', '' }
+if (!$GitHubRepository) { $GitHubRepository = 'super-agent-project' }
 if ($GitHubRepository -notmatch '^(?!-)[A-Za-z0-9._-]{1,100}$' -or $GitHubRepository -in '.', '..') {
     throw 'GitHub 仓库名格式无效。请用 -GitHubRepository 指定仓库名。'
 }
@@ -171,37 +171,29 @@ if ($ConfigureGitHub -and !$PrepareOnly -and !$SkipGitHubLogin) {
         Write-Host 'GitHub 登录未完成。可以继续安装，之后用 gh auth login 补做。'
     }
 }
-$template = Get-Content -LiteralPath (Join-Path $agentDir 'models.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if (!$existing) {
-    $config = [ordered]@{
-        mode = 'orca'; projectPath = $project; dataDir = './state'; orcaPath = $OrcaPath
-        repoId = $repo.result.repo.id; approvals = $true; maxParallel = $template.maxParallel; pollMs = $template.pollMs
-        managedSupervision = $true; router = $template.router; quotaCooldownMs = $template.quotaCooldownMs
-        gitPath = $git; ghPath = $gh; github = $github
+$template = Read-Json (Join-Path $agentDir 'models.example.json')
+$config = if ($existing) { $existing } else {
+    [pscustomobject][ordered]@{
+        mode = 'orca'; projectPath = $project; dataDir = './state'
+        maxParallel = $template.maxParallel; pollMs = $template.pollMs; workers = $template.workers
         adaptiveRouting = 'shadow'
         actionPolicy = @{ version = 'pilot-1'; mode = 'shadow'; rules = @{ local_handoff = 'allow' } }
-        workers = $template.workers
     }
-    Write-Utf8 $configPath ($config | ConvertTo-Json -Depth 12)
-} else {
-    $bindings = @{
-        orcaPath = $OrcaPath; repoId = $repo.result.repo.id; approvals = $true
-        gitPath = $git; ghPath = $gh; github = $github
-    }
-    foreach ($setting in $bindings.GetEnumerator()) {
-        Add-Member -InputObject $existing -MemberType NoteProperty -Name $setting.Key -Value $setting.Value -Force
-    }
-    foreach ($setting in @{ managedSupervision = $true; router = $template.router; quotaCooldownMs = $template.quotaCooldownMs }.GetEnumerator()) {
-        if (!$existing.PSObject.Properties[$setting.Key]) {
-            Add-Member -InputObject $existing -MemberType NoteProperty -Name $setting.Key -Value $setting.Value
-        }
-    }
-    Write-Utf8 $configPath ($existing | ConvertTo-Json -Depth 12)
 }
-$target = Join-Path $root 'queue-target.txt'
-Write-Utf8 $target $configPath
+$bindings = @{
+    orcaPath = $OrcaPath; repoId = $repo.result.repo.id; approvals = $true
+    gitPath = $git; ghPath = $gh; github = $github
+}
+foreach ($default in @{ managedSupervision = $true; router = $template.router; quotaCooldownMs = $template.quotaCooldownMs }.GetEnumerator()) {
+    if (!$config.PSObject.Properties[$default.Key]) { $bindings[$default.Key] = $default.Value }
+}
+foreach ($setting in $bindings.GetEnumerator()) {
+    Add-Member -InputObject $config -MemberType NoteProperty -Name $setting.Key -Value $setting.Value -Force
+}
+Write-Utf8 $configPath ($config | ConvertTo-Json -Depth 12)
+Write-Utf8 (Join-Path $root 'queue-target.txt') $configPath
 Write-Utf8 (Join-Path $root 'node-path.txt') $node
-$binding = @{ node = $node; git = $git; bridge = (Join-Path $agentDir 'approval-panel-api.mjs'); project = $configPath } | ConvertTo-Json -Compress
+$binding = @{ node = $node; git = $git; bridge = $bridge; project = $configPath } | ConvertTo-Json -Compress
 Write-Utf8 (Join-Path $panelSrc 'local.json') $binding
 $legacyBinding = Join-Path $panelSrc 'local.mjs'
 if (Test-Path -LiteralPath $legacyBinding -PathType Leaf) {
@@ -211,13 +203,13 @@ if (Test-Path -LiteralPath $legacyBinding -PathType Leaf) {
 $installed = & (Join-Path $root 'Verify-Release.ps1') -Root $root
 if ($installed.ReleaseSHA256 -ne $release.ReleaseSHA256) { throw '安装后的发布清单与安装包不一致。' }
 Write-Host "已核对发布版 $($installed.Version) · $($installed.RuntimeFiles) 个运行文件"
-$bridge = & $node --no-warnings (Join-Path $agentDir 'approval-panel-api.mjs') $configPath list
-if ($LASTEXITCODE -or !(ConvertFrom-Json -InputObject $bridge).ok) { throw '本地任务队列未能初始化。' }
+$queue = & $node --no-warnings $bridge $configPath list
+if ($LASTEXITCODE -or !(ConvertFrom-Json -InputObject $queue).ok) { throw '本地任务队列未能初始化。' }
 if ($PrepareOnly) { Write-Host "Prepared: $root"; return }
 
 if (!$existing -or $existing.managedSupervision) {
     Write-Host '正在核对项目的 Orca 监督 Run…'
-    $supervision = & $node --no-warnings (Join-Path $agentDir 'agent.mjs') supervise --ensure --config $configPath --json
+    $supervision = & $node --no-warnings $agent supervise --ensure --config $configPath --json
     if ($LASTEXITCODE -or !(($supervision | ConvertFrom-Json).orcaRunId)) { throw '监督 Run 尚未确认。重新运行安装可接回原绑定。' }
 }
 
@@ -229,10 +221,10 @@ if (!$plugin.ok -and $plugin.error.code -eq 'approval_required') {
         Write-Host '验收卡插件将以当前 Windows 用户身份运行本机代码，连接这个项目的任务队列。'
         if ((Read-Host '信任本安装包，并同意 Orca 启用验收卡？输入 Y 确认') -ne 'Y') { throw '已暂停插件安装。可重新运行继续。' }
     } else {
-        $bundleManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'bundle-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $bundleManifest = Read-Json (Join-Path $PSScriptRoot 'bundle-manifest.json')
         foreach ($file in 'orca-plugin.json','src/review.tsx','src/worker.mjs') {
             $record = @($bundleManifest.files | Where-Object path -ceq "orca-approval-card/$file")
-            if ($record.Count -ne 1 -or (Get-InstallFileHash (Join-Path $PSScriptRoot "orca-approval-card/$file")) -ne $record[0].sha256) {
+            if ($record.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot "orca-approval-card/$file")).Hash -ne $record[0].sha256) {
                 throw '验收卡文件校验失败，请重新解压安装包。'
             }
         }
@@ -266,7 +258,7 @@ if (!$NoStartup) {
     $shortcut.WindowStyle = 7
     $shortcut.Save()
 }
-if ($existing) { Reload-IdleController (Join-Path $agentDir 'agent.mjs') $configPath $node }
+if ($existing) { Reload-IdleController $agent $configPath $node }
 Start-Process -FilePath $powershell -ArgumentList $runArgs -WindowStyle Hidden
 if ($bot) { Write-Host "安装完成：$project。打开左侧「$($bot.name)」并选择你已配置的代理。" }
 else { Write-Host "试用项目、验收卡和 Watchdog 已安装。在 Orca 左侧新建名为「$BotName」的 Bot，在创建页选择代理并确认。后台会自动绑定队列。" }

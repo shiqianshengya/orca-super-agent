@@ -1,4 +1,4 @@
-import { atom, Badge, Button, Card, EmptyState, Heading, plugin, read, Row, Select, set, Stack, Text, Textarea, type PanelContext } from 'orca';
+import { atom, Badge, Button, Card, EmptyState, Heading, Input, plugin, read, Row, Select, set, Stack, Text, Textarea, type PanelContext } from 'orca';
 
 type Item = {
   id: string; version: number; title: string; detail: string; worktree?: string; summary?: string;
@@ -11,8 +11,12 @@ type Item = {
   card?: { id: string; status: string; kind: 'handoff' | 'merge'; target: string; source: string;
     expected?: string; method?: string; description?: string };
 };
-type Board = { project: string; approvals: Item[]; reviews: Item[]; blocked: Item[]; accepted?: Item[]; dispatcherSetup?: string };
 type Tab = 'approvals' | 'reviews' | 'blocked';
+type Selection = { section?: Tab; page: number; query: string };
+type Board = Record<Tab, Item[]> & {
+  project: string; accepted?: Item[]; dispatcherSetup?: string;
+  pagination?: Selection & { counts: Record<Tab, number>; pages: Record<Tab, number> };
+};
 type DraftMode = 'resume' | 'single' | 'all';
 type Draft = { id: string; version: number; mode: DraftMode; text: string; childId: string; error: string; questionId?: string };
 type Handoff = { artifacts: { path: string; attempt: number }[];
@@ -20,7 +24,8 @@ type Handoff = { artifacts: { path: string; attempt: number }[];
   sourceHandoff?: { from: string; taskId: string; version: number } };
 type ActionResult = { status?: string; id?: string; waiting?: string[]; reopened?: string[]; duplicate?: boolean };
 const board = atom<Board | null>(null);
-const tab = atom<Tab>('approvals');
+const selection = atom<Selection>({ page: 0, query: '' });
+const filter = atom('');
 const message = atom('');
 const busy = atom(false);
 const opened = atom('');
@@ -80,14 +85,33 @@ function actionMessage(operation: string, result: ActionResult, done: string) {
 
 async function loadBoard() {
   try {
-    const value = await plugin.request('approvals.list', {}) as Board;
-    if (!read(board)) set(tab, value.approvals.length ? 'approvals' : value.reviews.length ? 'reviews' : 'blocked');
-    set(board, value);
+    for (;;) {
+      const requested = read(selection);
+      const value = await plugin.request('approvals.list', requested) as Board;
+      if (requested !== read(selection)) continue;
+      const section = value.pagination?.section ?? requested.section ??
+        (value.approvals.length ? 'approvals' : value.reviews.length ? 'reviews' : 'blocked');
+      const page = value.pagination?.page ?? requested.page;
+      if (section !== requested.section || page !== requested.page) set(selection, { ...requested, section, page });
+      set(board, value);
+      return;
+    }
   } catch (error) { set(message, errorText(error)); }
 }
 
 function refresh() {
   return pendingRefresh ??= loadBoard().finally(() => { pendingRefresh = undefined; });
+}
+
+function shows(data: Board | null, { section, page, query }: Selection) {
+  const paging = data?.pagination;
+  return data && (!paging || (paging.query === query && page === (paging.section === section ? paging.page : 0)));
+}
+
+function navigate(change: Partial<Selection>) {
+  const next = { ...read(selection), ...change };
+  set(selection, next);
+  if (!shows(read(board), next)) return refresh();
 }
 
 async function act(operation: string, data: Record<string, unknown>, done = '') {
@@ -174,6 +198,9 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
   const form = current?.id === item.id ? current : null;
   const loaded = read(handoff);
   const record = loaded?.key === `${item.id}:${item.version}` ? loaded : null;
+  const toggleDetails = () => set(opened, isOpen ? '' : item.id);
+  const action = (label: string, variant: 'solid' | 'outline' | 'ghost', onPress: () => void | Promise<void>, disabled = waiting) =>
+    <Button variant={variant} disabled={disabled} onPress={onPress}>{label}</Button>;
   return (
     <Card title={item.title}>
       <Stack gap="sm">
@@ -184,38 +211,34 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
             <Text size="sm">{card.target.replace('refs/heads/', '')}</Text>
             <Text size="xs" muted>来源提交 {card.source}</Text>
             {merging ? <Text size="xs" muted>目标当前提交 {card.expected}。{card.method === 'merge-commit' ? '将生成合并提交。' : card.method === 'already' ? '目标已包含来源提交。' : '将快进目标分支。'}</Text> : null}
-            {card.description ? <Button variant="ghost" onPress={() => set(opened, isOpen ? '' : item.id)}>{isOpen ? '收起改动' : '看改动摘要'}</Button> : null}
+            {card.description ? <Button variant="ghost" onPress={toggleDetails}>{isOpen ? '收起改动' : '看改动摘要'}</Button> : null}
             {card.description && isOpen ? card.description.split('\n').map((line, i) => <Text key={i} size="xs">{line}</Text>) : null}
             {card.status === 'pending' ? <Row gap="sm" wrap>
-              <Button disabled={waiting} variant="solid" onPress={() => act('decide', { id: card.id, decision: 'approve' }, '已批准，后台将执行一次。')}>{merging ? '批准合并' : '批准创建'}</Button>
-              <Button disabled={waiting} variant="ghost" onPress={() => act('decide', { id: card.id, decision: 'reject' }, '已拒绝该操作。')}>拒绝</Button>
+              {action(merging ? '批准合并' : '批准创建', 'solid', () => act('decide', { id: card.id, decision: 'approve' }, '已批准，后台将执行一次。'))}
+              {action('拒绝', 'ghost', () => act('decide', { id: card.id, decision: 'reject' }, '已拒绝该操作。'))}
             </Row> : <Badge tone="accent">后台执行中</Badge>}
           </Stack>
         ) : null}
         {section === 'reviews' ? <Row wrap gap="sm">
           {accepted ? <Badge tone="success">已验收</Badge>
-            : <Button disabled={waiting} variant="solid" onPress={() => act('review', id, '已记录验收。')}>确认验收</Button>}
-          <Button variant="ghost" onPress={() => { set(targetBranch, ''); set(opened, isOpen ? '' : item.id); }}>{isOpen ? '收起证据' : '看证据'}</Button>
-          {!accepted ? <Button disabled={waiting} variant="outline" onPress={() => toggleDraft(item, 'single')}>
-            {form?.mode === 'single' ? '取消返工' : '要求返工'}
-          </Button> : null}
-          {!accepted && item.reworkChoices?.length ? <Button disabled={waiting} variant="outline" onPress={() => toggleDraft(item, 'all')}>
-            {form?.mode === 'all' ? '取消全部返工' : '全部返工'}
-          </Button> : null}
-          {isOpen && item.worktree ? <Button disabled={waiting} variant="ghost" onPress={() => act('prepare', id, '已创建审批卡。')}>申请交接分支</Button> : null}
+            : action('确认验收', 'solid', () => act('review', id, '已记录验收。'))}
+          <Button variant="ghost" onPress={() => { set(targetBranch, ''); toggleDetails(); }}>{isOpen ? '收起证据' : '看证据'}</Button>
+          {!accepted ? action(form?.mode === 'single' ? '取消返工' : '要求返工', 'outline', () => toggleDraft(item, 'single')) : null}
+          {!accepted && item.reworkChoices?.length ? action(form?.mode === 'all' ? '取消全部返工' : '全部返工',
+            'outline', () => toggleDraft(item, 'all')) : null}
+          {isOpen && item.worktree ? action('申请交接分支', 'ghost', () => act('prepare', id, '已创建审批卡。')) : null}
         </Row> : null}
         {section === 'blocked' ? <Stack gap="xs">
           {item.pausedAt ? <Badge>已暂停后续派工</Badge> : null}
           <Text>{item.question ? `待答问题 ${item.question.id} · ${item.question.text}` : item.detail}</Text>
           {item.workerReceipt?.reportPath ? <Text size="xs">原 Worker 报告 {item.workerReceipt.reportPath}</Text> : null}
           {item.workerReceipt?.summary ? <Text size="sm">{item.workerReceipt.summary}</Text> : null}
-          {item.pausedAt ? <Button disabled={waiting} variant="solid" onPress={() => act('unpause',
-            { ...id, pausedAt: item.pausedAt }, `${item.id} 已解除暂停，按原依赖继续。`)}>继续任务</Button> : null}
-          {!item.pausedAt && item.canMerge && item.mergeRetry ? <Button disabled={waiting} variant="outline"
-            onPress={() => act('prepareMerge', { ...id, branch: item.mergeRetry }, '已重新生成合并审批，请核对两端提交。')}>重新申请合并</Button> : null}
-          {item.recoverable ? <Button variant="ghost" disabled={waiting} onPress={() => toggleDraft(item, 'resume')}>
-            {form?.mode === 'resume' ? '收起' : item.question ? '回答问题' : '补充要求'}
-          </Button> : null}
+          {item.pausedAt ? action('继续任务', 'solid', () => act('unpause',
+            { ...id, pausedAt: item.pausedAt }, `${item.id} 已解除暂停，按原依赖继续。`)) : null}
+          {!item.pausedAt && item.canMerge && item.mergeRetry ? action('重新申请合并', 'outline',
+            () => act('prepareMerge', { ...id, branch: item.mergeRetry }, '已重新生成合并审批，请核对两端提交。')) : null}
+          {item.recoverable ? action(form?.mode === 'resume' ? '收起' : item.question ? '回答问题' : '补充要求',
+            'ghost', () => toggleDraft(item, 'resume')) : null}
         </Stack> : null}
         {section !== 'approvals' ? <Stack gap="xs">
           <Button variant="ghost" onPress={() => toggleHandoff(item)}>{record ? '收起交接记录' : '看交接记录'}</Button>
@@ -240,8 +263,8 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
           {item.canMerge ? <Stack gap="xs">
             <Textarea label="目标本地分支" value={read(targetBranch)} rows={2} maxLength={120}
               onChange={(value) => set(targetBranch, value)} />
-            <Button variant="outline" disabled={waiting || !read(targetBranch).trim()}
-              onPress={() => act('prepareMerge', { ...id, branch: read(targetBranch).trim() }, '已创建合并审批卡。')}>申请合并</Button>
+            {action('申请合并', 'outline', () => act('prepareMerge',
+              { ...id, branch: read(targetBranch).trim() }, '已创建合并审批卡。'), waiting || !read(targetBranch).trim())}
           </Stack> : null}
         </Stack> : null}
       </Stack>
@@ -251,9 +274,15 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
 
 export default function Panel() {
   const data = read(board);
-  const current = read(tab);
+  const view = read(selection);
+  const { section: current = 'approvals', page, query } = view;
   const section = tabs.find(({ id }) => id === current)!;
-  const selected = data?.[current] ?? [];
+  const rows = data?.[current] ?? [];
+  const paging = data?.pagination;
+  const ready = shows(data, view);
+  const pages = paging?.pages[current] ?? 1;
+  const count = (id: Tab) => paging?.counts[id] ?? data?.[id].length ?? 0;
+  const search = () => navigate({ page: 0, query: read(filter).trim().toLowerCase() });
   return (
     <Stack gap="md">
       <Row justify="between" align="center">
@@ -264,15 +293,25 @@ export default function Panel() {
       {data?.dispatcherSetup ? <Text size="sm">在 Orca 左侧新建「{data.dispatcherSetup}」，选择代理后确认。队列会自动连接。</Text> : null}
       <Row gap="xs" wrap>
         {tabs.map(({ id, title }) => <Button key={id} variant={current === id ? 'solid' : 'ghost'}
-          onPress={() => { set(tab, id); resetSelection(); }}>{title} {data?.[id].length ?? 0}</Button>)}
+          onPress={() => { resetSelection(); return navigate({ section: id, page: 0 }); }}>{title} {count(id)}</Button>)}
       </Row>
+      {pages > 1 || query ? <Row gap="xs" wrap>
+        <Input label="任务编号或标题" type="search" value={read(filter)} maxLength={120}
+          onChange={(value) => set(filter, value)} onSubmit={search} />
+        <Button variant="ghost" onPress={search}>查找</Button>
+      </Row> : null}
       {read(message) ? <Text size="sm">{read(message)}</Text> : null}
-      {!data ? <Text muted>正在连接任务队列</Text> : selected.length === 0 ? (
-        <EmptyState title={section.empty} />
-      ) : selected.map((item) => <TaskCard key={item.id} item={item} section={current} />)}
-      {current === 'reviews' && data?.accepted?.length ? <Button variant="ghost"
+      {ready && pages > 1 ? <Row align="center" justify="between">
+        <Button variant="ghost" disabled={page === 0} onPress={() => navigate({ page: page - 1 })}>上一页</Button>
+        <Text size="xs" muted>{page + 1} / {pages}</Text>
+        <Button variant="ghost" disabled={page + 1 === pages} onPress={() => navigate({ page: page + 1 })}>下一页</Button>
+      </Row> : null}
+      {!ready ? <Text muted>正在加载任务</Text> : rows.length === 0 ? (
+        <EmptyState title={query ? '没有匹配的任务' : section.empty} />
+      ) : rows.map((item) => <TaskCard key={item.id} item={item} section={current} />)}
+      {ready && current === 'reviews' && data?.accepted?.length ? <Button variant="ghost"
         onPress={() => set(showAccepted, !read(showAccepted))}>{read(showAccepted) ? '收起已验收成果' : '查看已验收成果'} {data.accepted.length}</Button> : null}
-      {current === 'reviews' && read(showAccepted) ? data?.accepted?.map((item) =>
+      {ready && current === 'reviews' && read(showAccepted) ? data?.accepted?.map((item) =>
         <TaskCard key={item.id} item={item} section="reviews" accepted />) : null}
     </Stack>
   );

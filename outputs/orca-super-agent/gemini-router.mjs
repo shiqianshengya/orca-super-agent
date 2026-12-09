@@ -11,6 +11,8 @@ const permissions = JSON.stringify({
   permissions: { deny: capabilitiesDenied.map((action) => `${action}(*)`) },
 });
 
+const quotaError = () => Object.assign(new Error('Gemini Router 额度不足。'), { code: 'RESOURCE_EXHAUSTED' });
+
 export async function geminiDecision({ system, input, router }) {
   const timeout = Number.isInteger(router.timeoutMs) ? Math.min(30000, Math.max(2000, router.timeoutMs)) : 22000;
   const model = router.model ?? 'gemini-4-hydrogen';
@@ -19,8 +21,9 @@ export async function geminiDecision({ system, input, router }) {
       !['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) {
     throw new Error('Gemini Router 模型或推理档位无效。');
   }
-  const binary = router.binary || (process.platform === 'win32' ? 'agy.exe' : 'agy');
-  if (typeof binary !== 'string' || (process.platform === 'win32' && !binary.toLowerCase().endsWith('.exe'))) {
+  const windows = process.platform === 'win32';
+  const binary = router.binary || (windows ? 'agy.exe' : 'agy');
+  if (typeof binary !== 'string' || (windows && !binary.toLowerCase().endsWith('.exe'))) {
     throw new Error('Gemini Router 需要本机 Antigravity CLI 的可执行文件。');
   }
   const folder = await mkdtemp(join(tmpdir(), 'super-agent-planner-'));
@@ -45,20 +48,18 @@ export async function geminiDecision({ system, input, router }) {
         cwd: folder, timeout, maxBuffer: 128 * 1024, windowsHide: true,
       }, (error, stdout, stderr) => {
         if (isQuotaError(stderr) || (error && isQuotaError(stdout))) {
-          reject(Object.assign(new Error('Gemini Router 额度不足。'), { code: 'RESOURCE_EXHAUSTED' }));
+          reject(quotaError());
         } else if (error) reject(new Error('Gemini Router CLI 未成功返回。'));
         else resolve(stdout);
       });
       processHandle.stdin?.end();
     });
-    const result = JSON.parse(body);
-    if (result.status !== 'SUCCESS' && [result.error?.message, result.error?.code, result.response].some(isQuotaError)) {
-      throw Object.assign(new Error('Gemini Router 额度不足。'), { code: 'RESOURCE_EXHAUSTED' });
+    const { status, error, response } = JSON.parse(body);
+    if (status === 'SUCCESS' && typeof response === 'string' && response.trim()) return response;
+    if (status !== 'SUCCESS' && [error?.message, error?.code, response].some(isQuotaError)) {
+      throw quotaError();
     }
-    if (result.status !== 'SUCCESS' || typeof result.response !== 'string' || !result.response.trim()) {
-      throw new Error('Gemini Router CLI 未返回有效答复。');
-    }
-    return result.response;
+    throw new Error('Gemini Router CLI 未返回有效答复。');
   } finally {
     await rmdir(folder).catch(() => {});
   }

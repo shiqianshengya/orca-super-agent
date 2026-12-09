@@ -7,19 +7,12 @@ function Read-BundledDependencies {
     return Get-Content -LiteralPath $index -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
-function Get-InstallFileHash([string]$Path) {
-    $stream = [IO.File]::OpenRead($Path)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
-    finally { $stream.Dispose(); $sha.Dispose() }
-}
-
 function Get-VerifiedInstaller($Package) {
     if (!$Package -or $Package.file -notmatch '^[A-Za-z0-9_.-]+\.(exe|msi)$' -or $Package.sha256 -notmatch '^[0-9a-f]{64}$') {
         throw '离线依赖清单格式有误。'
     }
     $file = Join-Path (Join-Path $PSScriptRoot 'vendor') $Package.file
-    if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-InstallFileHash $file) -ne $Package.sha256) {
+    if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file).Hash -ne $Package.sha256) {
         throw "安装文件缺失或校验失败：$($Package.file)。请重新解压安装包。"
     }
     return $file
@@ -55,12 +48,13 @@ function Test-NodeVersion([string]$Node) {
 }
 
 function Require-InstalledDependency([string]$Key, [string]$Executable, [string[]]$Candidates,
-    [string[]]$InstallerArguments = @(), [scriptblock]$Accept = {param($Path) [bool]$Path}) {
+    [string[]]$InstallerArguments = @(), [scriptblock]$Accept = {param($Path) [bool]$Path},
+    [string[]]$AfterInstall = $Candidates, [string]$MissingMessage = "安装后未找到可用的 $Executable。") {
     $path = Find-InstalledExecutable $Executable $Candidates
     if (& $Accept $path) { return $path }
     Install-BundledDependency $Key $InstallerArguments
-    $path = Find-InstalledExecutable $Executable $Candidates
-    if (!(& $Accept $path)) { throw "安装后未找到可用的 $Executable。" }
+    $path = Find-InstalledExecutable $Executable $AfterInstall
+    if (!(& $Accept $path)) { throw $MissingMessage }
     return $path
 }
 
@@ -76,12 +70,9 @@ function Initialize-Dependencies([string]$SelectedOrca) {
     $programs = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
     $defaultOrca = Join-Path $env:LOCALAPPDATA 'Programs\orca\resources\bin\orca.exe'
     if ($SelectedOrca -and !(Test-Path -LiteralPath $SelectedOrca -PathType Leaf)) { throw "找不到指定的 Orca CLI：$SelectedOrca" }
-    $orca = Find-InstalledExecutable 'orca.exe' @($SelectedOrca, $env:ORCA_CLI_COMMAND, $defaultOrca)
-    if (!$orca) {
-        Install-BundledDependency 'orca' @('/S')
-        $orca = Find-InstalledExecutable 'orca.exe' @($defaultOrca, (Join-Path $programs 'orca\resources\bin\orca.exe'))
-    }
-    if (!$orca) { throw 'Orca 安装后未找到 CLI。请用 -OrcaPath 指定 resources\bin\orca.exe。' }
+    $orca = Require-InstalledDependency 'orca' 'orca.exe' @($SelectedOrca, $env:ORCA_CLI_COMMAND, $defaultOrca) @('/S') `
+        -AfterInstall @($defaultOrca, (Join-Path $programs 'orca\resources\bin\orca.exe')) `
+        -MissingMessage 'Orca 安装后未找到 CLI。请用 -OrcaPath 指定 resources\bin\orca.exe。'
 
     $nodeCandidates = @((Join-Path $programs 'nodejs\node.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe'))
     $node = Require-InstalledDependency 'node' 'node.exe' $nodeCandidates -Accept ${function:Test-NodeVersion}

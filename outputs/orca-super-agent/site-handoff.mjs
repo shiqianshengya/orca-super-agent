@@ -1,17 +1,11 @@
-import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { hasVerification } from './router.mjs';
+import { readSiteFile, validSiteSignature } from './site-observations.mjs';
 
 const sitePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 const taskPattern = /^A-\d{3,}(?:\.\d+)?$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-
-function fileText(path, max) {
-  const info = statSync(path);
-  if (!info.isFile() || info.size > max) throw new Error('交接文件类型或大小无效。');
-  return readFileSync(path, 'utf8').replace(/^\uFEFF/, '');
-}
 
 function transferBytes({ from, to, taskId, version, acceptance, evidence }) {
   if (typeof from !== 'string' || !sitePattern.test(from) || typeof to !== 'string' || !sitePattern.test(to) || from === to ||
@@ -35,21 +29,20 @@ function exportHandoff(store, site, taskId, to, keyFile) {
   const envelope = { from: site.id, to, taskId: task.id, version: task.version, acceptance: task.acceptance,
     evidence: sha256(JSON.stringify(task.result)) };
   const bytes = transferBytes(envelope);
-  const key = createPrivateKey(fileText(keyFile, 8192));
+  const key = createPrivateKey(readSiteFile(keyFile, 8192, '交接文件类型或大小无效。'));
   if (key.asymmetricKeyType !== 'ed25519') throw new Error('交接签名需要 Ed25519 私钥。');
   return { ...envelope, signature: sign(null, bytes, key).toString('base64') };
 }
 
 function receiveHandoff(store, site, file) {
-  const envelope = JSON.parse(fileText(file, 16384));
+  const envelope = JSON.parse(readSiteFile(file, 16384, '交接文件类型或大小无效。'));
   if (!envelope || Object.keys(envelope).sort().join(',') !== 'acceptance,evidence,from,signature,taskId,to,version' ||
       envelope.to !== site.id || typeof envelope.from !== 'string' ||
       !Object.hasOwn(site.trustedHandoffKeys ?? {}, envelope.from)) throw new Error('交接来源或目标未获授权。');
   const bytes = transferBytes(envelope);
   const { from, to, taskId, version, acceptance, evidence, signature } = envelope;
   const key = createPublicKey(site.trustedHandoffKeys[from]);
-  if (key.asymmetricKeyType !== 'ed25519' || typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature) ||
-      !verify(null, bytes, key, Buffer.from(signature, 'base64'))) throw new Error('交接签名无效。');
+  if (!validSiteSignature(bytes, key, signature)) throw new Error('交接签名无效。');
   const dedupe = `site-handoff:${from}:${taskId}:${version}:${to}`;
   const digest = sha256(bytes);
   return store.transaction(() => {

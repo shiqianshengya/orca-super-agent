@@ -3,8 +3,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFile, fork } from 'node:child_process';
-import { promisify } from 'node:util';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { Store, Controller } from './controller.mjs';
@@ -15,8 +14,11 @@ import { providerFor } from './quota.mjs';
 import { previewDirectory } from './preview.mjs';
 import { normalizeActionPolicy } from './action-policy.mjs';
 
-const here = dirname(fileURLToPath(import.meta.url));
+const entryPath = fileURLToPath(import.meta.url);
 const exec = promisify(execFile);
+const parseJson = (text) => JSON.parse(text.replace(/^\uFEFF/, ''));
+const nonBlank = (value) => typeof value === 'string' && Boolean(value.trim());
+const taskVerbs = { update: '更新', pause: '暂停', resume: '继续', cancel: '取消', answer: '回答' };
 const help = `本地 Orca Super-agent
 
   node agent.mjs init <本地 Git 项目>      生成配置
@@ -63,7 +65,7 @@ const templates = [
 export function loadConfig(path) {
   const file = resolve(path);
   const base = dirname(file);
-  const input = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const input = parseJson(readFileSync(file, 'utf8'));
   const config = {
     mode: 'orca', dataDir: './state', pollMs: 2000, staleMs: 300000,
     maxParallel: 2, maxAttempts: 12, workers: templates, ...input,
@@ -74,12 +76,12 @@ export function loadConfig(path) {
   }
   config.actionPolicy = normalizeActionPolicy(config.actionPolicy);
   for (const key of ['projectPath', 'dataDir']) {
-    if (typeof config[key] !== 'string' || !config[key].trim()) throw new Error(`请配置 ${key}。`);
+    if (!nonBlank(config[key])) throw new Error(`请配置 ${key}。`);
     config[key] = resolve(base, config[key]);
   }
   config.configPath = file;
   if (config.mode === 'peer') {
-    if (typeof config.peerPath !== 'string' || !config.peerPath.trim() ||
+    if (!nonBlank(config.peerPath) ||
         !Array.isArray(config.peerArgs ?? []) || (config.peerArgs ?? []).some((arg) => typeof arg !== 'string' || arg.includes('\0'))) {
       throw new Error('peer 模式需要受信任的 peerPath 和可选的 peerArgs 参数数组。');
     }
@@ -93,8 +95,7 @@ export function loadConfig(path) {
     }
   }
   if (!Array.isArray(config.workers) || !config.workers.length || config.workers.some((worker) =>
-    !worker || typeof worker.id !== 'string' || !worker.id.trim() || typeof worker.agent !== 'string' ||
-    !worker.agent.trim() || !Array.isArray(worker.roles)) ||
+    !nonBlank(worker?.id) || !nonBlank(worker.agent) || !Array.isArray(worker.roles)) ||
     new Set(config.workers.map(({ id }) => id)).size !== config.workers.length) {
     throw new Error('workers 需要唯一 id、有效 agent 和 roles 数组。');
   }
@@ -154,7 +155,9 @@ async function poll(tick, ms, signal, once, shouldStop = () => false) {
 function serve(config, store, executor, signal, once = false, onSettled) {
   const controller = new Controller(config, store, executor);
   controller.start();
-  const previous = onSettled && new Map(store.list().map(({ id, state }) => [id, state]));
+  const states = onSettled ? store.statement(`SELECT id, json_extract(data, '$.state') AS state
+    FROM tasks INDEXED BY tasks_by_state ORDER BY rowid`) : null;
+  const previous = states && new Map(states.all().map(({ id, state }) => [id, state]));
   let failed = false;
   const heartbeat = setInterval(() => {
     try { store.heartbeat(controller.owner); }
@@ -163,12 +166,10 @@ function serve(config, store, executor, signal, once = false, onSettled) {
   return poll(async () => {
     await gitSignal(config, store);
     await controller.tick({ waitForDispatch: once });
-    if (!previous) return;
-    for (const task of store.list()) {
-      if (previous.get(task.id) !== task.state && ['completed', 'cancelled', 'needs_input', 'attention'].includes(task.state)) {
-        onSettled(task);
-      }
-      previous.set(task.id, task.state);
+    // Keep the read snapshot open until the matching task has been shown.
+    for (const { id, state } of states?.iterate() ?? []) {
+      if (previous.get(id) !== state && ['completed', 'cancelled', 'needs_input', 'attention'].includes(state)) onSettled(store.get(id));
+      previous.set(id, state);
     }
   }, config.pollMs, signal, once, () => failed).finally(async () => {
     try { await controller.drain(); }
@@ -193,12 +194,12 @@ export async function main(args = process.argv.slice(2)) {
       local: { type: 'boolean' }, gemini: { type: 'boolean' }, port: { type: 'string' }, 'request-id': { type: 'string' } },
   });
   if (!command || command === 'help' || values.help) { console.log(help); return; }
-  const configPath = resolve(values.config ?? process.env.ORCA_SUPER_AGENT_CONFIG ?? join(here, 'config.json'));
+  const configPath = resolve(values.config ?? process.env.ORCA_SUPER_AGENT_CONFIG ?? join(dirname(entryPath), 'config.json'));
   const print = (value) => console.log(JSON.stringify(value, null, values.json ? 0 : 2));
   if (command === 'init') {
     if (!words[0]) throw new Error('请提供本地 Git 项目的绝对路径。');
     const projectPath = await git({ projectPath: resolve(words.join(' ')) }, 'rev-parse', '--show-toplevel');
-    const preset = values.gemini ? JSON.parse(readFileSync(join(here, 'models.example.json'), 'utf8')) : {};
+    const preset = values.gemini ? JSON.parse(readFileSync(join(dirname(entryPath), 'models.example.json'), 'utf8')) : {};
     writeFileSync(configPath, JSON.stringify({
       mode: 'orca', dataDir: './state', maxParallel: 2, workers: templates, ...preset, projectPath,
     }, null, 2) + '\n', { flag: 'wx' });
@@ -212,12 +213,11 @@ export async function main(args = process.argv.slice(2)) {
     if (values.ensure && config.orcaRunId) {
       const executor = await executorFor(config);
       await Store.using(config, (store) => executor.ensureCoordinator(store));
-      print({ orcaRunId: config.orcaRunId, orcaCoordinatorHandle: executor.coordinatorHandle });
-      return;
+      return print({ orcaRunId: config.orcaRunId, orcaCoordinatorHandle: executor.coordinatorHandle });
     }
     if (config.orcaCoordinatorHandle) throw new Error('此配置已有总控终端。请先确认 Orca 中该终端状态。');
     const original = readFileSync(configPath, 'utf8');
-    const input = JSON.parse(original.replace(/^\uFEFF/, ''));
+    const input = parseJson(original);
     const executor = await executorFor(config);
     const workspace = words.length ? resolve(words.join(' ')) : config.projectPath;
     const binding = values.ensure ? await Store.using(config, (store) => executor.setupCoordinator(workspace, store)) :
@@ -229,8 +229,7 @@ export async function main(args = process.argv.slice(2)) {
     const staging = `${configPath}.${randomUUID()}.tmp`;
     writeFileSync(staging, JSON.stringify({ ...input, ...binding, workers }, null, 2) + '\n', { flag: 'wx' });
     renameSync(staging, configPath);
-    print(binding);
-    return;
+    return print(binding);
   }
   if (command === 'doctor') {
     const failure = (error) => ({ error: error.message });
@@ -239,9 +238,8 @@ export async function main(args = process.argv.slice(2)) {
         .then(([root, status]) => ({ root, dirty: Boolean(status) }), failure),
       executorFor(config).then((executor) => executor.doctor()).catch(failure),
     ]);
-    print({ project, mode: config.mode, dataDir: config.dataDir, workers: config.workers,
+    return print({ project, mode: config.mode, dataDir: config.dataDir, workers: config.workers,
       router: config.router ? 'configured-model' : 'local-policy', backend });
-    return;
   }
   const planGoal = command === 'plan' ? words.join(' ').trim() : null;
   if (planGoal !== null && (!planGoal || planGoal.length > 12000)) {
@@ -271,17 +269,22 @@ export async function main(args = process.argv.slice(2)) {
       store.event(null, 'workspace_note', { text: trimmed });
       console.log('已保存项目决定，后续新回合可见。');
     };
-    const taskActions = [
-      ['update', '更新'], ['pause', '暂停'], ['resume', '继续', 'unpause'], ['cancel', '取消'],
-    ];
     const apply = (operation, input) => taskCommand(store, config, operation, input);
-    const action = ([name, , operation = name], id, text) => apply(operation, { id, text: text.join(' ') });
-    const answer = (id, [version, questionId, ...text]) => print(apply('answer', {
-      id, version: Number(version), questionId, text: text.join(' '),
-    }));
-    const selectedAction = taskActions.find(([name]) => name === command);
+    const action = (verb, id, text, show) => {
+      if (verb === 'answer') {
+        const [version, questionId, ...answer] = text;
+        return print(apply('answer', { id, version: Number(version), questionId, text: answer.join(' ') }));
+      }
+      return show(apply(verb === 'resume' ? 'unpause' : verb, { id, text: text.join(' ') }), verb !== 'update');
+    };
+    const showStatus = (id, details, list) => {
+      const result = apply('status', { id });
+      if (id) details(result, true);
+      else list(result);
+    };
+    const lines = (tasks) => tasks.forEach(line);
+    if (Object.hasOwn(taskVerbs, command)) return action(command, id(), words.slice(1), display);
     if (command === 'new') display(apply('submit', { text: words.join(' '), requestId: values['request-id'] }));
-    else if (command === 'answer') answer(id(), words.slice(1));
     else if (command === 'site') {
       const result = ['capabilities', 'export', 'receive'].includes(words[0])
         ? (await import('./site-handoff.mjs')).siteHandoff(store, config, words)
@@ -291,23 +294,21 @@ export async function main(args = process.argv.slice(2)) {
     else if (command === 'insights') print({ adaptiveRouting: store.routingPolicy(config.adaptiveRouting).mode,
       workers: store.routingFeedback() });
     else if (command === 'policy') {
-      if (!words.length) print(store.routingPolicy(config.adaptiveRouting));
-      else {
-        const [mode, revision, path] = words;
-        if (!/^\d+$/.test(revision ?? '') || words.length !== (mode === 'enabled' ? 3 : 2)) {
-          throw new Error('需要指定当前版本。启用时还需要已通过的回放结果文件。');
-        }
-        let evidence;
-        if (mode === 'enabled') {
-          const bytes = readFileSync(path);
-          const report = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
-          if (!Array.isArray(report.comparisons) || summarizeRoutingReplay(report.comparisons).verdict !== 'improved') {
-            throw new Error('回放结果缺少完整的对照证据，或未达到原验收门槛。');
-          }
-          evidence = createHash('sha256').update(bytes).digest('hex');
-        }
-        print(store.changeRoutingPolicy(config.adaptiveRouting, Number(revision), mode, evidence));
+      if (!words.length) return print(store.routingPolicy(config.adaptiveRouting));
+      const [mode, revision, path] = words;
+      if (!/^\d+$/.test(revision ?? '') || words.length !== (mode === 'enabled' ? 3 : 2)) {
+        throw new Error('需要指定当前版本。启用时还需要已通过的回放结果文件。');
       }
+      let evidence;
+      if (mode === 'enabled') {
+        const bytes = readFileSync(path);
+        const report = parseJson(bytes.toString('utf8'));
+        if (!Array.isArray(report.comparisons) || summarizeRoutingReplay(report.comparisons).verdict !== 'improved') {
+          throw new Error('回放结果缺少完整的对照证据，或未达到原验收门槛。');
+        }
+        evidence = createHash('sha256').update(bytes).digest('hex');
+      }
+      print(store.changeRoutingPolicy(config.adaptiveRouting, Number(revision), mode, evidence));
     }
     else if (command === 'plan') {
       const workers = config.workers.filter((worker) => !store.quotaPaused(providerFor(worker)));
@@ -321,7 +322,6 @@ export async function main(args = process.argv.slice(2)) {
         agent: worker.agent, model: worker.model, effort: worker.effort, capabilities: worker.capabilities,
       } : null });
     }
-    else if (selectedAction) display(action(selectedAction, id(), words.slice(1)), command !== 'update');
     else if (command === 'preview') {
       const task = store.get(id());
       const port = values.port === undefined ? 0 : Number(values.port);
@@ -343,19 +343,16 @@ export async function main(args = process.argv.slice(2)) {
       print(receipt);
     }
     else if (command === 'note') note(words.join(' '));
-    else if (command === 'handoff') print(apply('handoff', { id: id() }));
-    else if (command === 'memory') print(apply('memory', {}));
-    else if (command === 'status') {
-      if (words[0]) display(store.get(id()), true);
-      else if (values.json) print(store.list());
-      else store.list().forEach(line);
-    } else if (command === 'log') print(store.history(words[0] ? id() : null, 200));
+    else if (command === 'handoff' || command === 'memory') print(apply(command, command === 'handoff' ? { id: id() } : undefined));
+    else if (command === 'status') showStatus(words[0] && id(), display, values.json ? print : lines);
+    else if (command === 'log') print(store.history(words[0] ? id() : null, 200));
     else if (command === 'bind') {
-      store.bind(id(), words[1]);
-      print({ taskId: id(), thread: words[1] });
+      const taskId = id();
+      store.bind(taskId, words[1]);
+      print({ taskId, thread: words[1] });
     } else if (command === 'event') {
       if (!words[0]) throw new Error('请提供事件 JSON 的路径。');
-      print(store.signal(JSON.parse(readFileSync(resolve(words.join(' ')), 'utf8').replace(/^\uFEFF/, ''))));
+      print(store.signal(parseJson(readFileSync(resolve(words.join(' ')), 'utf8'))));
     } else if (command === 'console' || command === 'run') {
       const executor = command === 'run' ? await executorFor(config) : null;
       const input = createInterface({ input: process.stdin, output: process.stdout });
@@ -364,7 +361,7 @@ export async function main(args = process.argv.slice(2)) {
       let failure;
       console.log('直接输入新任务。用“查看”“查看 A-001”“更新 A-001 补充要求”“暂停 A-001”“继续 A-001”或“取消 A-001”跟进。输入“退出”关闭。');
       try {
-        if (command === 'run') {
+        if (executor) {
           background = serve(config, store, executor, quit.signal, false, (task) => {
             console.log();
             full(task);
@@ -382,12 +379,10 @@ export async function main(args = process.argv.slice(2)) {
           input.prompt();
           if (!inputLine) continue;
           const [verb, taskId, ...rest] = inputLine.split(/\s+/);
-          const selected = taskActions.find(([, label]) => label === verb);
+          const selected = Object.keys(taskVerbs).find((name) => taskVerbs[name] === verb);
           try {
-            if (verb === '查看' && taskId) full(store.get(taskId));
-            else if (verb === '查看') store.list().forEach(line);
-            else if (selected) full(action(selected, taskId, rest));
-            else if (verb === '回答') answer(taskId, rest);
+            if (verb === '查看') showStatus(taskId, full, lines);
+            else if (selected) action(selected, taskId, rest, full);
             else if (verb === '记住') note([taskId, ...rest].filter(Boolean).join(' '));
             else line(apply('submit', { text: inputLine }));
           } catch (error) { console.error(error.message); }
@@ -400,10 +395,7 @@ export async function main(args = process.argv.slice(2)) {
       if (failure) throw failure;
     } else if (command === 'serve' || command === 'watchdog') {
       const controller = command === 'watchdog' ? new Controller(config, store, null) : null;
-      if (command === 'watchdog' && !values.follow) {
-        print({ controller: controller.watchdog(), notices: store.history(null, 15) });
-        return;
-      }
+      if (controller && !values.follow) return print({ controller: controller.watchdog(), notices: store.history(null, 15) });
       const quit = new AbortController();
       const stop = () => quit.abort();
       process.on('SIGINT', stop).on('SIGTERM', stop);
@@ -412,30 +404,23 @@ export async function main(args = process.argv.slice(2)) {
       let child;
       let nextRestart = 0;
       try {
-        if (command === 'serve') {
-          await serve(config, store, await executorFor(config), quit.signal, values.once);
-        } else {
-          await poll(() => {
-            const status = controller.watchdog();
-            let running = Boolean(status);
-            if (status) {
-              try { process.kill(status.pid, 0); }
-              catch (error) { if (error.code === 'ESRCH') running = false; }
-            }
-            if (values.recover && values.follow && !running && !child && Date.now() >= nextRestart) {
-              const previousPid = status?.pid ?? null;
-              child = fork(fileURLToPath(import.meta.url), ['serve', '--config', configPath],
-                { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
-              nextRestart = Date.now() + 15000;
-              store.event(null, 'controller_restart_requested', { previousPid, pid: child.pid });
-              child.once('error', (error) => {
-                console.error(error.message);
-                child = null;
-              });
-              child.once('exit', () => { child = null; });
-            }
-          }, config.pollMs, quit.signal, values.once);
-        }
+        if (!controller) return await serve(config, store, await executorFor(config), quit.signal, values.once);
+        await poll(() => {
+          const status = controller.watchdog();
+          if (!values.recover || child || Date.now() < nextRestart) return;
+          if (status) {
+            try { process.kill(status.pid, 0); return; }
+            catch (error) { if (error.code !== 'ESRCH') return; }
+          }
+          child = fork(entryPath, ['serve', '--config', configPath], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+          nextRestart = Date.now() + 15000;
+          store.event(null, 'controller_restart_requested', { previousPid: status?.pid ?? null, pid: child.pid });
+          child.once('error', (error) => {
+            console.error(error.message);
+            child = null;
+          });
+          child.once('exit', () => { child = null; });
+        }, config.pollMs, quit.signal, values.once);
       } finally {
         if (child?.connected) child.send('stop', () => {});
         process.off('SIGINT', stop).off('SIGTERM', stop);
@@ -445,7 +430,7 @@ export async function main(args = process.argv.slice(2)) {
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === entryPath) {
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
