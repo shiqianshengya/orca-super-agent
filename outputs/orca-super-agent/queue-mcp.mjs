@@ -1,0 +1,99 @@
+import { createInterface } from 'node:readline';
+import { readFileSync } from 'node:fs';
+import { loadConfig } from './agent.mjs';
+import { Store } from './controller.mjs';
+import { taskCommand } from './task-commands.mjs';
+import { taskQuestion } from './worker-report.mjs';
+
+const target = process.argv[2];
+const taskId = { type: 'string', pattern: '^A-[0-9]+(?:\\.[0-9]+)?$' };
+const brief = { type: 'string', minLength: 1, maxLength: 12000 };
+const requiresGitHub = { type: 'boolean', description: '仅在当前用户请求规划了需要 GitHub 仓库的具体交付时设为 true，例如要求建仓或交付 PR。仅提到 GitHub 或纯本地工作时省略。' };
+const tool = (name, description, properties, required = Object.keys(properties)) => ({
+  name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
+});
+const tools = [
+  tool('submit_task', '向 Super-agent 提交一个任务。可将 SUPER_AGENT_PLAN 加换行及 JSON 计划放入 goal，服务端会一次性建立总任务和子任务。', { goal: brief, requiresGitHub }, ['goal']),
+  tool('task_status', '查看一个已有任务或列出近期任务。', { taskId }, []),
+  tool('update_task', '修改已有任务的要求并生成新版本。回答 Worker 的现有问题请用 answer_task。', { taskId, instruction: brief, requiresGitHub }, ['taskId', 'instruction']),
+  tool('answer_task', '提交用户对当前问题的答复。先查 task_status 获取问题编号和任务版本。保留原工作区与验收条件。',
+    { taskId, version: { type: 'integer', minimum: 1 }, questionId: { type: 'string', pattern: '^v[0-9]+-r[0-9]+$' },
+      answer: { ...brief, maxLength: 1200 } }),
+  tool('cancel_task', '请求取消现有任务。可能仍在等待实际停止确认。', { taskId }),
+  tool('pause_task', '暂停任务及其子任务的新派工。已启动的当前轮仍会结束并保存回执。', { taskId }),
+  tool('resume_task', '解除用户暂停。已暂停子任务的独立暂停和前置依赖仍有效。', { taskId }),
+];
+const operations = { submit_task: 'submit', update_task: 'update', answer_task: 'answer',
+  pause_task: 'pause', resume_task: 'unpause', cancel_task: 'cancel' };
+
+function summary(task, store, includeChildren = true) {
+  return {
+    id: task.id, goal: task.goal, version: task.version, state: task.state, phase: task.phase, pausedBy: store.pausedBy(task),
+    worker: task.workerId, detail: task.detail, result: task.result, githubRepo: task.githubRepo,
+    workerReceipt: task.workerReceipt, question: taskQuestion(task) ?? undefined,
+    model: task.run?.effectiveModel ?? task.model, effort: task.run?.effectiveEffort ?? task.effort,
+    session: task.run?.sessionId, worktree: task.worktreePath,
+    preview: task.preview?.url,
+    dependencies: task.dependencies, acceptance: task.acceptance,
+    waitingFor: task.state === 'queued' && task.dependencies
+      ? task.dependencies.filter((id) => store.get(id).state !== 'completed') : undefined,
+    children: includeChildren && task.childIds ? task.childIds.map((id) => summary(store.get(id), store, false)) : undefined,
+  };
+}
+
+function call(name, args) {
+  const spec = tools.find((item) => item.name === name);
+  if (!spec || !args || typeof args !== 'object' || Array.isArray(args) ||
+      Object.keys(args).some((key) => !Object.hasOwn(spec.inputSchema.properties, key)) ||
+      spec.inputSchema.required.some((key) => key === 'version' ? !Number.isSafeInteger(args[key]) || args[key] < 1 :
+        typeof args[key] !== 'string' || !args[key].trim()) ||
+      (args.requiresGitHub !== undefined && typeof args.requiresGitHub !== 'boolean') ||
+      (args.taskId !== undefined && (typeof args.taskId !== 'string' || !/^A-[0-9]+(?:\.[0-9]+)?$/i.test(args.taskId)))) {
+    throw new Error('工具参数无效。');
+  }
+  const config = loadConfig(readFileSync(target, 'utf8').replace(/^\uFEFF/, '').trim());
+  return Store.using(config, (store) => {
+    if (name === 'task_status') {
+      return {
+        project: config.projectPath,
+        tasks: args.taskId ? [summary(store.get(args.taskId), store)]
+          : store.list({ recentRoots: true }).map((task) => summary(task, store)),
+      };
+    }
+    const result = taskCommand(store, config, operations[name], { ...args, id: args.taskId,
+      text: args.goal ?? args.instruction ?? args.answer });
+    return name === 'answer_task' ? result : summary(result, store);
+  });
+}
+
+async function handle(message) {
+  switch (message.method) {
+    case 'initialize':
+      return { protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18'].includes(message.params?.protocolVersion)
+        ? message.params.protocolVersion : '2025-03-26', capabilities: { tools: {} },
+      serverInfo: { name: 'super-agent-queue', version: '1.0.0' } };
+    case 'ping': return {};
+    case 'tools/list': return { tools };
+    case 'tools/call': {
+      try {
+        const result = await call(message.params?.name, message.params?.arguments ?? {});
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text', text: String(error.message).slice(0, 500) }] };
+      }
+    }
+    default: throw new Error('Method not found');
+  }
+}
+
+const input = createInterface({ input: process.stdin });
+for await (const line of input) {
+  let message;
+  try { message = JSON.parse(line); }
+  catch { continue; }
+  if (!message || message.id === undefined) continue;
+  let reply;
+  try { reply = { result: await handle(message) }; }
+  catch { reply = { error: { code: -32601, message: 'Method not found' } }; }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, ...reply }) + '\n');
+}

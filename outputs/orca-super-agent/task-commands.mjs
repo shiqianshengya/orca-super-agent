@@ -1,0 +1,31 @@
+import { Approvals } from './approvals.mjs';
+
+export function taskCommand(store, config, operation, input = {}) {
+  const { id, version, text } = input;
+  switch (operation) {
+    case 'submit': return store.create(text, input);
+    case 'update': return store.update(id, text, input);
+    case 'pause': return store.setPaused(id, true);
+    case 'unpause': return store.setPaused(id, false, input.expected);
+    case 'cancel': return store.cancel(id) ?? store.get(id);
+    case 'answer': return store.answer(id, input);
+    case 'continueBlocked': {
+      const instruction = typeof text === 'string' ? text.trim() : '';
+      if (!instruction || instruction.length > 1200) throw new Error('请提供 1 至 1200 个字符的补充内容。');
+      const expected = { version, state: 'needs_input', withoutQuestion: true };
+      return { id: store.update(id, instruction, { expected }).id };
+    }
+  }
+  if (operation === 'listApprovals') return new Approvals(store, config).snapshot();
+  if (!config.approvals) throw new Error('此项目尚未启用审批。');
+  const approvals = new Approvals(store, config);
+  switch (operation) {
+    case 'decide': return approvals.decide(id, input.decision);
+    case 'review': return approvals.review(id, version);
+    case 'prepare': return approvals.prepare(id, version);
+    case 'prepareMerge': return approvals.prepareMerge(id, version, input.branch);
+    case 'rework': return store.rework(id, version, text, { childId: input.childId, all: input.all,
+      isAccepted: (taskId, taskVersion) => Boolean(approvals.byTask(taskId, taskVersion, 'review')) });
+    default: throw new Error('未知任务操作。');
+  }
+}

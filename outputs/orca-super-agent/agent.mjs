@@ -1,0 +1,415 @@
+import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
+import { resolve, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { execFile, fork } from 'node:child_process';
+import { promisify } from 'node:util';
+import { parseArgs } from 'node:util';
+import { createInterface } from 'node:readline/promises';
+import { randomUUID } from 'node:crypto';
+import { Store, Controller } from './controller.mjs';
+import { taskCommand } from './task-commands.mjs';
+import { taskQuestion } from './worker-report.mjs';
+import { decide } from './router.mjs';
+import { providerFor } from './quota.mjs';
+import { previewDirectory } from './preview.mjs';
+import { normalizeActionPolicy } from './action-policy.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const exec = promisify(execFile);
+const help = `本地 Orca Super-agent
+
+  node agent.mjs init <本地 Git 项目>      生成配置
+  node agent.mjs init <本地 Git 项目> --gemini
+                                         使用本机验证过的三个模型配置
+  node agent.mjs doctor                   核对项目、执行器和启动配置
+  node agent.mjs plan "任务目标"          预览自动调度，不启动 Worker
+  node agent.mjs insights                查看本项目各阶段 Worker 的历史证据统计
+  node agent.mjs supervise [工作区路径]   配置专用 Orca 总控终端，启用主动停止
+  node agent.mjs run                      启动交互入口和本地总控
+  node agent.mjs serve                    持续派工和检查任务
+  node agent.mjs console                  交互式入口，需同时运行 serve
+  node agent.mjs new "任务目标"           登记任务
+  node agent.mjs update A-001 "补充要求"  下轮开始前采用新版本
+  node agent.mjs answer A-001 1 v1-r2 "答复"  回答当前问题，沿用任务版本
+  node agent.mjs note "项目通用决定"      后续派工时提供给 Router 与 Worker
+  node agent.mjs status [A-001]           查看任务、结果及工作区
+  node agent.mjs log [A-001]              查看决策与环境事件
+  node agent.mjs cancel A-001             请求取消并等待停止确认
+  node agent.mjs pause A-001              暂停后续派工，保留当前轮结果
+  node agent.mjs resume A-001             解除暂停，继续检查原有依赖
+  node agent.mjs preview A-001 <目录>     在独立 Orca 终端启动任务静态预览，可用 --port 指定端口
+  node agent.mjs bind A-001 <讨论串>      将后续环境事件关联到同一任务
+  node agent.mjs event <事件.json>        从受信的本地入口导入事件
+  node agent.mjs watchdog [--follow]      独立记录停滞，避免重复派工
+  node agent.mjs watchdog --follow --recover
+                                         总控进程退出后重新启动
+
+  选项  --config <配置路径>     --json     --once     --local
+  事件格式  {"source":"local-ci","id":"run-1","thread":"test/export","text":"测试失败摘要"}`;
+
+const templates = [
+  { id: 'investigator', agent: 'codex', roles: ['investigate'], readOnly: true },
+  { id: 'implementer', agent: 'codex', roles: ['implement'] },
+  { id: 'reviewer', agent: 'codex', roles: ['verify', 'deep'] },
+];
+
+export function loadConfig(path) {
+  const file = resolve(path);
+  const base = dirname(file);
+  const input = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const config = {
+    mode: 'orca', dataDir: './state', pollMs: 2000, staleMs: 300000,
+    maxParallel: 2, maxAttempts: 12, workers: templates, ...input,
+  };
+  if (!['orca', 'codex'].includes(config.mode)) throw new Error('mode 需要为 orca 或 codex。');
+  if (config.adaptiveRouting !== undefined && !['disabled', 'shadow', 'enabled'].includes(config.adaptiveRouting)) {
+    throw new Error('adaptiveRouting 应为 disabled、shadow 或 enabled。');
+  }
+  config.actionPolicy = normalizeActionPolicy(config.actionPolicy);
+  for (const key of ['projectPath', 'dataDir']) {
+    if (typeof config[key] !== 'string' || !config[key].trim()) throw new Error(`请配置 ${key}。`);
+    config[key] = resolve(base, config[key]);
+  }
+  config.configPath = file;
+  if (config.dataDir === config.projectPath) throw new Error('请给状态库单独指定 dataDir。');
+  for (const [key, min, max] of [['pollMs', 500, 60000], ['staleMs', 1000, 86400000],
+    ['maxParallel', 1, 8], ['maxAttempts', 1, 100]]) {
+    if (!Number.isInteger(config[key]) || config[key] < min || config[key] > max) {
+      throw new Error(`${key} 应为 ${min} 到 ${max} 之间的整数。`);
+    }
+  }
+  if (!Array.isArray(config.workers) || !config.workers.length || config.workers.some((worker) =>
+    !worker || typeof worker.id !== 'string' || !worker.id.trim() || typeof worker.agent !== 'string' ||
+    !worker.agent.trim() || !Array.isArray(worker.roles)) ||
+    new Set(config.workers.map(({ id }) => id)).size !== config.workers.length) {
+    throw new Error('workers 需要唯一 id、有效 agent 和 roles 数组。');
+  }
+  if (config.mode === 'codex' && config.workers.some((worker) => worker.enabled !== false && worker.agent !== 'codex')) {
+    throw new Error('codex 模式只能启用 Codex Worker。混合执行器请使用 orca 模式。');
+  }
+  const allowedEfforts = {
+    codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    dsh: ['off', 'low', 'high', 'max'],
+    antigravity: ['low', 'medium', 'high', 'xhigh'],
+  };
+  for (const worker of config.workers) {
+    if (!worker.effortLevels) continue;
+    const available = allowedEfforts[worker.agent];
+    if (!available || !['routine', 'complex', 'hard'].every((level) => available.includes(worker.effortLevels[level]))) {
+      throw new Error(`Worker ${worker.id} 的分档配置包含无效或缺失的档位。`);
+    }
+  }
+  return config;
+}
+
+async function executorFor(config) {
+  if (config.mode === 'codex') {
+    const { Codex } = await import('./codex.mjs');
+    return new Codex(config);
+  }
+  const { Orca } = await import('./orca.mjs');
+  return new Orca(config);
+}
+
+async function git(config, ...args) {
+  return (await exec('git', ['-C', config.projectPath, ...args], {
+    timeout: 5000, maxBuffer: 100000, windowsHide: true,
+  })).stdout.trim();
+}
+
+async function gitSignal(config, store) {
+  if (!config.watchGit) return;
+  try {
+    const head = await git(config, 'rev-parse', 'HEAD');
+    const branch = await git(config, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const thread = config.watchGit.thread ?? 'git:head';
+    const initial = store.event(null, 'git_watch_started', { thread }, `git-watch-start:${thread}`);
+    store.signal({ id: `${thread}:${branch}:${head}`, source: 'local-git', thread,
+      text: `本地 Git 分支 ${branch} 当前提交 ${head}` },
+    { autoReview: !initial && config.watchGit.autoReview === true });
+  } catch (error) {
+    store.event(null, 'git_watch_error', { message: String(error.message).slice(0, 1000) },
+      `git-watch-error:${String(error.code)}`);
+  }
+}
+
+async function poll(tick, ms, signal, once, shouldStop = () => false) {
+  do {
+    await tick();
+    if (once || signal.aborted || shouldStop()) return;
+    await delay(ms, undefined, { signal }).catch((error) => { if (!signal.aborted) throw error; });
+  } while (!signal.aborted && !shouldStop());
+}
+
+function serve(config, store, executor, signal, once = false, onSettled) {
+  const controller = new Controller(config, store, executor);
+  controller.start();
+  const previous = onSettled && new Map(store.list().map(({ id, state }) => [id, state]));
+  let failed = false;
+  const heartbeat = setInterval(() => {
+    try { store.heartbeat(controller.owner); }
+    catch (error) { failed = true; console.error(error.message); }
+  }, Math.min(2000, Math.floor(config.staleMs / 2)));
+  return poll(async () => {
+    await gitSignal(config, store);
+    await controller.tick({ waitForDispatch: once });
+    if (!previous) return;
+    for (const task of store.list()) {
+      if (previous.get(task.id) !== task.state && ['completed', 'cancelled', 'needs_input', 'attention'].includes(task.state)) {
+        onSettled(task);
+      }
+      previous.set(task.id, task.state);
+    }
+  }, config.pollMs, signal, once, () => failed).finally(async () => {
+    try { await controller.drain(); }
+    finally { clearInterval(heartbeat); controller.close(); }
+  });
+}
+
+const labels = {
+  group_active: '子任务执行中',
+  awaiting_approval: '等待审批',
+  queued: '等待调度', routing: '正在判断', launching: '正在启动', running: 'Worker 执行中',
+  report_pending: 'Worker 已完成，等待原报告',
+  cancel_pending: '等待停止确认', cancelled: '已停止', completed: '已通过交付检查',
+  needs_input: '需要人工查看', attention: '派工结果待核对',
+};
+
+export async function main(args = process.argv.slice(2)) {
+  const { values, positionals: [command, ...words] } = parseArgs({
+    args, allowPositionals: true,
+    options: { config: { type: 'string' }, json: { type: 'boolean' }, once: { type: 'boolean' },
+      follow: { type: 'boolean' }, recover: { type: 'boolean' }, ensure: { type: 'boolean' }, help: { type: 'boolean' },
+      local: { type: 'boolean' }, gemini: { type: 'boolean' }, port: { type: 'string' } },
+  });
+  if (!command || command === 'help' || values.help) { console.log(help); return; }
+  const configPath = resolve(values.config ?? process.env.ORCA_SUPER_AGENT_CONFIG ?? join(here, 'config.json'));
+  const print = (value) => console.log(JSON.stringify(value, null, values.json ? 0 : 2));
+  if (command === 'init') {
+    if (!words[0]) throw new Error('请提供本地 Git 项目的绝对路径。');
+    const projectPath = await git({ projectPath: resolve(words.join(' ')) }, 'rev-parse', '--show-toplevel');
+    const preset = values.gemini ? JSON.parse(readFileSync(join(here, 'models.example.json'), 'utf8')) : {};
+    writeFileSync(configPath, JSON.stringify({
+      mode: 'orca', dataDir: './state', maxParallel: 2, workers: templates, ...preset, projectPath,
+    }, null, 2) + '\n', { flag: 'wx' });
+    print({ configPath, projectPath });
+    return;
+  }
+  if (!existsSync(configPath)) throw new Error(`未找到配置 ${configPath}，请先运行 init。`);
+  const config = loadConfig(configPath);
+  if (command === 'supervise') {
+    if (config.mode !== 'orca') throw new Error('监督模式需要 Orca 执行器。');
+    if (values.ensure && config.orcaRunId) {
+      const executor = await executorFor(config);
+      await Store.using(config, (store) => executor.ensureCoordinator(store));
+      print({ orcaRunId: config.orcaRunId, orcaCoordinatorHandle: executor.coordinatorHandle });
+      return;
+    }
+    if (config.orcaCoordinatorHandle) throw new Error('此配置已有总控终端。请先确认 Orca 中该终端状态。');
+    const original = readFileSync(configPath, 'utf8');
+    const input = JSON.parse(original.replace(/^\uFEFF/, ''));
+    const executor = await executorFor(config);
+    const workspace = words.length ? resolve(words.join(' ')) : config.projectPath;
+    const binding = values.ensure ? await Store.using(config, (store) => executor.setupCoordinator(workspace, store)) :
+      await executor.setupCoordinator(workspace);
+    if (readFileSync(configPath, 'utf8') !== original) {
+      throw new Error(`配置在运行时有变，未替换。已创建总控绑定 ${JSON.stringify(binding)}。`);
+    }
+    const workers = config.workers.map(({ surface: _surface, ...worker }) => worker);
+    const staging = `${configPath}.${randomUUID()}.tmp`;
+    writeFileSync(staging, JSON.stringify({ ...input, ...binding, workers }, null, 2) + '\n', { flag: 'wx' });
+    renameSync(staging, configPath);
+    print(binding);
+    return;
+  }
+  if (command === 'doctor') {
+    const failure = (error) => ({ error: error.message });
+    const [project, backend] = await Promise.all([
+      Promise.all([git(config, 'rev-parse', '--show-toplevel'), git(config, 'status', '--porcelain')])
+        .then(([root, status]) => ({ root, dirty: Boolean(status) }), failure),
+      executorFor(config).then((executor) => executor.doctor()).catch(failure),
+    ]);
+    print({ project, mode: config.mode, dataDir: config.dataDir, workers: config.workers,
+      router: config.router ? 'configured-model' : 'local-policy', backend });
+    return;
+  }
+  const planGoal = command === 'plan' ? words.join(' ').trim() : null;
+  if (planGoal !== null && (!planGoal || planGoal.length > 12000)) {
+    throw new Error('调度预览需要 1 到 12000 个字符的任务目标。');
+  }
+
+  return Store.using(config, async (store) => {
+    const line = (task) => console.log(`${task.id}  v${task.version}  ${store.pausedBy(task) ? '已暂停｜' : ''}${labels[task.state]}  ${task.goal}`);
+    const full = (task) => {
+      line(task);
+      if (task.detail) console.log(task.detail);
+      const question = taskQuestion(task);
+      if (question) console.log(`待答问题 ${question.id}  ${question.text}`);
+      if (task.childIds) task.childIds.forEach((child) => line(store.get(child)));
+      if (task.worktreePath) console.log(`工作区 ${task.worktreePath}`);
+      if (task.result?.version === task.version) print(task.result);
+      if (task.workerReceipt?.version === task.version) print(task.workerReceipt);
+    };
+    const display = (task, detailed = false) => values.json ? print(task) : (detailed ? full(task) : line(task));
+    const id = () => {
+      if (!words[0]) throw new Error(`${command} 需要任务编号。`);
+      return words[0].toUpperCase();
+    };
+    const note = (text) => {
+      const trimmed = text.trim();
+      if (!trimmed || trimmed.length > 1200) throw new Error('项目决定应为 1 到 1200 个字符。');
+      store.event(null, 'workspace_note', { text: trimmed });
+      console.log('已保存项目决定，后续新回合可见。');
+    };
+    const taskActions = {
+      update: 'update', pause: 'pause', resume: 'unpause', cancel: 'cancel',
+    };
+    const apply = (operation, input) => taskCommand(store, config, operation, input);
+    const consoleActions = new Map([['更新', 'update'], ['暂停', 'pause'], ['继续', 'resume'], ['取消', 'cancel']]);
+    if (command === 'new') display(apply('submit', { text: words.join(' ') }));
+    else if (command === 'answer') print(apply('answer', {
+      id: id(), version: Number(words[1]), questionId: words[2], text: words.slice(3).join(' '),
+    }));
+    else if (command === 'insights') print({ adaptiveRouting: config.adaptiveRouting ?? 'disabled', workers: store.routingFeedback() });
+    else if (command === 'plan') {
+      const workers = config.workers.filter((worker) => !store.quotaPaused(providerFor(worker)));
+      const feedback = ['shadow', 'enabled'].includes(config.adaptiveRouting) ? store.routingFeedback() : undefined;
+      const local = values.local || (config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini'));
+      const decision = await decide({ task: { id: 'PREVIEW', version: 1, goal: planGoal, instructions: [] },
+        workers, feedback, config: local ? { ...config, router: null } : config });
+      const worker = config.workers.find(({ id }) => id === decision.workerId);
+      print({ preview: true, ...decision, worker: worker ? {
+        agent: worker.agent, model: worker.model, effort: worker.effort, capabilities: worker.capabilities,
+      } : null });
+    }
+    else if (Object.hasOwn(taskActions, command)) {
+      display(apply(taskActions[command], { id: id(), text: words.slice(1).join(' ') }), command !== 'update');
+    }
+    else if (command === 'preview') {
+      const task = store.get(id());
+      const port = values.port === undefined ? 0 : Number(values.port);
+      if (config.mode !== 'orca' || !task.worktreeId || !task.worktreePath) throw new Error('静态预览需要已分配的本地 Orca 工作区。');
+      if (!words[1] || words.length !== 2 || !Number.isInteger(port) || port < 0 || port > 65535) {
+        throw new Error('用法：preview A-001 <工作区相对目录> [--port 0..65535]。');
+      }
+      const directory = await previewDirectory(task.worktreePath, words[1]);
+      const previous = store.list().find((entry) => entry.preview?.directory === directory && entry.worktreeId === task.worktreeId &&
+        (!port || entry.preview.port === port))?.preview;
+      const live = previous && (await fetch(new URL(`/.orca-preview/${previous.token}`, previous.url),
+        { method: 'HEAD', signal: AbortSignal.timeout(1500) }).catch(() => null))?.status === 204;
+      const preview = live ? previous : await (await executorFor(config)).startPreview(task.worktreeId, directory, port);
+      if (!live) store.change(task.id, (current) => {
+        if (current.worktreeId !== task.worktreeId) return false;
+        current.preview = preview;
+      }, 'preview_started', { url: preview.url, terminal: preview.terminal });
+      const { token: _token, ...receipt } = preview;
+      print(receipt);
+    }
+    else if (command === 'note') note(words.join(' '));
+    else if (command === 'status') {
+      if (words[0]) display(store.get(id()), true);
+      else if (values.json) print(store.list());
+      else store.list().forEach(line);
+    } else if (command === 'log') print(store.history(words[0] ? id() : null, 200));
+    else if (command === 'bind') {
+      store.bind(id(), words[1]);
+      print({ taskId: id(), thread: words[1] });
+    } else if (command === 'event') {
+      if (!words[0]) throw new Error('请提供事件 JSON 的路径。');
+      print(store.signal(JSON.parse(readFileSync(resolve(words.join(' ')), 'utf8').replace(/^\uFEFF/, ''))));
+    } else if (command === 'console' || command === 'run') {
+      const executor = command === 'run' ? await executorFor(config) : null;
+      const input = createInterface({ input: process.stdin, output: process.stdout });
+      const quit = new AbortController();
+      let background;
+      let failure;
+      console.log('直接输入新任务。用“查看”“查看 A-001”“更新 A-001 补充要求”“暂停 A-001”“继续 A-001”或“取消 A-001”跟进。输入“退出”关闭。');
+      try {
+        if (command === 'run') {
+          background = serve(config, store, executor, quit.signal, false, (task) => {
+            console.log();
+            full(task);
+            input.prompt(true);
+          }).catch((error) => {
+            failure = error;
+            input.close();
+          });
+        }
+        input.setPrompt('Super-agent > ');
+        input.prompt();
+        for await (const raw of input) {
+          const inputLine = raw.trim();
+          if (inputLine === '退出') break;
+          input.prompt();
+          if (!inputLine) continue;
+          const [verb, taskId, ...rest] = inputLine.split(/\s+/);
+          try {
+            if (verb === '查看' && taskId) full(store.get(taskId));
+            else if (verb === '查看') store.list().forEach(line);
+            else if (consoleActions.has(verb)) full(apply(taskActions[consoleActions.get(verb)], { id: taskId, text: rest.join(' ') }));
+            else if (verb === '回答') print(apply('answer', { id: taskId, version: Number(rest[0]),
+              questionId: rest[1], text: rest.slice(2).join(' ') }));
+            else if (verb === '记住') note([taskId, ...rest].filter(Boolean).join(' '));
+            else line(apply('submit', { text: inputLine }));
+          } catch (error) { console.error(error.message); }
+        }
+      } finally {
+        input.close();
+        quit.abort();
+        await background;
+      }
+      if (failure) throw failure;
+    } else if (command === 'serve' || command === 'watchdog') {
+      const controller = command === 'watchdog' ? new Controller(config, store, null) : null;
+      if (command === 'watchdog' && !values.follow) {
+        print({ controller: controller.watchdog(), notices: store.history(null, 15) });
+        return;
+      }
+      const quit = new AbortController();
+      const stop = () => quit.abort();
+      process.on('SIGINT', stop).on('SIGTERM', stop);
+      const parentMessage = (message) => { if (message === 'stop') stop(); };
+      if (process.send) process.on('message', parentMessage).once('disconnect', stop);
+      let child;
+      let nextRestart = 0;
+      try {
+        if (command === 'serve') {
+          await serve(config, store, await executorFor(config), quit.signal, values.once);
+        } else {
+          await poll(() => {
+            const status = controller.watchdog();
+            let running = Boolean(status);
+            if (status) {
+              try { process.kill(status.pid, 0); }
+              catch (error) { if (error.code === 'ESRCH') running = false; }
+            }
+            if (values.recover && values.follow && !running && !child && Date.now() >= nextRestart) {
+              const previousPid = status?.pid ?? null;
+              child = fork(fileURLToPath(import.meta.url), ['serve', '--config', configPath],
+                { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+              nextRestart = Date.now() + 15000;
+              store.event(null, 'controller_restart_requested', { previousPid, pid: child.pid });
+              child.once('error', (error) => {
+                console.error(error.message);
+                child = null;
+              });
+              child.once('exit', () => { child = null; });
+            }
+          }, config.pollMs, quit.signal, values.once);
+        }
+      } finally {
+        if (child?.connected) child.send('stop', () => {});
+        process.off('SIGINT', stop).off('SIGTERM', stop);
+        process.off('message', parentMessage).off('disconnect', stop);
+      }
+    } else { throw new Error(`不认识命令 ${command}。使用 help 查看命令。`); }
+  });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

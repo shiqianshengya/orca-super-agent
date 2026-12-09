@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 2,
+  "id": "superagent-approvals",
+  "name": "验收卡",
+  "version": "1.0.0",
+  "description": "Super-agent 的任务审批、成果验收与阻塞处理。",
+  "engines": {
+    "orca": ">=1.4.247"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "superagent-approvals",
+        "title": "验收卡",
+        "icon": "blocks",
+        "entry": "src/review.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": []
+}

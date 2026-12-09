@@ -1,0 +1,31 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { loadConfig } from './agent.mjs';
+import { Store } from './controller.mjs';
+import { taskCommand } from './task-commands.mjs';
+
+async function main() {
+  const [configuration, operation, raw = '{}'] = process.argv.slice(2);
+  const input = JSON.parse(raw);
+  const config = loadConfig(configuration);
+  return Store.using(config, (store) => {
+    if (operation === 'list') {
+      const board = taskCommand(store, config, 'listApprovals');
+      const root = dirname(config.configPath);
+      const pending = join(root, 'dispatcher-name.txt');
+      if (existsSync(pending) && !existsSync(join(root, 'dispatcher-connected.txt'))) {
+        board.dispatcherSetup = readFileSync(pending, 'utf8').trim().slice(0, 120);
+      }
+      return board;
+    }
+    if (!config.approvals) throw new Error('此项目尚未启用审批。');
+    if (operation === 'unpause') {
+      if (typeof input.pausedAt !== 'string' || !input.pausedAt) throw new Error('请刷新暂停卡。');
+      return { id: taskCommand(store, config, 'unpause', { id: input.id, expected: input }).id };
+    }
+    return taskCommand(store, config, operation === 'resume' ? 'continueBlocked' : operation, input);
+  });
+}
+
+try { console.log(JSON.stringify({ ok: true, result: await main() })); }
+catch (error) { console.log(JSON.stringify({ ok: false, error: error.message })); }

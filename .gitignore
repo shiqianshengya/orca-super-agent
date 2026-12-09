@@ -1,0 +1,18 @@
+# Instance and build data
+/work/
+/state/
+/node_modules/
+/outputs/*
+!/outputs/orca-super-agent/
+!/outputs/orca-approval-card/
+*.sqlite*
+*.db
+*.log
+*.pem
+*.key
+.env
+.env.*
+**/project.json
+**/local.json
+**/local.mjs
+**/.orca/

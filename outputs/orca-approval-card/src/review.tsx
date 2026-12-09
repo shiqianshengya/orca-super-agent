@@ -1,0 +1,242 @@
+import { atom, Badge, Button, Card, EmptyState, Heading, plugin, read, Row, Select, set, Stack, Text, Textarea, type PanelContext } from 'orca';
+
+type Item = {
+  id: string; version: number; title: string; detail: string; worktree?: string; summary?: string;
+  checks?: { name: string; status: string; details?: string }[]; files?: string[];
+  children?: { id: string; summary: string }[];
+  reworkChoices?: { id: string; title: string }[];
+  recoverable?: boolean; canMerge?: boolean; mergeRetry?: string; pausedAt?: string;
+  question?: { id: string; text: string };
+  workerReceipt?: { reportPath?: string; summary?: string };
+  card?: { id: string; status: string; kind: 'handoff' | 'merge'; target: string; source: string;
+    expected?: string; method?: string; description?: string };
+};
+type Board = { project: string; approvals: Item[]; reviews: Item[]; blocked: Item[]; accepted?: Item[]; dispatcherSetup?: string };
+type Tab = 'approvals' | 'reviews' | 'blocked';
+type DraftMode = 'resume' | 'single' | 'all';
+type Draft = { id: string; version: number; mode: DraftMode; text: string; childId: string; error: string; questionId?: string };
+type ActionResult = { status?: string; id?: string; waiting?: string[]; reopened?: string[]; duplicate?: boolean };
+const board = atom<Board | null>(null);
+const tab = atom<Tab>('approvals');
+const message = atom('');
+const busy = atom(false);
+const opened = atom('');
+const draft = atom<Draft | null>(null);
+const targetBranch = atom('');
+const showAccepted = atom(false);
+let pendingRefresh: Promise<void> | undefined;
+const tabs: { id: Tab; title: string; empty: string }[] = [
+  { id: 'approvals', title: '待批准', empty: '没有待批准的操作' },
+  { id: 'reviews', title: '待验收', empty: '没有待验收的成果' },
+  { id: 'blocked', title: '需处理', empty: '没有需要你处理的阻塞' },
+];
+const checkNames: Record<string, string> = { passed: '通过', failed: '失败', skipped: '跳过' };
+const errorText = (error: unknown) => String(error instanceof Error ? error.message : error);
+const actionMessages: Record<string, string> = {
+  'prepare:denied': '项目规则拒绝创建本地交接分支。',
+  'prepare:approved': '项目规则已批准交接，后台将核验并创建本地分支。',
+  'prepareMerge:applied': '目标分支已包含该提交。',
+};
+
+function resetSelection() {
+  set(opened, '');
+  set(draft, null);
+  set(targetBranch, '');
+}
+
+function toggleDraft(item: Item, mode: DraftMode) {
+  const current = read(draft);
+  set(draft, current?.id === item.id && current.mode === mode ? null
+    : { id: item.id, version: item.version, mode, text: '', childId: '', error: '', questionId: item.question?.id });
+}
+
+function actionMessage(operation: string, result: ActionResult, done: string) {
+  if (operation === 'answer') return result.duplicate ? `${result.id} 已登记过这条答复。` : `${result.id} 已收到答复，沿用原版本继续。`;
+  if (operation === 'resume') return `${result.id} 已收到补充要求并重新排队。`;
+  if (operation !== 'rework') return actionMessages[`${operation}:${result.status}`] ?? done;
+  const waiting = result.waiting?.join('、');
+  return result.reopened
+    ? `${result.id} 的全部 ${result.reopened.length} 个子任务已重新排队，按原依赖执行。`
+    : `${result.id} 已重新排队${waiting ? `，${waiting} 等待新版成果` : ''}。`;
+}
+
+async function loadBoard() {
+  try {
+    const value = await plugin.request('approvals.list', {}) as Board;
+    if (!read(board)) set(tab, value.approvals.length ? 'approvals' : value.reviews.length ? 'reviews' : 'blocked');
+    set(board, value);
+  } catch (error) { set(message, errorText(error)); }
+}
+
+function refresh() {
+  return pendingRefresh ??= loadBoard().finally(() => { pendingRefresh = undefined; });
+}
+
+async function act(operation: string, data: Record<string, unknown>, done = '') {
+  if (read(busy)) return;
+  set(busy, true);
+  try {
+    const result = await plugin.request('approvals.' + operation, data) as ActionResult;
+    set(opened, '');
+    if (['resume', 'answer', 'rework'].includes(operation)) set(draft, null);
+    set(message, actionMessage(operation, result, done));
+    // An in-flight refresh may have read the queue before this action committed.
+    await pendingRefresh;
+    await refresh();
+  } catch (error) {
+    const current = read(draft);
+    if (current && current.id === data.id && current.version === data.version &&
+        ['resume', 'answer', 'rework'].includes(operation)) {
+      set(draft, { ...current, error: errorText(error) });
+    } else set(message, errorText(error));
+  } finally { set(busy, false); }
+}
+
+function DraftForm({ item, value }: { item: Item; value: Draft }) {
+  const { id, version, mode, text, childId, error, questionId } = value;
+  const resume = mode === 'resume';
+  const all = mode === 'all';
+  const choices = mode === 'single' ? item.reworkChoices : undefined;
+  const label = resume ? (questionId ? '问题答复' : '补充要求') : all ? '全部返工原因' : '返工要求';
+  const update = (patch: Partial<Draft>) => set(draft, { ...value, error: '', ...patch });
+  const submit = () => {
+    if (choices?.length && !childId) return update({ error: '请先选择一个子任务。' });
+    if (!text.trim()) return update({ error: `请先填写${label}。` });
+    if (version !== item.version) return update({ error: '任务版本已更新，请核对当前要求后重新展开表单。' });
+    if (resume && questionId !== item.question?.id) return update({ error: '待答问题已更新，请核对后重新展开表单。' });
+    update({});
+    if (resume) set(message, '');
+    if (resume && questionId) return act('answer', { id, version, questionId, text: text.trim() });
+    return act(resume ? 'resume' : 'rework', { id, version, text: text.trim(), ...(all ? { all: true } : childId ? { childId } : {}) });
+  };
+  return <Stack gap="xs">
+    {all ? <Text size="sm">将重新排队此总任务的全部 {item.reworkChoices?.length} 个子任务。</Text> : null}
+    {choices?.length ? <Select label="返工子任务" placeholder="请选择" value={childId}
+      onChange={(childId) => update({ childId })} options={choices.map(({ id, title }) => ({ value: id, label: `${id} ${title}` }))} /> : null}
+    <Textarea label={label} placeholder={resume ? undefined : all ? '说明要一起调整的问题和期望结果' : '说明页面、操作步骤和希望看到的结果'}
+      value={text} maxLength={1200} onChange={(text) => update({ text })} />
+    {error ? <Text tone="danger" size="sm">{error}</Text> : null}
+    <Button variant="solid" disabled={read(busy)} onPress={submit}>
+      {read(busy) ? '正在提交…' : resume ? '提交并继续' : all ? '提交全部返工' : '提交返工'}
+    </Button>
+  </Stack>;
+}
+
+export function setup(ctx: PanelContext) {
+  void refresh();
+  const timer = setInterval(() => {
+    if (read(ctx.visible) && !read(busy)) void refresh();
+  }, 5000);
+  return () => clearInterval(timer);
+}
+
+function Details({ item }: { item: Item }) {
+  return (
+    <Stack gap="xs">
+      {item.summary ? <Text>{item.summary}</Text> : null}
+      {item.checks?.map((check, i) => <Stack key={i} gap="xs">
+        <Text size="sm">{checkNames[check.status] ?? check.status}　{check.name}</Text>
+        {check.details ? <Text size="xs" muted>{check.details}</Text> : null}
+      </Stack>)}
+      {item.files?.map((file, i) => <Text size="xs" key={i}>{file}</Text>)}
+      {item.children?.map((child) => <Text size="sm" key={child.id}>{child.id}　{child.summary}</Text>)}
+      {item.worktree ? <Text size="xs" muted>{item.worktree}</Text> : null}
+    </Stack>
+  );
+}
+
+function TaskCard({ item, section, accepted = false }: { item: Item; section: Tab; accepted?: boolean }) {
+  const isOpen = read(opened) === item.id;
+  const waiting = read(busy);
+  const id = { id: item.id, version: item.version };
+  const card = item.card;
+  const merging = card?.kind === 'merge';
+  const current = read(draft);
+  const form = current?.id === item.id ? current : null;
+  return (
+    <Card title={item.title}>
+      <Stack gap="sm">
+        <Row gap="sm" wrap><Badge>{item.id}</Badge><Text size="xs" muted>版本 {item.version}</Text></Row>
+        {section === 'approvals' && card ? (
+          <Stack gap="xs">
+            <Text weight="semibold">{merging ? '合入指定本地分支' : '创建本地交接分支'}</Text>
+            <Text size="sm">{card.target.replace('refs/heads/', '')}</Text>
+            <Text size="xs" muted>来源提交 {card.source}</Text>
+            {merging ? <Text size="xs" muted>目标当前提交 {card.expected}。{card.method === 'merge-commit' ? '将生成合并提交。' : card.method === 'already' ? '目标已包含来源提交。' : '将快进目标分支。'}</Text> : null}
+            {card.description ? <Button variant="ghost" onPress={() => set(opened, isOpen ? '' : item.id)}>{isOpen ? '收起改动' : '看改动摘要'}</Button> : null}
+            {card.description && isOpen ? card.description.split('\n').map((line, i) => <Text key={i} size="xs">{line}</Text>) : null}
+            {card.status === 'pending' ? <Row gap="sm" wrap>
+              <Button disabled={waiting} variant="solid" onPress={() => act('decide', { id: card.id, decision: 'approve' }, '已批准，后台将执行一次。')}>{merging ? '批准合并' : '批准创建'}</Button>
+              <Button disabled={waiting} variant="ghost" onPress={() => act('decide', { id: card.id, decision: 'reject' }, '已拒绝该操作。')}>拒绝</Button>
+            </Row> : <Badge tone="accent">后台执行中</Badge>}
+          </Stack>
+        ) : null}
+        {section === 'reviews' ? <Row wrap gap="sm">
+          {accepted ? <Badge tone="success">已验收</Badge>
+            : <Button disabled={waiting} variant="solid" onPress={() => act('review', id, '已记录验收。')}>确认验收</Button>}
+          <Button variant="ghost" onPress={() => { set(targetBranch, ''); set(opened, isOpen ? '' : item.id); }}>{isOpen ? '收起证据' : '看证据'}</Button>
+          {!accepted ? <Button disabled={waiting} variant="outline" onPress={() => toggleDraft(item, 'single')}>
+            {form?.mode === 'single' ? '取消返工' : '要求返工'}
+          </Button> : null}
+          {!accepted && item.reworkChoices?.length ? <Button disabled={waiting} variant="outline" onPress={() => toggleDraft(item, 'all')}>
+            {form?.mode === 'all' ? '取消全部返工' : '全部返工'}
+          </Button> : null}
+          {isOpen && item.worktree ? <Button disabled={waiting} variant="ghost" onPress={() => act('prepare', id, '已创建审批卡。')}>申请交接分支</Button> : null}
+        </Row> : null}
+        {section === 'blocked' ? <Stack gap="xs">
+          {item.pausedAt ? <Badge>已暂停后续派工</Badge> : null}
+          <Text>{item.question ? `待答问题 ${item.question.id} · ${item.question.text}` : item.detail}</Text>
+          {item.workerReceipt?.reportPath ? <Text size="xs">原 Worker 报告 {item.workerReceipt.reportPath}</Text> : null}
+          {item.workerReceipt?.summary ? <Text size="sm">{item.workerReceipt.summary}</Text> : null}
+          {item.pausedAt ? <Button disabled={waiting} variant="solid" onPress={() => act('unpause',
+            { ...id, pausedAt: item.pausedAt }, `${item.id} 已解除暂停，按原依赖继续。`)}>继续任务</Button> : null}
+          {!item.pausedAt && item.canMerge && item.mergeRetry ? <Button disabled={waiting} variant="outline"
+            onPress={() => act('prepareMerge', { ...id, branch: item.mergeRetry }, '已重新生成合并审批，请核对两端提交。')}>重新申请合并</Button> : null}
+          {item.recoverable ? <Button variant="ghost" disabled={waiting} onPress={() => toggleDraft(item, 'resume')}>
+            {form?.mode === 'resume' ? '收起' : item.question ? '回答问题' : '补充要求'}
+          </Button> : null}
+        </Stack> : null}
+        {form && (section === 'reviews' ? !accepted : section === 'blocked' && item.recoverable)
+          ? <DraftForm item={item} value={form} /> : null}
+        {isOpen && section === 'reviews' ? <Stack gap="sm">
+          <Details item={item} />
+          {item.canMerge ? <Stack gap="xs">
+            <Textarea label="目标本地分支" value={read(targetBranch)} rows={2} maxLength={120}
+              onChange={(value) => set(targetBranch, value)} />
+            <Button variant="outline" disabled={waiting || !read(targetBranch).trim()}
+              onPress={() => act('prepareMerge', { ...id, branch: read(targetBranch).trim() }, '已创建合并审批卡。')}>申请合并</Button>
+          </Stack> : null}
+        </Stack> : null}
+      </Stack>
+    </Card>
+  );
+}
+
+export default function Panel() {
+  const data = read(board);
+  const current = read(tab);
+  const section = tabs.find(({ id }) => id === current)!;
+  const selected = data?.[current] ?? [];
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center">
+        <Heading level={1}>审批与验收</Heading>
+        <Button variant="ghost" onPress={refresh}>刷新</Button>
+      </Row>
+      {data ? <Text size="xs" muted>{data.project}</Text> : null}
+      {data?.dispatcherSetup ? <Text size="sm">在 Orca 左侧新建「{data.dispatcherSetup}」，选择代理后确认。队列会自动连接。</Text> : null}
+      <Row gap="xs" wrap>
+        {tabs.map(({ id, title }) => <Button key={id} variant={current === id ? 'solid' : 'ghost'}
+          onPress={() => { set(tab, id); resetSelection(); }}>{title} {data?.[id].length ?? 0}</Button>)}
+      </Row>
+      {read(message) ? <Text size="sm">{read(message)}</Text> : null}
+      {!data ? <Text muted>正在连接任务队列</Text> : selected.length === 0 ? (
+        <EmptyState title={section.empty} />
+      ) : selected.map((item) => <TaskCard key={item.id} item={item} section={current} />)}
+      {current === 'reviews' && data?.accepted?.length ? <Button variant="ghost"
+        onPress={() => set(showAccepted, !read(showAccepted))}>{read(showAccepted) ? '收起已验收成果' : '查看已验收成果'} {data.accepted.length}</Button> : null}
+      {current === 'reviews' && read(showAccepted) ? data?.accepted?.map((item) =>
+        <TaskCard key={item.id} item={item} section="reviews" accepted />) : null}
+    </Stack>
+  );
+}
