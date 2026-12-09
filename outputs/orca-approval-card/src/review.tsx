@@ -16,7 +16,8 @@ type Tab = 'approvals' | 'reviews' | 'blocked';
 type DraftMode = 'resume' | 'single' | 'all';
 type Draft = { id: string; version: number; mode: DraftMode; text: string; childId: string; error: string; questionId?: string };
 type Handoff = { artifacts: { path: string; attempt: number }[];
-  reports: { seq: number; attempt: number; summary?: string; verificationPassed: boolean }[] };
+  reports: { seq: number; attempt: number; summary?: string; verificationPassed: boolean }[];
+  sourceHandoff?: { from: string; taskId: string; version: number } };
 type ActionResult = { status?: string; id?: string; waiting?: string[]; reopened?: string[]; duplicate?: boolean };
 const board = atom<Board | null>(null);
 const tab = atom<Tab>('approvals');
@@ -220,6 +221,9 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
           <Button variant="ghost" onPress={() => toggleHandoff(item)}>{record ? '收起交接记录' : '看交接记录'}</Button>
           {record?.error ? <Text size="sm">{record.error}</Text> : null}
           {record && !record.data && !record.error ? <Text size="sm">正在读取交接记录…</Text> : null}
+          {record?.data?.sourceHandoff ? <Text size="sm">
+            来源现场 {record.data.sourceHandoff.from} · {record.data.sourceHandoff.taskId} 第 {record.data.sourceHandoff.version} 版
+          </Text> : null}
           {record?.data && !record.data.reports.length && !record.data.artifacts.length
             ? <Text size="sm">本版本暂无 Worker 报告。</Text> : null}
           {record?.data?.reports.map((report) => <Text key={report.seq} size="sm">

@@ -107,6 +107,12 @@ Orca 主聊天可在 `submit_task` 的 `goal` 中提交一份计划。第一行�
 
 帧字段为 `site`、`device`、`metric`、`sequence`、`capturedAt`、`state`、`value` 和 `signature`。采集端使用 `site-observations.mjs` 的 `observationBytes` 生成签名内容。状态为 `reading` 时 `value` 是有限数值，为 `disconnected` 时留空。
 
+每个现场使用单独的项目与状态目录。用 `node agent.mjs site capabilities` 查看启用的 Worker 和能力分工。交接签名使用独立的 Ed25519 密钥，目标仅在 `siteObservations.trustedHandoffKeys` 中信任指定来源的 SPKI PEM 公钥。
+
+- 来源执行 `node agent.mjs site export <任务> <目标现场> <私钥文件>`，保存输出的 JSON。发送前核对其中的验收文字是否适合交给对方。
+- 目标执行 `node agent.mjs site receive <交接文件>`。同一来源版本重复导入返回原任务。交接保留验收项和来源指纹，目标仍用自己的工作区、证据及复核流程验收。
+- 迁移路由策略时，目标现场用自己的验收数据独立回放，并按第 3 阶段的策略版本流程启用。导入任务无需复制另一现场的策略设置、数据库或批准记录。
+
 配置 `"github": { "repository": "本地项目对应的仓库名" }` 后，只有主聊天把当前任务标记为需要 GitHub 仓库，才进入建仓流程。总控优先复用项目已配置的 GitHub remote，否则核对当前 GitHub CLI 账号和同名仓库，必要时创建私有空仓库。这个流程不连接本地 remote，也不推送代码。账号未登录、同名公开仓库或多个 GitHub remote 会在任务里显示为待处理。登录后可以通过主聊天更新该任务以继续。
 
 试用版的动作策略已接入本地交接分支。启用审批后可设置 `"actionPolicy": {"version":"pilot-1","mode":"shadow","rules":{"local_handoff":"allow"}}`。影子模式记录规则判断，仍走手工卡。改成 `enforce` 后，只有当前干净提交等于已复核 SHA，才可自动创建系统交接分支。执行前再次校验提交和规则指纹。其他动作沿用原流程。

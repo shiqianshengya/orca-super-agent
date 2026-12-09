@@ -25,7 +25,7 @@ const help = `本地 Orca Super-agent
   node agent.mjs doctor                   核对项目、执行器和启动配置
   node agent.mjs plan "任务目标"          预览自动调度，不启动 Worker
   node agent.mjs insights                查看本项目各阶段 Worker 的历史证据统计
-  node agent.mjs site <动作>              导入签名观测、查看状态或人工接管
+  node agent.mjs site <动作>              现场状态、人工接管、能力发现或签名交接
   node agent.mjs policy                  查看当前路由策略版本
   node agent.mjs policy <模式|rollback> <版本> [回放结果.json]
                                          变更后续派工所用策略
@@ -282,7 +282,12 @@ export async function main(args = process.argv.slice(2)) {
     const selectedAction = taskActions.find(([name]) => name === command);
     if (command === 'new') display(apply('submit', { text: words.join(' '), requestId: values['request-id'] }));
     else if (command === 'answer') answer(id(), words.slice(1));
-    else if (command === 'site') print((await import('./site-observations.mjs')).siteCommand(store, config.siteObservations, words));
+    else if (command === 'site') {
+      const result = ['capabilities', 'export', 'receive'].includes(words[0])
+        ? (await import('./site-handoff.mjs')).siteHandoff(store, config, words)
+        : (await import('./site-observations.mjs')).siteCommand(store, config.siteObservations, words);
+      print(result);
+    }
     else if (command === 'insights') print({ adaptiveRouting: store.routingPolicy(config.adaptiveRouting).mode,
       workers: store.routingFeedback() });
     else if (command === 'policy') {

@@ -33,6 +33,7 @@ export function handoffFor(store, task, notes = projectNotes(store)) {
   return {
     id: task.id, version: task.version, state: task.state, phase: task.phase, worktree: task.worktreePath,
     preview: task.preview?.url,
+    sourceHandoff: task.sourceHandoff,
     acceptance: task.acceptance ?? [], detail: task.detail, question: taskQuestion(task) ?? undefined,
     notes, reports, artifacts: [...artifacts.values()],
   };

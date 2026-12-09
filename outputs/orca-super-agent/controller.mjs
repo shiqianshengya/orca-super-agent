@@ -633,6 +633,7 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
   return [
     `你是本地项目任务 ${task.id} 的 Worker。任务版本 ${task.version}，执行轮次 ${task.attempt}。`,
     `用户目标：${task.goal.slice(0, 8000)}`,
+    ...(handoff.sourceHandoff ? ['本任务含另一现场的来源指纹，请按本地证据复核。', JSON.stringify(handoff.sourceHandoff)] : []),
     ...(task.constraints ? [`总任务共同约束：${task.constraints}`] : []),
     ...(task.acceptance ? [`固定验收条件（复核时每项均填写对应 criterionId 和实际证据）：\n${task.acceptance.map(({ id, text }) => `${id} ${text}`).join('\n')}`] : []),
     ...(prerequisites.length ? [

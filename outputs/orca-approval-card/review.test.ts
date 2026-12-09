@@ -10,7 +10,8 @@ test('交接记录按需读取并绑定任务版本', async (t) => {
     'approvals.list': () => ({ project: 'fixture', approvals: [], reviews: [], blocked: [item] }),
     'approvals.handoff': (input: unknown) => {
       requests.push(input);
-      return { artifacts: [{ path: 'proof.csv', attempt: 1 }], reports: [] };
+      return { artifacts: [{ path: 'proof.csv', attempt: 1 }], reports: [],
+        sourceHandoff: { from: 'site-a', taskId: 'A-001', version: 3 } };
     },
   } }) });
   t.after(() => panel.unmount());
@@ -18,6 +19,7 @@ test('交接记录按需读取并绑定任务版本', async (t) => {
   await panel.press({ type: 'Button', text: '看交接记录' });
   assert.deepEqual(requests, [{ id: item.id, version: item.version }]);
   assert.ok(panel.find({ type: 'Text', text: /proof\.csv/ }));
+  assert.ok(panel.find({ type: 'Text', text: /来源现场 site-a/ }));
   item.version = 3;
   await panel.press({ type: 'Button', text: '刷新' });
   assert.equal(panel.find({ type: 'Text', text: /proof\.csv/ }), null);
