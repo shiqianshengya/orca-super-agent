@@ -18,6 +18,7 @@ const recoverableStates = ['attention', 'cancel_pending'];
 const observableStates = ['running', 'cancel_pending', 'report_pending'];
 const taskState = "json_extract(data, '$.state')";
 const hasChildren = "json_type(data, '$.childIds') = 'array'";
+const uncertainDispatch = "json_extract(data, '$.launchUncertain') = 1";
 // Both automatic approval requests use an explicit branch instruction.
 const approvalCandidates = `${taskState} = 'completed' AND json_type(data, '$.worktreePath') = 'text'
   AND instr(coalesce(json_extract(data, '$.instructions[#-1].text'), json_extract(data, '$.goal')), '分支') > 0`;
@@ -64,6 +65,17 @@ function revise(task, instruction, requiresGitHub) {
 }
 
 export class Store {
+  #statements = new Map();
+
+  statement(sql) {
+    let statement = this.#statements.get(sql);
+    if (!statement) {
+      statement = this.db.prepare(sql);
+      this.#statements.set(sql, statement);
+    }
+    return statement;
+  }
+
   static async using(config, run) {
     const store = new Store(config.dataDir);
     try {
@@ -82,6 +94,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS tasks_by_state ON tasks(${taskState});
       CREATE INDEX IF NOT EXISTS task_groups ON tasks(id) WHERE ${hasChildren};
       CREATE INDEX IF NOT EXISTS task_approval_candidates ON tasks(id) WHERE ${approvalCandidates};
+      CREATE INDEX IF NOT EXISTS task_uncertain_dispatch ON tasks(id) WHERE ${uncertainDispatch};
       CREATE TABLE IF NOT EXISTS events (
         seq INTEGER PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
         payload TEXT NOT NULL, dedupe TEXT UNIQUE
@@ -142,10 +155,15 @@ export class Store {
     if (existing?.scope !== scope) throw new Error('dataDir 已用于另一项目或执行模式，请给当前配置指定独立的 dataDir。');
   }
 
+  find(id) {
+    const row = this.statement('SELECT data FROM tasks WHERE id = ?').get(id.toUpperCase());
+    return row && JSON.parse(row.data);
+  }
+
   get(id) {
-    const row = this.db.prepare('SELECT data FROM tasks WHERE id = ?').get(id.toUpperCase());
-    if (!row) throw new Error(`找不到任务 ${id}`);
-    return JSON.parse(row.data);
+    const task = this.find(id);
+    if (!task) throw new Error(`找不到任务 ${id}`);
+    return task;
   }
 
   pausedBy(task) {
@@ -170,22 +188,29 @@ export class Store {
     const sql = recentRoots
       ? "SELECT data FROM (SELECT rowid, data FROM tasks WHERE json_extract(data, '$.parentId') IS NULL ORDER BY rowid DESC LIMIT 8) ORDER BY rowid"
       : `SELECT data FROM tasks WHERE ${where} ORDER BY rowid`;
-    return this.db.prepare(sql).all(...(recentRoots || groups || requestingApproval ? [] : states)).map(({ data }) => JSON.parse(data));
+    return this.statement(sql).all(...(recentRoots || groups || requestingApproval ? [] : states)).map(({ data }) => JSON.parse(data));
+  }
+
+  dispatchCandidates() {
+    const states = ['queued', ...activeStates];
+    return this.statement(`SELECT data FROM tasks
+      WHERE ${taskState} IN (${states.map(() => '?').join(', ')}) OR ${uncertainDispatch}
+      ORDER BY rowid`).all(...states).map(({ data }) => JSON.parse(data));
   }
 
   put(task) {
     task.updatedAt = now();
-    this.db.prepare('INSERT INTO tasks VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
+    this.statement('INSERT INTO tasks VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
       .run(task.id, JSON.stringify(task));
   }
 
   event(id, kind, payload = {}, dedupe = null) {
-    return this.db.prepare('INSERT OR IGNORE INTO events(task_id, kind, at, payload, dedupe) VALUES(?, ?, ?, ?, ?)')
+    return this.statement('INSERT OR IGNORE INTO events(task_id, kind, at, payload, dedupe) VALUES(?, ?, ?, ?, ?)')
       .run(id, kind, now(), JSON.stringify(payload), dedupe).changes;
   }
 
   history(id, limit = 40, kind) {
-    const rows = this.db.prepare(`
+    const rows = this.statement(`
       SELECT * FROM (SELECT seq, kind, at, payload FROM events WHERE task_id IS ?
       ${kind ? 'AND kind = ?' : ''}
       ORDER BY seq DESC LIMIT ?) ORDER BY seq
@@ -580,7 +605,7 @@ export class Store {
   }
 
   heartbeat(owner) {
-    if (this.db.prepare('UPDATE controller SET heartbeat = ? WHERE owner = ?').run(now(), owner).changes !== 1) {
+    if (this.statement('UPDATE controller SET heartbeat = ? WHERE owner = ?').run(now(), owner).changes !== 1) {
       throw new Error('总控已失去派工权。');
     }
   }
@@ -728,25 +753,32 @@ export class Controller {
       }
     }
     if (waitForDispatch) await Promise.all(this.observing.values());
-    const current = this.store.list({ states: ['queued'] }).length ? this.store.list() : [];
+    const current = this.store.dispatchCandidates();
     const byId = new Map(current.map((task) => [task.id, task]));
+    const find = (id) => {
+      if (!id) return;
+      if (!byId.has(id)) byId.set(id, this.store.find(id));
+      return byId.get(id);
+    };
     const uncertainCount = current.filter((task) =>
       (activeStates.includes(task.state) && task.state !== 'report_pending') ||
       (task.state === 'attention' && task.launchUncertain)).length;
     const slots = Math.max(0, this.config.maxParallel - uncertainCount);
-    const workspaceOf = (task) => task.worktreeId ?? byId.get(task.workspaceFrom)?.worktreeId;
+    const workspaceOf = (task) => task.worktreeId ?? find(task.workspaceFrom)?.worktreeId;
     const occupied = new Set(current.filter((task) => activeStates.includes(task.state) || task.launchUncertain)
       .map(workspaceOf).filter(Boolean));
-    const ready = current.filter((task) => {
-      if (task.state !== 'queued' || task.childIds || task.pausedAt ||
-          (task.parentId && (byId.get(task.parentId)?.cancelRequested || byId.get(task.parentId)?.pausedAt)) ||
-          task.dependencies?.some((id) => byId.get(id)?.state !== 'completed')) return false;
+    let launches = [];
+    for (const task of current) {
+      if (launches.length >= slots) break;
+      if (task.state !== 'queued' || task.childIds || task.pausedAt) continue;
+      const parent = find(task.parentId);
+      if (parent?.cancelRequested || parent?.pausedAt ||
+          task.dependencies?.some((id) => find(id)?.state !== 'completed')) continue;
       const workspace = workspaceOf(task);
-      if (workspace && occupied.has(workspace)) return false;
+      if (workspace && occupied.has(workspace)) continue;
       if (workspace) occupied.add(workspace);
-      return true;
-    });
-    let launches = ready.slice(0, slots);
+      launches.push(task);
+    }
     if (this.executor.ensureCoordinator && (!this.bindingChecked || launches.length)) {
       try {
         await this.executor.ensureCoordinator(this.store);

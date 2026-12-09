@@ -116,12 +116,8 @@ export function loadConfig(path) {
 }
 
 async function executorFor(config) {
-  if (config.mode === 'codex' || config.mode === 'peer') {
-    const { Codex } = await import('./codex.mjs');
-    return new Codex(config);
-  }
-  const { Orca } = await import('./orca.mjs');
-  return new Orca(config);
+  const Executor = config.mode === 'orca' ? (await import('./orca.mjs')).Orca : (await import('./codex.mjs')).Codex;
+  return new Executor(config);
 }
 
 async function git(config, ...args) {
@@ -274,15 +270,17 @@ export async function main(args = process.argv.slice(2)) {
       store.event(null, 'workspace_note', { text: trimmed });
       console.log('已保存项目决定，后续新回合可见。');
     };
-    const taskActions = {
-      update: 'update', pause: 'pause', resume: 'unpause', cancel: 'cancel',
-    };
+    const taskActions = [
+      ['update', '更新'], ['pause', '暂停'], ['resume', '继续', 'unpause'], ['cancel', '取消'],
+    ];
     const apply = (operation, input) => taskCommand(store, config, operation, input);
-    const consoleActions = new Map([['更新', 'update'], ['暂停', 'pause'], ['继续', 'resume'], ['取消', 'cancel']]);
-    if (command === 'new') display(apply('submit', { text: words.join(' '), requestId: values['request-id'] }));
-    else if (command === 'answer') print(apply('answer', {
-      id: id(), version: Number(words[1]), questionId: words[2], text: words.slice(3).join(' '),
+    const action = ([name, , operation = name], id, text) => apply(operation, { id, text: text.join(' ') });
+    const answer = (id, [version, questionId, ...text]) => print(apply('answer', {
+      id, version: Number(version), questionId, text: text.join(' '),
     }));
+    const selectedAction = taskActions.find(([name]) => name === command);
+    if (command === 'new') display(apply('submit', { text: words.join(' '), requestId: values['request-id'] }));
+    else if (command === 'answer') answer(id(), words.slice(1));
     else if (command === 'insights') print({ adaptiveRouting: store.routingPolicy(config.adaptiveRouting).mode,
       workers: store.routingFeedback() });
     else if (command === 'policy') {
@@ -316,9 +314,7 @@ export async function main(args = process.argv.slice(2)) {
         agent: worker.agent, model: worker.model, effort: worker.effort, capabilities: worker.capabilities,
       } : null });
     }
-    else if (Object.hasOwn(taskActions, command)) {
-      display(apply(taskActions[command], { id: id(), text: words.slice(1).join(' ') }), command !== 'update');
-    }
+    else if (selectedAction) display(action(selectedAction, id(), words.slice(1)), command !== 'update');
     else if (command === 'preview') {
       const task = store.get(id());
       const port = values.port === undefined ? 0 : Number(values.port);
@@ -379,12 +375,12 @@ export async function main(args = process.argv.slice(2)) {
           input.prompt();
           if (!inputLine) continue;
           const [verb, taskId, ...rest] = inputLine.split(/\s+/);
+          const selected = taskActions.find(([, label]) => label === verb);
           try {
             if (verb === '查看' && taskId) full(store.get(taskId));
             else if (verb === '查看') store.list().forEach(line);
-            else if (consoleActions.has(verb)) full(apply(taskActions[consoleActions.get(verb)], { id: taskId, text: rest.join(' ') }));
-            else if (verb === '回答') print(apply('answer', { id: taskId, version: Number(rest[0]),
-              questionId: rest[1], text: rest.slice(2).join(' ') }));
+            else if (selected) full(action(selected, taskId, rest));
+            else if (verb === '回答') answer(taskId, rest);
             else if (verb === '记住') note([taskId, ...rest].filter(Boolean).join(' '));
             else line(apply('submit', { text: inputLine }));
           } catch (error) { console.error(error.message); }
