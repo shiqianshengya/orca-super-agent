@@ -96,6 +96,17 @@ Orca 主聊天可在 `submit_task` 的 `goal` 中提交一份计划。第一行�
 
 `queue-mcp.mjs` 提供提交、查询、补充、取消、暂停和继续的任务工具，可在 Orca 里作为某个 Bot 的专用 MCP。启动参数是一个文本文件的绝对路径，文件内容是目标项目配置文件的绝对路径。Bot 的主聊天调用这些工具登记任务，控制器负责选 Worker 并执行，原有 Git 工作区由 Orca 管理。
 
+### 只读现场
+
+在项目配置的 `siteObservations` 中登记 `id`、Ed25519 的 SPKI PEM `collectorPublicKey`、时效窗口 `staleAfterMs` 和 `devices`。设备项有 `id` 与 `metrics` 数组。私钥由独立采集进程管理。观测的 `capturedAt` 使用带毫秒的 UTC ISO 字符串，采集端与接收端需校时。
+
+- `node agent.mjs site import <观测.json>` 导入签名观测。
+- `node agent.mjs site status` 查看读数及其时效。
+- `node agent.mjs site takeover` 暂停观测导入。
+- `node agent.mjs site resume` 恢复并等待新读数。
+
+帧字段为 `site`、`device`、`metric`、`sequence`、`capturedAt`、`state`、`value` 和 `signature`。采集端使用 `site-observations.mjs` 的 `observationBytes` 生成签名内容。状态为 `reading` 时 `value` 是有限数值，为 `disconnected` 时留空。
+
 配置 `"github": { "repository": "本地项目对应的仓库名" }` 后，只有主聊天把当前任务标记为需要 GitHub 仓库，才进入建仓流程。总控优先复用项目已配置的 GitHub remote，否则核对当前 GitHub CLI 账号和同名仓库，必要时创建私有空仓库。这个流程不连接本地 remote，也不推送代码。账号未登录、同名公开仓库或多个 GitHub remote 会在任务里显示为待处理。登录后可以通过主聊天更新该任务以继续。
 
 试用版的动作策略已接入本地交接分支。启用审批后可设置 `"actionPolicy": {"version":"pilot-1","mode":"shadow","rules":{"local_handoff":"allow"}}`。影子模式记录规则判断，仍走手工卡。改成 `enforce` 后，只有当前干净提交等于已复核 SHA，才可自动创建系统交接分支。执行前再次校验提交和规则指纹。其他动作沿用原流程。

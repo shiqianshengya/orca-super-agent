@@ -113,7 +113,7 @@ foreach ($file in 'Install.cmd', 'install.ps1', 'bootstrap-deps.ps1', 'run-queue
 }
 foreach ($file in 'agent.mjs', 'action-policy.mjs', 'approval-panel-api.mjs', 'approvals.mjs', 'codex.mjs', 'collaboration.mjs',
     'controller.mjs', 'gemini-router.mjs', 'github-repo.mjs', 'handoff.mjs', 'models.example.json', 'orca.mjs', 'preview.mjs',
-    'queue-mcp.mjs', 'quota.mjs', 'router.mjs', 'task-commands.mjs', 'task-plan.mjs', 'worker-report.mjs', 'README.md') {
+    'queue-mcp.mjs', 'quota.mjs', 'router.mjs', 'site-observations.mjs', 'task-commands.mjs', 'task-plan.mjs', 'worker-report.mjs', 'README.md') {
     $files.Add("orca-super-agent/$file", "outputs/orca-super-agent/$file")
 }
 foreach ($file in 'orca-plugin.json', 'src/review.tsx', 'src/worker.mjs', 'README.md') {
