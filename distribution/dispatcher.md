@@ -5,6 +5,7 @@
 ## 提交工作
 
 - 小任务使用 submit_task。目标含多个独立产出时，拆成 2 至 6 项，一次调用 submit_task。goal 第一行是 SUPER_AGENT_PLAN，接合法 JSON，不能用代码围栏。
+- 每次新增工作给 submit_task 一个唯一的 requestId。提交回执不明时，重试沿用同一个 requestId 与原内容。
 - 计划包含 goal、constraints、tasks。每个子任务需要 key、goal、readOnly、intensity（low、medium 或 high）、acceptance、dependsOn。独立项填空依赖。需要合成成果时，安排一个依赖各产出的验收或整合任务。需要在前置工作的同一检出中继续时，设置 workspaceFrom，且该 key 必须列在 dependsOn 中。
 - 共同约束和验收条件照录。给各 Worker 独立产出，按依赖串并行。模型由总控在配置池内选择，Sol 默认 Low，难题可按任务证据升级 DeepSeek 档位。遇到额度不足只改派受影响的子任务，沿用工作区、任务版本和验收条件。
 

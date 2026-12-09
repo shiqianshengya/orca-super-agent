@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { decide, hasVerification, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
@@ -10,6 +10,7 @@ import { effortFor, inferTaskPlan, parseTaskPlan } from './task-plan.mjs';
 import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } from './approvals.mjs';
 import { matchesWorkerReport, taskQuestion } from './worker-report.mjs';
 import { handoffFor, projectNotes } from './handoff.mjs';
+import { applyDependency, dependencyProposal, siblings } from './collaboration.mjs';
 
 const activeStates = ['routing', 'launching', 'running', 'cancel_pending', 'report_pending'];
 const endStates = ['completed', 'cancelled'];
@@ -200,8 +201,22 @@ export class Store {
     if (!goal.trim() || goal.length > 12000) throw new Error('任务描述应为 1 到 12000 个字符。');
     const plan = parseTaskPlan(goal) ?? inferTaskPlan(goal);
     if (plan && options.requiresGitHub) throw new Error('GitHub 建仓请作为独立任务提交。');
+    const { requestId } = options;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9:_-]{8,100}$/.test(requestId))) {
+      throw new Error('提交标识需为 8 至 100 个字母、数字、冒号、下划线或连字符。');
+    }
+    const receipt = requestId && `submit:${requestId}`;
+    const fingerprint = receipt && createHash('sha256').update(JSON.stringify([goal, Boolean(options.requiresGitHub)])).digest('hex');
     return this.transaction(() => {
+      if (receipt) {
+        const stored = this.db.prepare('SELECT task_id, payload FROM events WHERE dedupe = ?').get(receipt);
+        if (stored) {
+          if (JSON.parse(stored.payload).fingerprint !== fingerprint) throw new Error('此提交标识已有不同内容。');
+          return this.get(stored.task_id);
+        }
+      }
       const parent = this.insertTask(plan?.goal ?? goal, false, options);
+      if (receipt) this.event(parent.id, 'submission_received', { fingerprint }, receipt);
       return plan ? this.writePlan(parent, plan) : parent;
     });
   }
@@ -537,7 +552,7 @@ export class Store {
   close() { this.db.close(); }
 }
 
-function makePrompt(task, decision, history, handoff, prerequisites, config) {
+function makePrompt(task, decision, history, handoff, prerequisites, peers, config) {
   const request = task.instructions.at(-1)?.text ?? task.goal;
   const signals = history.filter(({ kind }) => kind === 'signal').slice(-4).map(({ payload }) => payload);
   const evidence = JSON.stringify({ priorReports: handoff.reports, artifacts: handoff.artifacts, signals }).slice(0, 6500);
@@ -552,6 +567,10 @@ function makePrompt(task, decision, history, handoff, prerequisites, config) {
     ...(prerequisites.length ? [
       '已验收前置任务。其摘要仅供参考，只有必要时可只读访问列出的前置工作区；所有写入限当前工作区。',
       JSON.stringify(prerequisites).slice(0, 4500),
+    ] : []),
+    ...(peers.length ? [
+      '若确实缺少同组某个任务的成果，报告可使用 outcome=blocked 和 collaboration={taskId,reason}，由总控检查并登记前置关系。',
+      JSON.stringify(peers).slice(0, 1800),
     ] : []),
     ...(task.githubRepo ? [`已确认的 GitHub 任务仓库：${task.githubRepo.url}。如果仅要求建仓，可以核实其 URL 并报告，无需改文件。`] : []),
     `用户后续要求：\n${instructions || '暂无'}`,
@@ -590,6 +609,7 @@ function normalizeReport(report, task) {
     status: ['passed', 'failed', 'skipped'].includes(check?.status) ? check.status : 'skipped',
     details: String(check?.details ?? '').slice(0, 1200),
   })) : [];
+  const collaboration = dependencyProposal(report);
   return {
     taskId: task.id, version: report.version, attempt: report.attempt,
     phase: task.phase, workerId: task.workerId, model: task.run?.effectiveModel ?? task.model,
@@ -597,6 +617,7 @@ function normalizeReport(report, task) {
     summary: report.summary.slice(0, 4000), checks,
     files: Array.isArray(report.files) ? report.files.filter((x) => typeof x === 'string').slice(0, 30) : [],
     question: typeof report.question === 'string' ? report.question.slice(0, 2000) : '',
+    ...(collaboration && { collaboration }),
   };
 }
 
@@ -667,13 +688,14 @@ export class Controller {
       (activeStates.includes(task.state) && task.state !== 'report_pending') ||
       (task.state === 'attention' && task.launchUncertain)).length;
     const slots = Math.max(0, this.config.maxParallel - uncertainCount);
+    const workspaceOf = (task) => task.worktreeId ?? byId.get(task.workspaceFrom)?.worktreeId;
     const occupied = new Set(current.filter((task) => activeStates.includes(task.state) || task.launchUncertain)
-      .map((task) => task.worktreeId).filter(Boolean));
+      .map(workspaceOf).filter(Boolean));
     const ready = current.filter((task) => {
       if (task.state !== 'queued' || task.childIds || task.pausedAt ||
           (task.parentId && (byId.get(task.parentId)?.cancelRequested || byId.get(task.parentId)?.pausedAt)) ||
           task.dependencies?.some((id) => byId.get(id)?.state !== 'completed')) return false;
-      const workspace = task.worktreeId ?? byId.get(task.workspaceFrom)?.worktreeId;
+      const workspace = workspaceOf(task);
       if (workspace && occupied.has(workspace)) return false;
       if (workspace) occupied.add(workspace);
       return true;
@@ -842,8 +864,9 @@ export class Controller {
           worktree: precedent.worktreePath, preview: precedent.preview?.url,
           files: (precedent.result?.files ?? []).slice(0, 12) };
       });
+      const peers = siblings(store, next).map(({ id, goal, state }) => ({ id, goal: goal.slice(0, 180), state }));
       const run = await this.executor.launch({ task: next, worker, attempt: next.attempt,
-        prompt: makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, config) });
+        prompt: makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, peers, config) });
       store.change(task.id, (current) => {
         attachRun(current, run);
         if (current.state === 'launching') current.state = 'running';
@@ -942,6 +965,8 @@ export class Controller {
       if (current.state === 'cancel_pending') {
         current.state = 'cancelled';
         store.event(task.id, 'stop_confirmed', { observed: observed.state });
+      } else if (report?.collaboration && !quota && current.version === task.runVersion) {
+        applyDependency(store, current, report.collaboration);
       } else if (quota || (!report && current.version === task.runVersion &&
           this.config.workers.some((worker) => worker.id !== task.workerId && worker.enabled !== false &&
             !(current.failedWorkerIds ?? []).includes(worker.id)))) {
@@ -981,6 +1006,7 @@ export class Controller {
         current.detail = '原 Worker 的迟到报告已接回，按现有结果继续。';
         delete current.lateReport;
         this.store.event(task.id, 'worker_report', { ...report, dispatchId: run.dispatchId, late: true });
+        if (report.collaboration) applyDependency(this.store, current, report.collaboration);
       } else if (expired) delete current.lateReport;
       else current.lateReport.checkAfter = Date.now() + lateReportRetryMs;
     });

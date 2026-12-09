@@ -48,8 +48,11 @@ node .\agent.mjs run
 
 Orca 主聊天可在 `submit_task` 的 `goal` 中提交一份计划。第一行是 `SUPER_AGENT_PLAN`，其后是 JSON 对象，包含总目标 `goal`、通用约束 `constraints` 和 2 至 6 个 `tasks`。每个子任务包含 `key`、`goal`、`readOnly`、`intensity`、`acceptance` 和 `dependsOn`。兼容入口也可识别部分带编号、约束和一对一验收条件的描述。
 
+重试同一次提交时，在主聊天工具里沿用 `requestId`，在 CLI 里沿用 `new --request-id <标识>`。相同标识和内容返回原任务，重启后同样有效。
+
 - 总任务编号如 `A-001`，子任务编号如 `A-001.1`。总控并行派发就绪项；前置项通过验收后才放行依赖项。
 - 子任务默认拥有自己的 worktree。需要顺着一项前置改动继续写时，可用 `workspaceFrom` 复用该检出。共享检出串行执行。多项改动确实需要合成一个交付时，请把集成列为依赖这些结果的子任务。
+- Worker 缺少同一任务组的已有成果时，可在当前轮的报告里使用 `outcome: "blocked"` 和 `collaboration: { "taskId": "A-001.2", "reason": "需要该任务的数据清单" }`。总控核对任务组、依赖和版本。通过后等待前置任务完成，沿用已有工作区和验收条件。重复、取消或形成循环的依赖会在验收卡说明原因。
 - 验收项被编号并保存在子任务内。复核报告必须逐项提供对应编号和实际证据。额度改派和升档沿用原 worktree 与验收项。Sol 始终低档，DeepSeek 高难度先用高档，有明确失败证据时才升到 Max。
 - 主聊天查总任务时可见各子任务。要改要求，请指定具体子任务；取消父任务会请求停止它的全部在办子任务。
 
@@ -87,6 +90,7 @@ Orca 主聊天可在 `submit_task` 的 `goal` 中提交一份计划。第一行�
 - 如需主动停止 Worker，在启动总控前运行 `node agent.mjs supervise`。它在配置的项目里建立专用 Orca 终端和 Run，之后使用 Orca 的受监督派工和停止回执。应保留该终端，Worker 的聊天或终端形态跟随 Orca 设置。使用 DeepSeek Harness 的自定义档位时，请在 Orca 中选 Chat。
 - 直接聊天模式的取消会阻止追加派工，并在原回合结束后确认。已经以直接模式启动的任务，可以在 Orca 对应的 Agent 窗口手动停止。
 - 可选 `"mode": "codex"` 使用 Codex CLI 和任务私有的 Git 检出，只允许配置 Codex Worker。Windows 上应配置原生 `codexPath`（.exe）。当前 Codex 沙箱测试中，直接模式能准备工作区和恢复回执，真实回合在 Windows 应用服务器初始化时被拒绝。Windows 上优先使用已验证的 Orca 模式。
+- 可选 `"mode": "peer"` 接入受信任的本机外部执行程序。配置 `peerPath`、可选 `peerArgs` 和单独的 `dataDir`，沿用独立 Git 检出、原派工回执与取消机制。程序在任务检出中启动，从 stdin 读取一份 `orca-worker-v1` JSON，stdout 最后输出标准 `SUPER_AGENT_REPORT`。该 JSON 提供任务编号、版本、轮次、只读要求、验收条件与本轮提示。只读要求由外部程序和它的执行环境落实。
 
 ## Orca 主聊天与 GitHub 仓库
 
