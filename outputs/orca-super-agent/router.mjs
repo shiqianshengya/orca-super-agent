@@ -445,6 +445,29 @@ function routingTrace(decision, context, defaultDecision, planner) {
   }
 }
 
+export function summarizeRoutingReplay(comparisons) {
+  const counts = { cases: 0, unverified: 0, regressions: 0, gained: 0, deltaMs: 0 };
+  const valid = (result) => typeof result?.passed === 'boolean' && Number.isFinite(result.ms) && result.ms >= 0;
+  const seen = new Set();
+  for (const row of comparisons ?? []) {
+    const key = JSON.stringify([row?.taskId, row?.version]);
+    const baseline = row?.baseline?.result;
+    const candidate = row?.candidate?.result;
+    counts.cases++;
+    if (!row?.taskId || !Number.isSafeInteger(row.version) || seen.has(key) || !valid(baseline) || !valid(candidate)) {
+      counts.unverified++;
+      continue;
+    }
+    seen.add(key);
+    if (baseline.passed && candidate.passed) counts.deltaMs += candidate.ms - baseline.ms;
+    else if (baseline.passed) counts.regressions++;
+    else if (candidate.passed) counts.gained++;
+  }
+  const verdict = !counts.cases || counts.unverified ? 'insufficient-evidence' : counts.regressions ? 'regressed' :
+    (counts.gained || counts.deltaMs < 0) ? 'improved' : 'no-improvement';
+  return { ...counts, verdict };
+}
+
 export async function decide({ task, workers = [], history = [], evidence = null, config = {}, workspaceNotes = [], feedback = {} }) {
   const context = decisionContext({ task, workers, history, evidence, feedback, adaptive: config.adaptiveRouting })
   const fallback = localDecision(task, context)

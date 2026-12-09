@@ -18,6 +18,9 @@ const recoverableStates = ['attention', 'cancel_pending'];
 const observableStates = ['running', 'cancel_pending', 'report_pending'];
 const taskState = "json_extract(data, '$.state')";
 const hasChildren = "json_type(data, '$.childIds') = 'array'";
+// Both automatic approval requests use an explicit branch instruction.
+const approvalCandidates = `${taskState} = 'completed' AND json_type(data, '$.worktreePath') = 'text'
+  AND instr(coalesce(json_extract(data, '$.instructions[#-1].text'), json_extract(data, '$.goal')), '分支') > 0`;
 const completionReportGraceMs = 45_000;
 const lateReportRetryMs = 15_000;
 const lateReportWindowMs = 10 * 60_000;
@@ -78,6 +81,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS tasks_by_state ON tasks(${taskState});
       CREATE INDEX IF NOT EXISTS task_groups ON tasks(id) WHERE ${hasChildren};
+      CREATE INDEX IF NOT EXISTS task_approval_candidates ON tasks(id) WHERE ${approvalCandidates};
       CREATE TABLE IF NOT EXISTS events (
         seq INTEGER PRIMARY KEY, task_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL,
         payload TEXT NOT NULL, dedupe TEXT UNIQUE
@@ -98,6 +102,20 @@ export class Store {
       CREATE TABLE IF NOT EXISTS quota_pauses (provider TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS coordinator_recovery (run_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     `);
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dirty_task_groups'").get()) {
+      this.transaction(() => this.db.exec(`
+        CREATE TABLE IF NOT EXISTS dirty_task_groups (id TEXT PRIMARY KEY);
+        INSERT OR IGNORE INTO dirty_task_groups SELECT id FROM tasks WHERE ${hasChildren};
+        ${['INSERT', 'UPDATE'].map((action) => `
+          CREATE TRIGGER IF NOT EXISTS mark_group_${action.toLowerCase()} AFTER ${action} ON tasks BEGIN
+            INSERT INTO dirty_task_groups
+            SELECT json_extract(new.data, '$.parentId') WHERE json_type(new.data, '$.parentId') = 'text'
+            UNION ALL SELECT new.id WHERE json_type(new.data, '$.childIds') = 'array'
+            ON CONFLICT(id) DO NOTHING;
+          END;
+        `).join('\n')}
+      `));
+    }
   }
 
   transaction(run) {
@@ -146,12 +164,13 @@ export class Store {
     this.db.prepare('INSERT OR REPLACE INTO coordinator_recovery VALUES (?, ?)').run(runId, JSON.stringify(pending));
   }
 
-  list({ recentRoots = false, states = [], groups = false } = {}) {
-    const where = groups ? hasChildren : states.length ? `${taskState} IN (${states.map(() => '?').join(', ')})` : '1';
+  list({ recentRoots = false, states = [], groups = false, requestingApproval = false } = {}) {
+    const where = requestingApproval ? approvalCandidates : groups ? hasChildren :
+      states.length ? `${taskState} IN (${states.map(() => '?').join(', ')})` : '1';
     const sql = recentRoots
       ? "SELECT data FROM (SELECT rowid, data FROM tasks WHERE json_extract(data, '$.parentId') IS NULL ORDER BY rowid DESC LIMIT 8) ORDER BY rowid"
       : `SELECT data FROM tasks WHERE ${where} ORDER BY rowid`;
-    return this.db.prepare(sql).all(...(recentRoots || groups ? [] : states)).map(({ data }) => JSON.parse(data));
+    return this.db.prepare(sql).all(...(recentRoots || groups || requestingApproval ? [] : states)).map(({ data }) => JSON.parse(data));
   }
 
   put(task) {
@@ -185,6 +204,28 @@ export class Store {
       (workers[phase] ??= Object.create(null))[workerId] = { samples, passed };
     }
     return workers;
+  }
+
+  routingPolicy(fallback = 'disabled') {
+    const entry = this.history(null, 1, 'routing_policy')[0];
+    return entry ? { revision: entry.seq, ...entry.payload } : { revision: 0, mode: fallback };
+  }
+
+  changeRoutingPolicy(fallback, revision, mode, evidence) {
+    return this.transaction(() => {
+      const current = this.routingPolicy(fallback);
+      if (current.revision !== revision) throw new Error('路由策略已变化，请核对当前版本后再操作。');
+      const rollback = mode === 'rollback';
+      const next = rollback ? current.previous : mode;
+      if (!['disabled', 'shadow', 'enabled'].includes(next)) throw new Error('没有可应用的路由策略。');
+      if (!rollback && next === 'enabled' && !/^[a-f0-9]{64}$/.test(evidence ?? '')) {
+        throw new Error('启用策略需要通过对照回放的证据指纹。');
+      }
+      if (next === current.mode) return current;
+      this.event(null, 'routing_policy', { mode: next, previous: current.mode,
+        ...(evidence && { evidence }), ...(rollback && { rollbackOf: current.revision }) });
+      return this.routingPolicy(fallback);
+    });
   }
 
   change(id, apply, kind, payload) {
@@ -423,8 +464,12 @@ export class Store {
   }
 
   settleGroups() {
+    if (!this.db.prepare('SELECT 1 FROM dirty_task_groups LIMIT 1').get()) return;
     return this.transaction(() => {
-      for (const parent of this.list({ groups: true })) {
+      const groups = this.db.prepare('SELECT tasks.data FROM dirty_task_groups JOIN tasks USING (id) ORDER BY tasks.rowid').all();
+      for (const { data } of groups) {
+        const parent = JSON.parse(data);
+        if (!Array.isArray(parent.childIds)) continue;
         const children = parent.childIds.map((child) => this.get(child));
         const byId = new Map(children.map((task) => [task.id, task]));
         const finished = children.filter((child) => child.state === 'completed');
@@ -453,6 +498,7 @@ export class Store {
         this.put(parent);
         this.event(parent.id, 'group_progress', { state, detail });
       }
+      this.db.exec('DELETE FROM dirty_task_groups');
     });
   }
 
@@ -642,7 +688,7 @@ export class Controller {
     this.store.heartbeat(this.owner);
     if (this.approvals) {
       await this.approvals.execute();
-      for (const task of this.store.list({ states: ['completed'] })) {
+      for (const task of this.store.list({ requestingApproval: true })) {
         if (!task.worktreePath || this.store.pausedBy(task)) continue;
         const mergeTarget = mergeApprovalTarget(task);
         const kind = mergeTarget ? 'merge' : 'handoff';
@@ -714,9 +760,12 @@ export class Controller {
         launches = [];
       }
     }
-    const feedback = launches.length && ['shadow', 'enabled'].includes(this.config.adaptiveRouting)
-      ? this.store.routingFeedback() : {};
-    for (const task of launches) track(this.dispatching, task.id, () => this.route(task, feedback));
+    if (launches.length) {
+      const policy = this.store.routingPolicy(this.config.adaptiveRouting);
+      const feedback = policy.mode !== 'disabled'
+        ? this.store.routingFeedback() : {};
+      for (const task of launches) track(this.dispatching, task.id, () => this.route(task, feedback, policy));
+    }
     if (waitForDispatch) await this.drain();
     this.store.settleGroups();
   }
@@ -740,8 +789,9 @@ export class Controller {
     }
   }
 
-  async route(task, feedback = {}) {
-    const { config, store } = this;
+  async route(task, feedback = {}, policy = this.store.routingPolicy(this.config.adaptiveRouting)) {
+    const { store } = this;
+    const config = { ...this.config, adaptiveRouting: policy.mode };
     const claimed = store.change(task.id, (current) => {
       if (current.state !== 'queued' || store.pausedBy(current)) return false;
       if (current.dependencies?.some((id) => store.get(id).state !== 'completed')) return false;
@@ -821,7 +871,8 @@ export class Controller {
     const worker = selected ? { ...selected, effort: reasoning.effort } : null;
     const next = store.change(task.id, (current) => {
       if (current.state !== 'routing') return false;
-      if (current.version !== claimed.version || store.pausedBy(current)) {
+      if (current.version !== claimed.version || store.pausedBy(current) ||
+          store.routingPolicy(this.config.adaptiveRouting).revision !== policy.revision) {
         current.state = 'queued';
         return;
       }
@@ -855,7 +906,7 @@ export class Controller {
         current.launchUncertain = false;
         current.launchRequestId = null;
       }
-    }, 'decision', { ...decision, reasoning, version: claimed.version });
+    }, 'decision', { ...decision, reasoning, version: claimed.version, routingPolicyRevision: policy.revision });
     if (next?.state !== 'launching') return;
     try {
       const prerequisites = (next.dependencies ?? []).map((id) => {
