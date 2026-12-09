@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decide } from '../outputs/orca-super-agent/router.mjs';
+import { decide, summarizeRoutingReplay } from '../outputs/orca-super-agent/router.mjs';
 
 const identity = ({ id, version }) => JSON.stringify([id, version]);
 const roles = ['investigate', 'implement', 'verify'];
@@ -56,14 +56,7 @@ export async function replayRouting({ workers, training, cases }) {
       candidate: { worker: candidate.workerId, result: evaluate(task, outcomes, candidate) },
     });
   }
-  const unverified = comparisons.filter(({ baseline, candidate }) => !baseline.result || !candidate.result).length;
-  const regressions = comparisons.filter(({ baseline, candidate }) => baseline.result?.passed && candidate.result?.passed === false).length;
-  const gained = comparisons.filter(({ baseline, candidate }) => baseline.result?.passed === false && candidate.result?.passed).length;
-  const paired = comparisons.filter(({ baseline, candidate }) => baseline.result?.passed && candidate.result?.passed);
-  const deltaMs = paired.reduce((delta, { baseline, candidate }) => delta + candidate.result.ms - baseline.result.ms, 0);
-  const verdict = unverified ? 'insufficient-evidence' : regressions ? 'regressed' :
-    (gained || deltaMs < 0) ? 'improved' : 'no-improvement';
-  return { trainingSamples: training.length, cases: comparisons.length, unverified, regressions, gained, deltaMs, verdict, comparisons };
+  return { trainingSamples: training.length, ...summarizeRoutingReplay(comparisons), comparisons };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

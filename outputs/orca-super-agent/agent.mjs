@@ -6,11 +6,11 @@ import { execFile, fork } from 'node:child_process';
 import { promisify } from 'node:util';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Store, Controller } from './controller.mjs';
 import { taskCommand } from './task-commands.mjs';
 import { taskQuestion } from './worker-report.mjs';
-import { decide } from './router.mjs';
+import { decide, summarizeRoutingReplay } from './router.mjs';
 import { providerFor } from './quota.mjs';
 import { previewDirectory } from './preview.mjs';
 import { normalizeActionPolicy } from './action-policy.mjs';
@@ -25,6 +25,9 @@ const help = `本地 Orca Super-agent
   node agent.mjs doctor                   核对项目、执行器和启动配置
   node agent.mjs plan "任务目标"          预览自动调度，不启动 Worker
   node agent.mjs insights                查看本项目各阶段 Worker 的历史证据统计
+  node agent.mjs policy                  查看当前路由策略版本
+  node agent.mjs policy <模式|rollback> <版本> [回放结果.json]
+                                         变更后续派工所用策略
   node agent.mjs supervise [工作区路径]   配置专用 Orca 总控终端，启用主动停止
   node agent.mjs run                      启动交互入口和本地总控
   node agent.mjs serve                    持续派工和检查任务
@@ -280,13 +283,34 @@ export async function main(args = process.argv.slice(2)) {
     else if (command === 'answer') print(apply('answer', {
       id: id(), version: Number(words[1]), questionId: words[2], text: words.slice(3).join(' '),
     }));
-    else if (command === 'insights') print({ adaptiveRouting: config.adaptiveRouting ?? 'disabled', workers: store.routingFeedback() });
+    else if (command === 'insights') print({ adaptiveRouting: store.routingPolicy(config.adaptiveRouting).mode,
+      workers: store.routingFeedback() });
+    else if (command === 'policy') {
+      if (!words.length) print(store.routingPolicy(config.adaptiveRouting));
+      else {
+        const [mode, revision, path] = words;
+        if (!/^\d+$/.test(revision ?? '') || words.length !== (mode === 'enabled' ? 3 : 2)) {
+          throw new Error('需要指定当前版本。启用时还需要已通过的回放结果文件。');
+        }
+        let evidence;
+        if (mode === 'enabled') {
+          const bytes = readFileSync(path);
+          const report = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+          if (!Array.isArray(report.comparisons) || summarizeRoutingReplay(report.comparisons).verdict !== 'improved') {
+            throw new Error('回放结果缺少完整的对照证据，或未达到原验收门槛。');
+          }
+          evidence = createHash('sha256').update(bytes).digest('hex');
+        }
+        print(store.changeRoutingPolicy(config.adaptiveRouting, Number(revision), mode, evidence));
+      }
+    }
     else if (command === 'plan') {
       const workers = config.workers.filter((worker) => !store.quotaPaused(providerFor(worker)));
-      const feedback = ['shadow', 'enabled'].includes(config.adaptiveRouting) ? store.routingFeedback() : undefined;
+      const adaptiveRouting = store.routingPolicy(config.adaptiveRouting).mode;
+      const feedback = adaptiveRouting === 'disabled' ? undefined : store.routingFeedback();
       const local = values.local || (config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini'));
       const decision = await decide({ task: { id: 'PREVIEW', version: 1, goal: planGoal, instructions: [] },
-        workers, feedback, config: local ? { ...config, router: null } : config });
+        workers, feedback, config: { ...config, adaptiveRouting, ...(local && { router: null }) } });
       const worker = config.workers.find(({ id }) => id === decision.workerId);
       print({ preview: true, ...decision, worker: worker ? {
         agent: worker.agent, model: worker.model, effort: worker.effort, capabilities: worker.capabilities,
