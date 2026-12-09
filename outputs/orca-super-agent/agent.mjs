@@ -3,8 +3,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFile, fork } from 'node:child_process';
-import { promisify } from 'node:util';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { Store, Controller } from './controller.mjs';
@@ -15,8 +14,9 @@ import { providerFor } from './quota.mjs';
 import { previewDirectory } from './preview.mjs';
 import { normalizeActionPolicy } from './action-policy.mjs';
 
-const here = dirname(fileURLToPath(import.meta.url));
+const entryPath = fileURLToPath(import.meta.url);
 const exec = promisify(execFile);
+const parseJson = (text) => JSON.parse(text.replace(/^\uFEFF/, ''));
 const help = `本地 Orca Super-agent
 
   node agent.mjs init <本地 Git 项目>      生成配置
@@ -63,7 +63,7 @@ const templates = [
 export function loadConfig(path) {
   const file = resolve(path);
   const base = dirname(file);
-  const input = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const input = parseJson(readFileSync(file, 'utf8'));
   const config = {
     mode: 'orca', dataDir: './state', pollMs: 2000, staleMs: 300000,
     maxParallel: 2, maxAttempts: 12, workers: templates, ...input,
@@ -193,12 +193,12 @@ export async function main(args = process.argv.slice(2)) {
       local: { type: 'boolean' }, gemini: { type: 'boolean' }, port: { type: 'string' }, 'request-id': { type: 'string' } },
   });
   if (!command || command === 'help' || values.help) { console.log(help); return; }
-  const configPath = resolve(values.config ?? process.env.ORCA_SUPER_AGENT_CONFIG ?? join(here, 'config.json'));
+  const configPath = resolve(values.config ?? process.env.ORCA_SUPER_AGENT_CONFIG ?? join(dirname(entryPath), 'config.json'));
   const print = (value) => console.log(JSON.stringify(value, null, values.json ? 0 : 2));
   if (command === 'init') {
     if (!words[0]) throw new Error('请提供本地 Git 项目的绝对路径。');
     const projectPath = await git({ projectPath: resolve(words.join(' ')) }, 'rev-parse', '--show-toplevel');
-    const preset = values.gemini ? JSON.parse(readFileSync(join(here, 'models.example.json'), 'utf8')) : {};
+    const preset = values.gemini ? JSON.parse(readFileSync(join(dirname(entryPath), 'models.example.json'), 'utf8')) : {};
     writeFileSync(configPath, JSON.stringify({
       mode: 'orca', dataDir: './state', maxParallel: 2, workers: templates, ...preset, projectPath,
     }, null, 2) + '\n', { flag: 'wx' });
@@ -217,7 +217,7 @@ export async function main(args = process.argv.slice(2)) {
     }
     if (config.orcaCoordinatorHandle) throw new Error('此配置已有总控终端。请先确认 Orca 中该终端状态。');
     const original = readFileSync(configPath, 'utf8');
-    const input = JSON.parse(original.replace(/^\uFEFF/, ''));
+    const input = parseJson(original);
     const executor = await executorFor(config);
     const workspace = words.length ? resolve(words.join(' ')) : config.projectPath;
     const binding = values.ensure ? await Store.using(config, (store) => executor.setupCoordinator(workspace, store)) :
@@ -300,7 +300,7 @@ export async function main(args = process.argv.slice(2)) {
         let evidence;
         if (mode === 'enabled') {
           const bytes = readFileSync(path);
-          const report = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+          const report = parseJson(bytes.toString('utf8'));
           if (!Array.isArray(report.comparisons) || summarizeRoutingReplay(report.comparisons).verdict !== 'improved') {
             throw new Error('回放结果缺少完整的对照证据，或未达到原验收门槛。');
           }
@@ -343,19 +343,20 @@ export async function main(args = process.argv.slice(2)) {
       print(receipt);
     }
     else if (command === 'note') note(words.join(' '));
-    else if (command === 'handoff') print(apply('handoff', { id: id() }));
-    else if (command === 'memory') print(apply('memory', {}));
+    else if (command === 'handoff' || command === 'memory') print(apply(command, command === 'handoff' ? { id: id() } : undefined));
     else if (command === 'status') {
-      if (words[0]) display(store.get(id()), true);
-      else if (values.json) print(store.list());
-      else store.list().forEach(line);
+      const result = apply('status', { id: words[0] && id() });
+      if (words[0]) display(result, true);
+      else if (values.json) print(result);
+      else result.forEach(line);
     } else if (command === 'log') print(store.history(words[0] ? id() : null, 200));
     else if (command === 'bind') {
-      store.bind(id(), words[1]);
-      print({ taskId: id(), thread: words[1] });
+      const taskId = id();
+      store.bind(taskId, words[1]);
+      print({ taskId, thread: words[1] });
     } else if (command === 'event') {
       if (!words[0]) throw new Error('请提供事件 JSON 的路径。');
-      print(store.signal(JSON.parse(readFileSync(resolve(words.join(' ')), 'utf8').replace(/^\uFEFF/, ''))));
+      print(store.signal(parseJson(readFileSync(resolve(words.join(' ')), 'utf8'))));
     } else if (command === 'console' || command === 'run') {
       const executor = command === 'run' ? await executorFor(config) : null;
       const input = createInterface({ input: process.stdin, output: process.stdout });
@@ -364,7 +365,7 @@ export async function main(args = process.argv.slice(2)) {
       let failure;
       console.log('直接输入新任务。用“查看”“查看 A-001”“更新 A-001 补充要求”“暂停 A-001”“继续 A-001”或“取消 A-001”跟进。输入“退出”关闭。');
       try {
-        if (command === 'run') {
+        if (executor) {
           background = serve(config, store, executor, quit.signal, false, (task) => {
             console.log();
             full(task);
@@ -384,8 +385,8 @@ export async function main(args = process.argv.slice(2)) {
           const [verb, taskId, ...rest] = inputLine.split(/\s+/);
           const selected = taskActions.find(([, label]) => label === verb);
           try {
-            if (verb === '查看' && taskId) full(store.get(taskId));
-            else if (verb === '查看') store.list().forEach(line);
+            if (verb === '查看' && taskId) full(apply('status', { id: taskId }));
+            else if (verb === '查看') apply('status').forEach(line);
             else if (selected) full(action(selected, taskId, rest));
             else if (verb === '回答') answer(taskId, rest);
             else if (verb === '记住') note([taskId, ...rest].filter(Boolean).join(' '));
@@ -417,23 +418,19 @@ export async function main(args = process.argv.slice(2)) {
         } else {
           await poll(() => {
             const status = controller.watchdog();
-            let running = Boolean(status);
+            if (!values.recover || child || Date.now() < nextRestart) return;
             if (status) {
-              try { process.kill(status.pid, 0); }
-              catch (error) { if (error.code === 'ESRCH') running = false; }
+              try { process.kill(status.pid, 0); return; }
+              catch (error) { if (error.code !== 'ESRCH') return; }
             }
-            if (values.recover && values.follow && !running && !child && Date.now() >= nextRestart) {
-              const previousPid = status?.pid ?? null;
-              child = fork(fileURLToPath(import.meta.url), ['serve', '--config', configPath],
-                { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
-              nextRestart = Date.now() + 15000;
-              store.event(null, 'controller_restart_requested', { previousPid, pid: child.pid });
-              child.once('error', (error) => {
-                console.error(error.message);
-                child = null;
-              });
-              child.once('exit', () => { child = null; });
-            }
+            child = fork(entryPath, ['serve', '--config', configPath], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+            nextRestart = Date.now() + 15000;
+            store.event(null, 'controller_restart_requested', { previousPid: status?.pid ?? null, pid: child.pid });
+            child.once('error', (error) => {
+              console.error(error.message);
+              child = null;
+            });
+            child.once('exit', () => { child = null; });
           }, config.pollMs, quit.signal, values.once);
         }
       } finally {
@@ -445,7 +442,7 @@ export async function main(args = process.argv.slice(2)) {
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === entryPath) {
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;

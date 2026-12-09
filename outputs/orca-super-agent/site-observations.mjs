@@ -4,6 +4,17 @@ import { readFileSync, statSync } from 'node:fs';
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 const validId = (value) => typeof value === 'string' && identifier.test(value);
 
+export function readSiteFile(file, max, message) {
+  const info = statSync(file);
+  if (!info.isFile() || info.size > max) throw new Error(message);
+  return readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+}
+
+export function validSiteSignature(bytes, key, signature) {
+  return key.asymmetricKeyType === 'ed25519' && typeof signature === 'string' &&
+    /^[A-Za-z0-9+/]{86}==$/.test(signature) && verify(null, bytes, key, Buffer.from(signature, 'base64'));
+}
+
 export function observationBytes({ site, device, metric, sequence, capturedAt, state, value }) {
   return Buffer.from(JSON.stringify(['orca-observation-v1', site, device, metric, sequence, capturedAt, state, value ?? null]));
 }
@@ -43,8 +54,7 @@ export function createSiteObservations(store, settings, clock = Date.now) {
         throw new Error('现场观测格式无效。');
       }
       const bytes = observationBytes(frame);
-      if (typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature) ||
-          !verify(null, bytes, key, Buffer.from(signature, 'base64'))) throw new Error('采集签名无效。');
+      if (!validSiteSignature(bytes, key, signature)) throw new Error('采集签名无效。');
       const time = Date.parse(capturedAt);
       const received = clock();
       if (!Number.isFinite(time) || new Date(time).toISOString() !== capturedAt || time > received) {
@@ -98,7 +108,5 @@ export function siteCommand(store, settings, [command, file, ...extra]) {
   const site = createSiteObservations(store, settings);
   if (command === 'status') return site.status();
   if (command !== 'import') return site.setTakeover(command === 'takeover');
-  const info = statSync(file);
-  if (!info.isFile() || info.size > 8192) throw new Error('观测文件需要是 8 KB 内的 JSON 文件。');
-  return site.import(JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')));
+  return site.import(JSON.parse(readSiteFile(file, 8192, '观测文件需要是 8 KB 内的 JSON 文件。')));
 }

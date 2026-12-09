@@ -4,6 +4,7 @@ import { handoffFor, projectNotes } from './handoff.mjs';
 export function taskCommand(store, config, operation, input = {}) {
   const { id, version, text } = input;
   switch (operation) {
+    case 'status': return id ? store.get(id) : store.list({ recentRoots: input.recentRoots });
     case 'submit': return store.create(text, input);
     case 'update': return store.update(id, text, input);
     case 'pause': return store.setPaused(id, true);

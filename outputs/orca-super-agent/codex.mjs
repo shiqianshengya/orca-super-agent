@@ -8,12 +8,16 @@ import { parseWorkerReport } from './worker-report.mjs';
 
 const exec = promisify(execFile);
 const moduleFile = fileURLToPath(import.meta.url);
-const defaultCodex = process.platform === 'win32' ? 'codex.exe' : 'codex';
+const windows = process.platform === 'win32';
+const defaultCodex = windows ? 'codex.exe' : 'codex';
+const gitNullConfig = windows ? 'NUL' : '/dev/null';
 const defaultTimeoutMs = 30 * 60 * 1000;
 
 function key(value) {
   return createHash('sha256').update(String(value)).digest('hex').slice(0, 24);
 }
+
+const runKey = (id, version, attempt) => key(JSON.stringify([id, version, attempt]));
 
 function readJson(path) {
   try {
@@ -31,7 +35,7 @@ function writeJson(path, value) {
 }
 
 function samePath(a, b) {
-  const normalize = value => process.platform === 'win32' ? value.toLowerCase() : value;
+  const normalize = value => windows ? value.toLowerCase() : value;
   return normalize(realpathSync(a)) === normalize(realpathSync(b));
 }
 
@@ -41,12 +45,12 @@ async function git(args, cwd, timeout = 20_000) {
     if (/^git_/i.test(name)) delete env[name];
   }
   env.GIT_CONFIG_NOSYSTEM = '1';
-  env.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  env.GIT_CONFIG_GLOBAL = gitNullConfig;
   env.GIT_TERMINAL_PROMPT = '0';
   const trustedPath = realpathSync(cwd).replaceAll('\\', '/');
   const { stdout } = await exec('git', [
     '-c', 'safe.directory=' + trustedPath,
-    '-c', 'core.hooksPath=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'),
+    '-c', 'core.hooksPath=' + gitNullConfig,
     '-c', 'gc.auto=0', ...args,
   ], { cwd, env, timeout, maxBuffer: 64 * 1024, windowsHide: true });
   return stdout.trim();
@@ -73,7 +77,7 @@ export class Codex {
       throw new Error('codexTimeoutMs must be a whole number between 1000 and 86400000');
     }
     this.timeout = timeout;
-    if (process.platform === 'win32' && !this.binary.toLowerCase().endsWith('.exe')) {
+    if (windows && !this.binary.toLowerCase().endsWith('.exe')) {
       throw new Error('On Windows, the configured worker must be a native .exe.');
     }
   }
@@ -123,10 +127,10 @@ export class Codex {
     const base = await git(['rev-parse', '--verify', 'HEAD^{commit}'], project);
     if (task.baseCommit && task.baseCommit !== base) throw new Error('Project HEAD changed after task submission');
     if (existsSync(directory)) throw new Error('Previous checkout preparation is incomplete, inspect the task directory before retrying');
-    mkdirSync(join(this.data, 'workspaces'), { recursive: true });
+    mkdirSync(workspaces, { recursive: true });
     // A local bundle pins committed Git data without retaining shared objects
     // or invoking the source repository's upload-pack shell on Windows.
-    const bundle = join(this.data, 'workspaces', randomUUID() + '.bundle');
+    const bundle = join(workspaces, randomUUID() + '.bundle');
     try {
       await git(['bundle', 'create', bundle, 'HEAD'], project, 120_000);
       await git(['clone', '--no-checkout', '--', bundle, directory], project, 120_000);
@@ -144,18 +148,15 @@ export class Codex {
     if (worker.effort && !/^[a-z][a-z0-9_-]*$/i.test(worker.effort)) {
       throw new Error('Invalid Codex effort setting');
     }
-    const runDir = join(this.data, 'runs', key(JSON.stringify([task.id, task.version, attempt])));
-    const prior = await this.recover({ id: task.id, runVersion: task.version, attempt });
+    const identity = { id: task.id, runVersion: task.version, attempt };
+    const runDir = join(this.data, 'runs', runKey(identity.id, identity.runVersion, attempt));
+    const prior = await this.recover(identity);
     if (prior) return prior;
 
-    let workspace;
-    try {
-      workspace = await this.workspaceFor(task);
-    } catch (error) {
+    const { directory, base } = await this.workspaceFor(task).catch((error) => {
       error.uncertain = false;
       throw error;
-    }
-    const { directory, base } = workspace;
+    });
     const receipt = {
       kind: this.peer ? 'direct-peer' : 'direct-codex', taskId: task.id, version: task.version, attempt,
       runDir, path: directory, worktreePath: directory, worktreeId: directory, baseCommit: base,
@@ -166,7 +167,7 @@ export class Codex {
       mkdirSync(runDir);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      const matched = await this.recover({ id: task.id, runVersion: task.version, attempt });
+      const matched = await this.recover(identity);
       if (matched) return matched;
       throw new Error('Existing invocation has no complete launch record; refusing to launch a duplicate');
     }
@@ -202,7 +203,7 @@ export class Codex {
   }
 
   async recover({ id, runVersion, attempt }) {
-    const runDir = join(this.data, 'runs', key(JSON.stringify([id, runVersion, attempt])));
+    const runDir = join(this.data, 'runs', runKey(id, runVersion, attempt));
     const request = readJson(join(runDir, 'request.json'));
     if (!request) return null;
     const receipt = request.receipt;
@@ -261,7 +262,7 @@ export class Codex {
 
   ownedRun(run) {
     const directory = resolve(run.runDir);
-    const expected = key(JSON.stringify([run.taskId, run.version, run.attempt]));
+    const expected = runKey(run.taskId, run.version, run.attempt);
     if (relative(join(this.data, 'runs'), directory) !== expected || !isAbsolute(run.runDir)) {
       throw new Error('Run directory does not belong to this coordinator');
     }
@@ -293,13 +294,11 @@ async function runHelper(runDir) {
   worker.stdin.on('error', () => {});
   worker.stdin.end(request.prompt);
   let termination;
-  let killing = false;
   const timer = setInterval(() => {
-    if (killing) return;
+    if (termination) return;
     if (existsSync(cancel)) termination = 'Cancellation requested';
     else if (Date.now() >= request.time + request.timeout) termination = 'Codex exceeded its time limit';
     if (!termination) return;
-    killing = true;
     // Only act on the live child this helper created, never a stored PID.
     // Terminating the CLI does not establish that tool descendants exited.
     worker.kill();

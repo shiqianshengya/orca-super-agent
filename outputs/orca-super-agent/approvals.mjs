@@ -140,22 +140,22 @@ export class Approvals {
 
   byTask(id, version, kind) {
     const row = kind === 'merge'
-      ? this.db.prepare("SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind LIKE 'merge:%' ORDER BY rowid DESC LIMIT 1")
+      ? this.store.statement("SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind LIKE 'merge:%' ORDER BY rowid DESC LIMIT 1")
         .get(id, version)
-      : this.db.prepare('SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind=?')
+      : this.store.statement('SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind=?')
         .get(id, version, kind);
     return row ? JSON.parse(row.data) : null;
   }
 
   get(id) {
-    const row = this.db.prepare('SELECT data FROM approval_cards WHERE id=?').get(id);
+    const row = this.store.statement('SELECT data FROM approval_cards WHERE id=?').get(id);
     if (!row) throw new Error('找不到这张审批卡。');
     return JSON.parse(row.data);
   }
 
   put(card) {
     const kind = card.kind === 'merge' ? `merge:${card.id}` : card.kind;
-    this.db.prepare('INSERT INTO approval_cards VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
+    this.store.statement('INSERT INTO approval_cards VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
       .run(card.id, card.taskId, card.version, kind, JSON.stringify(card));
   }
 
@@ -164,10 +164,8 @@ export class Approvals {
     if (card.status === 'denied') return card;
     const { id: approvalId, source, target, expected, version } = card;
     const ready = card.status === 'applied';
-    task.state = ready ? 'completed' : 'awaiting_approval';
     if (card.kind === 'merge') task.blockedMergeTarget = null;
-    task.detail = detail;
-    this.store.put(task);
+    this.store.put({ ...task, state: ready ? 'completed' : 'awaiting_approval', detail });
     this.store.event(task.id, ready ? 'approval_not_needed' : 'approval_requested', { approvalId, source, target, expected, version });
     return card;
   }
@@ -258,9 +256,9 @@ export class Approvals {
       card.decidedAt = stamp();
       this.put(card);
       if (card.status === 'rejected') {
-        task.state = 'needs_input';
-        task.detail = card.kind === 'merge' ? '本地合并已拒绝。可重新申请或修改任务要求。' : '本地交接操作已拒绝。可修改任务要求后继续。';
-        this.store.put(task);
+        const detail = card.kind === 'merge'
+          ? '本地合并已拒绝。可重新申请或修改任务要求。' : '本地交接操作已拒绝。可修改任务要求后继续。';
+        this.store.put({ ...task, state: 'needs_input', detail });
       }
       this.store.event(task.id, 'approval_decided', { approvalId: card.id, decision });
       return card;
@@ -329,7 +327,7 @@ export class Approvals {
   }
 
   async execute() {
-    const rows = this.db.prepare(`SELECT data FROM approval_cards WHERE (kind='handoff' OR kind LIKE 'merge:%')
+    const rows = this.store.statement(`SELECT data FROM approval_cards WHERE (kind='handoff' OR kind LIKE 'merge:%')
       AND json_extract(data, '$.status') IN ('approved', 'applying')`).all();
     for (const { data } of rows) {
       const card = JSON.parse(data);
@@ -338,17 +336,19 @@ export class Approvals {
         this.put({ ...card, status: 'stale' });
         continue;
       }
-      const expectedRef = handoffRef(card.taskId, card.version);
-      if ((card.kind === 'handoff' && card.target !== expectedRef) || !sha.test(card.source)) throw new Error('审批记录的 Git 操作超出范围。');
+      const isMerge = card.kind === 'merge';
+      if ((card.kind === 'handoff' && card.target !== handoffRef(card.taskId, card.version)) || !sha.test(card.source)) {
+        throw new Error('审批记录的 Git 操作超出范围。');
+      }
       let settled = { ...card, status: 'applying' };
       this.put(settled);
       let failure;
       try {
-        if (card.kind === 'merge') settled = await this.applyMerge(settled);
+        if (isMerge) settled = await this.applyMerge(settled);
         else await this.applyHandoff(settled, task);
       } catch (error) {
         if (error.killed || error.code === 'ETIMEDOUT') continue;
-        if (card.kind === 'merge') await this.#cleanMergeWorktree(card);
+        if (isMerge) await this.#cleanMergeWorktree(card);
         settled = this.get(card.id);
         const alreadyApplied = settled.resultHead &&
           await refHead(this.config.projectPath, card.target).catch(() => '') === settled.resultHead;
@@ -360,11 +360,10 @@ export class Approvals {
         this.put({ ...settled, status: failure ? (stale ? 'stale' : 'blocked') : 'applied', finishedAt: stamp(), failure });
         this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, target: card.target, resultHead: settled.resultHead });
         if (latest.version !== card.version || latest.state !== 'awaiting_approval') return;
-        latest.state = failure ? 'needs_input' : 'completed';
-        latest.detail = failure ?? (card.kind === 'merge'
+        const detail = failure ?? (isMerge
           ? `本地分支 ${card.target.slice(11)} 已包含批准的提交。`
           : `已创建本地交接分支 ${card.target.slice(11)}。`);
-        this.store.put(latest);
+        this.store.put({ ...latest, state: failure ? 'needs_input' : 'completed', detail });
       });
     }
   }
@@ -410,26 +409,24 @@ export class Approvals {
         return { id, title: child.goal.split(/\r?\n/, 1)[0].slice(0, 90) };
       }),
     });
-    const reviews = [], accepted = [];
+    const approvals = [], reviews = [], accepted = [], blocked = [];
     for (const task of tasks) {
-      if (task.state !== 'completed' || !currentResult(task, task.version)) continue;
-      if (this.byTask(task.id, task.version, 'review')) accepted.push(task);
-      else if (!task.parentId) reviews.push(task);
-    }
-    return {
-      project: this.config.projectPath,
-      approvals: tasks.filter((task) => task.state === 'awaiting_approval').flatMap((task) => {
-        const card = ['merge', 'handoff'].map((kind) => this.byTask(task.id, task.version, kind))
-          .find((item) => item && activeCards.includes(item.status));
-        return card ? [{ ...row(task), card }] : [];
-      }),
-      reviews: reviews.map(row),
-      accepted: accepted.slice(-12).reverse().map(row),
-      blocked: tasks.filter((task) => (task.pausedAt && task.state !== 'cancelled') ||
-        (!task.childIds && ['needs_input', 'attention'].includes(task.state) && !this.store.pausedBy(task)))
-        .map((task) => ({ ...row(task), pausedAt: task.pausedAt, recoverable: !task.pausedAt && task.state === 'needs_input',
+      if (task.state === 'awaiting_approval') {
+        let card = this.byTask(task.id, task.version, 'merge');
+        if (!activeCards.includes(card?.status)) card = this.byTask(task.id, task.version, 'handoff');
+        if (activeCards.includes(card?.status)) approvals.push({ ...row(task), card });
+      } else if (task.state === 'completed' && currentResult(task, task.version)) {
+        if (this.byTask(task.id, task.version, 'review')) accepted.push(task);
+        else if (!task.parentId) reviews.push(task);
+      }
+      if ((task.pausedAt && task.state !== 'cancelled') ||
+          (!task.childIds && ['needs_input', 'attention'].includes(task.state) && !this.store.pausedBy(task))) {
+        blocked.push({ ...row(task), pausedAt: task.pausedAt, recoverable: !task.pausedAt && task.state === 'needs_input',
           question: taskQuestion(task) ?? undefined,
-          mergeRetry: this.byTask(task.id, task.version, 'merge')?.target?.slice(11) ?? task.blockedMergeTarget })),
-    };
+          mergeRetry: this.byTask(task.id, task.version, 'merge')?.target?.slice(11) ?? task.blockedMergeTarget });
+      }
+    }
+    return { project: this.config.projectPath, approvals, reviews: reviews.map(row),
+      accepted: accepted.slice(-12).reverse().map(row), blocked };
   }
 }

@@ -7,19 +7,12 @@ function Read-BundledDependencies {
     return Get-Content -LiteralPath $index -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
-function Get-InstallFileHash([string]$Path) {
-    $stream = [IO.File]::OpenRead($Path)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
-    finally { $stream.Dispose(); $sha.Dispose() }
-}
-
 function Get-VerifiedInstaller($Package) {
     if (!$Package -or $Package.file -notmatch '^[A-Za-z0-9_.-]+\.(exe|msi)$' -or $Package.sha256 -notmatch '^[0-9a-f]{64}$') {
         throw '离线依赖清单格式有误。'
     }
     $file = Join-Path (Join-Path $PSScriptRoot 'vendor') $Package.file
-    if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-InstallFileHash $file) -ne $Package.sha256) {
+    if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file).Hash -ne $Package.sha256) {
         throw "安装文件缺失或校验失败：$($Package.file)。请重新解压安装包。"
     }
     return $file

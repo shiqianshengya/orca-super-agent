@@ -57,10 +57,10 @@ function call(name, args) {
   }
   const config = loadConfig(readFileSync(target, 'utf8').replace(/^\uFEFF/, '').trim());
   return Store.using(config, (store) => {
-    if (spec.operation === 'status') return { project: config.projectPath,
-      tasks: (args.taskId ? [store.get(args.taskId)] : store.list({ recentRoots: true })).map((task) => summary(task, store)) };
-    const result = taskCommand(store, config, spec.operation, { ...args, id: args.taskId,
+    const result = taskCommand(store, config, spec.operation, { ...args, id: args.taskId, recentRoots: true,
       text: args.goal ?? args.instruction ?? args.answer });
+    if (spec.operation === 'status') return { project: config.projectPath,
+      tasks: (args.taskId ? [result] : result).map((task) => summary(task, store)) };
     return spec.raw ? result : summary(result, store);
   });
 }
@@ -74,12 +74,9 @@ async function handle(message) {
     case 'ping': return {};
     case 'tools/list': return { tools };
     case 'tools/call': {
-      try {
-        const result = await call(message.params?.name, message.params?.arguments ?? {});
-        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
-      } catch (error) {
-        return { isError: true, content: [{ type: 'text', text: String(error.message).slice(0, 500) }] };
-      }
+      const reply = (text, isError) => ({ isError, content: [{ type: 'text', text }] });
+      try { return reply(JSON.stringify(await call(message.params?.name, message.params?.arguments ?? {}))); }
+      catch (error) { return reply(String(error.message).slice(0, 500), true); }
     }
     default: throw new Error('Method not found');
   }

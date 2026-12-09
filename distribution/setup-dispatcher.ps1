@@ -38,20 +38,19 @@ function Connect-Dispatcher([string]$Root, [string]$BotName, [string]$OrcaPath, 
     $tools = (Invoke-Orca @('bot','tools','--bot',$bot.id)).result.own
     $matching = @($tools | Where-Object name -in $name,'super-agent-queue','super-agent-dag')
     $botTools = Join-Path $botDir.FullName '.orca\bot-tools.json'
-    if ($matching.Count) {
-        $servers = (Get-Content -LiteralPath $botTools -Raw -Encoding UTF8 | ConvertFrom-Json).servers
-        foreach ($tool in $matching) {
-            $server = @($servers | Where-Object name -eq $tool.name)
-            if ($server.Count -ne 1 -or @($server[0].args).Count -ne 2 -or $server[0].args[0] -ne $bridge -or $server[0].args[1] -ne $target) {
-                throw '这个 Bot 已绑定其他队列。请通过 -BotName 指定专用 Bot。'
-            }
-        }
-    } else {
+    $attach = !$matching.Count
+    if ($attach) {
         $command = '"{0}" "{1}" "{2}"' -f $Node,$bridge,$target
         Invoke-Orca @('bot','tools','add',$command,'--name',$name,'--bot',$bot.id) | Out-Null
-        $server = @((Get-Content -LiteralPath $botTools -Raw -Encoding UTF8 | ConvertFrom-Json).servers | Where-Object name -eq $name)
-        if ($server.Count -ne 1 -or $server[0].command -ne $Node -or @($server[0].args).Count -ne 2 -or
-            $server[0].args[0] -ne $bridge -or $server[0].args[1] -ne $target) { throw 'Orca 保存的调度者工具与此安装不符。' }
+    }
+    $servers = (Get-Content -LiteralPath $botTools -Raw -Encoding UTF8 | ConvertFrom-Json).servers
+    foreach ($toolName in $(if ($attach) { $name } else { $matching.name })) {
+        $server = @($servers | Where-Object name -eq $toolName)
+        if ($server.Count -ne 1 -or @($server[0].args).Count -ne 2 -or $server[0].args[0] -ne $bridge -or
+            $server[0].args[1] -ne $target -or ($attach -and $server[0].command -ne $Node)) {
+            if ($attach) { throw 'Orca 保存的调度者工具与此安装不符。' }
+            throw '这个 Bot 已绑定其他队列。请通过 -BotName 指定专用 Bot。'
+        }
     }
 
     $soul = Join-Path $botDir.FullName 'SOUL.md'
