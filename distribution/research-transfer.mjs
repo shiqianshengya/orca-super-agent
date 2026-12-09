@@ -189,8 +189,8 @@ async function compareDomain(name, fixtures, training, timings = pairs) {
 
 export async function researchTransfer() {
   const training = Array.from({ length: casesPerDomain }, (_, i) => measure(trainingFixture(i), 1, i))
-    .flatMap(({ task, outcomes }) => outcomes.map(({ phase, workerId, method, evidenceRef, checks }) => ({
-      taskId: task.id, version: task.version, attempt: 1, phase, workerId, method, evidenceRef,
+    .flatMap(({ task, outcomes }) => outcomes.map(({ phase, workerId, method, evidenceRef, checks }, index) => ({
+      taskId: task.id, version: task.version, attempt: index + 1, phase, workerId, method, evidenceRef,
       passed: checks.every(({ status }) => status === 'passed'),
     })));
   const telemetry = await compareDomain('telemetry', Array.from({ length: casesPerDomain }, (_, i) => telemetryFixture(i)), training);
