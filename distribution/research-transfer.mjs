@@ -178,6 +178,7 @@ async function compareDomain(name, fixtures, training, timings = pairs) {
     pairedMedians.push(pairedMedianMs);
     return {
       ...comparison, inputDigest: current.inputDigest, pairedMedianMs,
+      timingsMs: { baseline: base, candidate: next },
       acceptance: current.task.acceptance,
       outcomes: current.outcomes.map(({ workerId, evidenceRef, checks }) => ({ workerId, evidenceRef, checks })),
     };

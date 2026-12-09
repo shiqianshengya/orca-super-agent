@@ -1,0 +1,1456 @@
+{
+  "study": "orca-cross-domain-transfer-v1",
+  "seed": 20261209,
+  "pairsPerPositiveCase": 15,
+  "runtime": {
+    "node": "v22.13.1",
+    "platform": "win32",
+    "architecture": "x64"
+  },
+  "training": [
+    {
+      "taskId": "artifact-training-0",
+      "version": 1,
+      "attempt": 1,
+      "phase": "implement",
+      "workerId": "array-scan",
+      "method": "independent_review",
+      "evidenceRef": "279fbee1b7a47f972543e5e0ea6cd449a0f9890df7ee14f308d885a16d2b5ee3",
+      "passed": false
+    },
+    {
+      "taskId": "artifact-training-0",
+      "version": 1,
+      "attempt": 2,
+      "phase": "implement",
+      "workerId": "typed-index",
+      "method": "independent_review",
+      "evidenceRef": "94a72b920cc092075c3778d1a1cc79f0a096b6357cc359259ca2b4e3c59ea6a8",
+      "passed": true
+    },
+    {
+      "taskId": "artifact-training-1",
+      "version": 1,
+      "attempt": 1,
+      "phase": "implement",
+      "workerId": "array-scan",
+      "method": "independent_review",
+      "evidenceRef": "9a71e59de15affb1d472800b250cea196dc19b780de21768e6fa431fcfc1947c",
+      "passed": false
+    },
+    {
+      "taskId": "artifact-training-1",
+      "version": 1,
+      "attempt": 2,
+      "phase": "implement",
+      "workerId": "typed-index",
+      "method": "independent_review",
+      "evidenceRef": "6eb54ea54bad8cf8731dce406cae159159eb8cffe769af64efa60ffab087ad46",
+      "passed": true
+    },
+    {
+      "taskId": "artifact-training-2",
+      "version": 1,
+      "attempt": 1,
+      "phase": "implement",
+      "workerId": "array-scan",
+      "method": "independent_review",
+      "evidenceRef": "d43f8e4908d2da941d080d2af54676285aa3640ad6bf9a2f85018d1dd8738e8b",
+      "passed": false
+    },
+    {
+      "taskId": "artifact-training-2",
+      "version": 1,
+      "attempt": 2,
+      "phase": "implement",
+      "workerId": "typed-index",
+      "method": "independent_review",
+      "evidenceRef": "feb16e41817000d619b9b72df5c82f46a321ce7d50334b57edb86536c9353b2e",
+      "passed": true
+    },
+    {
+      "taskId": "artifact-training-3",
+      "version": 1,
+      "attempt": 1,
+      "phase": "implement",
+      "workerId": "array-scan",
+      "method": "independent_review",
+      "evidenceRef": "40791d742a14df73a076f5984c217628029523b1567571d67d88b2402d097f95",
+      "passed": false
+    },
+    {
+      "taskId": "artifact-training-3",
+      "version": 1,
+      "attempt": 2,
+      "phase": "implement",
+      "workerId": "typed-index",
+      "method": "independent_review",
+      "evidenceRef": "4515f6dd9738077183574954937a70368edf5442ec3f2fe245cbe58bfb9e2523",
+      "passed": true
+    },
+    {
+      "taskId": "artifact-training-4",
+      "version": 1,
+      "attempt": 1,
+      "phase": "implement",
+      "workerId": "array-scan",
+      "method": "independent_review",
+      "evidenceRef": "01b6de94ff486db64556183aad452c8cb702cba7fcd9ef2472d775454d526a3d",
+      "passed": false
+    },
+    {
+      "taskId": "artifact-training-4",
+      "version": 1,
+      "attempt": 2,
+      "phase": "implement",
+      "workerId": "typed-index",
+      "method": "independent_review",
+      "evidenceRef": "ac6999f92ef5766f46eb03c0608572fa067f2f1afe6f305ce6ab30bc7d4ccf36",
+      "passed": true
+    },
+    {
+      "taskId": "artifact-training-5",
+      "version": 1,
+      "attempt": 1,
+      "phase": "implement",
+      "workerId": "array-scan",
+      "method": "independent_review",
+      "evidenceRef": "9af7673e742372256ae0d3e9d63192180d5f1cc82082ae9e8ccdeacc4d870aed",
+      "passed": false
+    },
+    {
+      "taskId": "artifact-training-5",
+      "version": 1,
+      "attempt": 2,
+      "phase": "implement",
+      "workerId": "typed-index",
+      "method": "independent_review",
+      "evidenceRef": "4c2c3fbcee4dd31d2a5560118d7e81b2bced527713f2cf2faf93f19553f6d1d1",
+      "passed": true
+    }
+  ],
+  "heldOut": [
+    {
+      "name": "telemetry",
+      "trainingSamples": 12,
+      "cases": 6,
+      "unverified": 0,
+      "regressions": 0,
+      "gained": 0,
+      "deltaMs": -0.8496000000000095,
+      "verdict": "improved",
+      "pairsPerCase": 15,
+      "pairedMedianDeltaMs": -0.14845000000000041,
+      "latencyMs": {
+        "baseline": {
+          "p50": 0.3387999999999991,
+          "p95": 0.4682999999999993
+        },
+        "candidate": {
+          "p50": 0.19519999999999982,
+          "p95": 0.4772000000000034
+        }
+      },
+      "evidence": [
+        {
+          "taskId": "telemetry-holdout-0",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.2150000000000034
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.1490000000000009
+            }
+          },
+          "inputDigest": "aa41ffb1867905243348f3e3bc6379e320a88c4ac536396b2653095afd121e51",
+          "pairedMedianMs": -0.05919999999999703,
+          "timingsMs": {
+            "baseline": [
+              0.24049999999999727,
+              0.2150000000000034,
+              0.19830000000000325,
+              0.20069999999999766,
+              0.1992000000000047,
+              0.21099999999999852,
+              0.20139999999999958,
+              0.23790000000000333,
+              0.22439999999999571,
+              0.20550000000000068,
+              0.2073999999999998,
+              0.2220000000000013,
+              0.21600000000000108,
+              0.21710000000000207,
+              0.21519999999999584
+            ],
+            "candidate": [
+              0.9686000000000021,
+              0.20579999999999643,
+              0.2137999999999991,
+              0.5572000000000017,
+              0.12709999999999866,
+              0.1244000000000014,
+              0.13980000000000103,
+              0.13469999999999516,
+              0.3839000000000041,
+              0.1355999999999966,
+              0.14820000000000277,
+              0.14379999999999882,
+              0.1490000000000009,
+              0.19899999999999807,
+              0.22409999999999997
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "同一设备的帧序号连续、唯一且按采集顺序。"
+            },
+            {
+              "id": "C2",
+              "text": "保留设备来源、单位和读数。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "e0534353101edc578251162fde632e9c53b319fa8c649f477c6bf252664c8072",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "b8dd3f2f7c4309ca486eb3820a5163fbf2ad2000910cb26ba9ef44bc9b735c2a",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "telemetry-holdout-1",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.4416000000000011
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.2447999999999979
+            }
+          },
+          "inputDigest": "9a33c3bb59ae98e81a43991c7dc08973678cf21f9fc840ffb011dc31fe09980b",
+          "pairedMedianMs": -0.14030000000000342,
+          "timingsMs": {
+            "baseline": [
+              0.4416000000000011,
+              0.4515000000000029,
+              0.45479999999999876,
+              0.4783000000000044,
+              0.5141999999999953,
+              0.4682999999999993,
+              0.46580000000000155,
+              0.45989999999999753,
+              0.3164999999999978,
+              0.283299999999997,
+              0.27879999999999683,
+              0.2797000000000054,
+              0.27839999999999776,
+              0.2897000000000034,
+              0.30049999999999955
+            ],
+            "candidate": [
+              0.22290000000000276,
+              0.25199999999999534,
+              0.4218000000000046,
+              0.2447999999999979,
+              0.14819999999999567,
+              0.16140000000000043,
+              0.2038000000000011,
+              0.2873999999999981,
+              0.25,
+              0.280300000000004,
+              0.2634000000000043,
+              0.5131999999999977,
+              0.16020000000000323,
+              0.1740999999999957,
+              0.16019999999999612
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "同一设备的帧序号连续、唯一且按采集顺序。"
+            },
+            {
+              "id": "C2",
+              "text": "保留设备来源、单位和读数。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "5946e2a8433441fb0b72c1f5e8baa64f3f80fb0b87368e647e7a579c38ae6371",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "e270439137874645eb3377c6d1da15fb04b4a00525cd3362964f704ca56f632c",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "telemetry-holdout-2",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.3387999999999991
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.18529999999999802
+            }
+          },
+          "inputDigest": "562acb2ee102f5ad2e9b84fc7e724e78523eb96818a472ccbc7d0e3191cd803f",
+          "pairedMedianMs": -0.1565999999999974,
+          "timingsMs": {
+            "baseline": [
+              0.32850000000000534,
+              0.3330999999999946,
+              0.32809999999999917,
+              0.32789999999999964,
+              0.328400000000002,
+              0.3470000000000013,
+              0.33160000000000167,
+              0.35829999999999984,
+              0.37710000000000576,
+              0.34960000000000235,
+              0.3387999999999991,
+              0.3842999999999961,
+              0.4408999999999992,
+              0.37420000000000186,
+              0.3327999999999989
+            ],
+            "candidate": [
+              0.18090000000000117,
+              0.1758000000000024,
+              0.1899000000000015,
+              0.17629999999999768,
+              0.5398999999999958,
+              0.1980000000000004,
+              0.18299999999999983,
+              0.18529999999999802,
+              0.1992000000000047,
+              0.1899000000000015,
+              0.1822000000000017,
+              0.21979999999999933,
+              0.1852000000000018,
+              0.4772000000000034,
+              0.1570999999999998
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "同一设备的帧序号连续、唯一且按采集顺序。"
+            },
+            {
+              "id": "C2",
+              "text": "保留设备来源、单位和读数。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "9421c7f04f4b0f8ebd380f5c99d84a503d5a3e541f098de75ec6e857b94176cf",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "76ac25a93a0ea67e6e762473e2caf57294bf78fa8f9fcdeef0eb2eff46ecf3cc",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "telemetry-holdout-3",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.26260000000000616
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.1905000000000001
+            }
+          },
+          "inputDigest": "2866f4c71cdec2998ed21cba15ecb9b15ef7131e8f2776cedecde34ad50b5343",
+          "pairedMedianMs": -0.07799999999998875,
+          "timingsMs": {
+            "baseline": [
+              0.25540000000000873,
+              0.2546999999999997,
+              0.2557000000000045,
+              0.2599999999999909,
+              0.2611999999999881,
+              0.25950000000000273,
+              0.2621000000000038,
+              0.26260000000000616,
+              0.2668999999999926,
+              0.2746000000000066,
+              0.2758000000000038,
+              0.2686000000000064,
+              0.27019999999998845,
+              0.26959999999999695,
+              0.26900000000000546
+            ],
+            "candidate": [
+              0.1939000000000064,
+              0.17079999999999984,
+              0.1822999999999979,
+              0.1905000000000001,
+              0.20180000000000575,
+              0.4474999999999909,
+              0.16839999999999122,
+              0.17210000000000036,
+              0.1641999999999939,
+              0.18550000000000466,
+              0.1910000000000025,
+              0.19519999999999982,
+              0.1921999999999997,
+              0.3807000000000045,
+              0.18090000000000828
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "同一设备的帧序号连续、唯一且按采集顺序。"
+            },
+            {
+              "id": "C2",
+              "text": "保留设备来源、单位和读数。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "7d341c7b872689561503844380525145fc79335f89f2b3dff78c81e79a966bbc",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "887a865972836af331fa86b9eade5bcf3e4652478a49370e1ae433693906b87c",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "telemetry-holdout-4",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.3573999999999984
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.191599999999994
+            }
+          },
+          "inputDigest": "f7c66348ee7d70cfc9a8dadddd975c4f5e828492c1face9a0e35be3c2a5313f8",
+          "pairedMedianMs": -0.1647999999999854,
+          "timingsMs": {
+            "baseline": [
+              0.36549999999999727,
+              0.3573999999999984,
+              0.3570999999999884,
+              0.35480000000001155,
+              0.36070000000000846,
+              0.35369999999998925,
+              0.34830000000000894,
+              0.35370000000000346,
+              0.3540999999999883,
+              0.35960000000000036,
+              0.3580999999999932,
+              0.3602999999999952,
+              0.361699999999999,
+              0.35770000000000834,
+              0.3526999999999987
+            ],
+            "candidate": [
+              0.191599999999994,
+              0.18619999999999948,
+              0.19710000000000605,
+              0.19480000000000075,
+              0.19120000000000914,
+              0.4420999999999964,
+              0.2120999999999924,
+              0.17950000000000443,
+              0.1893000000000029,
+              0.1846000000000032,
+              0.1863000000000028,
+              0.19710000000000605,
+              0.20570000000000732,
+              0.3533000000000044,
+              0.18560000000000798
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "同一设备的帧序号连续、唯一且按采集顺序。"
+            },
+            {
+              "id": "C2",
+              "text": "保留设备来源、单位和读数。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "ad09ba0fc500edd27c103e01f6b5df762aef5220614748e6233da95bf6ad1013",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "75e81d3e292ab80d0cb0b5a2a63fdbcfd2ccf69d60ac86f01f1187043fc3ac4d",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "telemetry-holdout-5",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.4054000000000002
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.21000000000000796
+            }
+          },
+          "inputDigest": "25d8ad3b65733528eea15ef4edc51f60efcf78dd5af852c959811b821c4232a1",
+          "pairedMedianMs": -0.19489999999998986,
+          "timingsMs": {
+            "baseline": [
+              0.39400000000000546,
+              0.39759999999999707,
+              0.38519999999999754,
+              0.3955999999999875,
+              0.39289999999999736,
+              0.5549999999999926,
+              0.4013999999999953,
+              0.4002000000000123,
+              0.4057999999999993,
+              0.4054000000000002,
+              0.4322000000000088,
+              0.42780000000000484,
+              0.527000000000001,
+              0.4369999999999976,
+              0.4054000000000002
+            ],
+            "candidate": [
+              0.19610000000000127,
+              0.21290000000000475,
+              0.18760000000000332,
+              0.20069999999999766,
+              0.22339999999999804,
+              0.21939999999999316,
+              0.20990000000000464,
+              0.20570000000000732,
+              0.20820000000000505,
+              0.21229999999999905,
+              0.21180000000001087,
+              0.23580000000001178,
+              0.21000000000000796,
+              0.3767999999999887,
+              0.20839999999999748
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "同一设备的帧序号连续、唯一且按采集顺序。"
+            },
+            {
+              "id": "C2",
+              "text": "保留设备来源、单位和读数。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "a345f126a2cf9014890f1503066c32b369bf7fadcb5417c0b2f95c896274eaee",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "d714210a81da95bb41eeda10b7bc38bf9ce10db2916cebccb14187f23a5d1487",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "work-orders",
+      "trainingSamples": 12,
+      "cases": 6,
+      "unverified": 0,
+      "regressions": 0,
+      "gained": 0,
+      "deltaMs": -1.1927999999999628,
+      "verdict": "improved",
+      "pairsPerCase": 15,
+      "pairedMedianDeltaMs": -0.20865000000000578,
+      "latencyMs": {
+        "baseline": {
+          "p50": 0.44700000000000273,
+          "p95": 0.6119000000000199
+        },
+        "candidate": {
+          "p50": 0.2481999999999971,
+          "p95": 0.559899999999999
+        }
+      },
+      "evidence": [
+        {
+          "taskId": "orders-holdout-0",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.3894999999999982
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.19169999999999732
+            }
+          },
+          "inputDigest": "d502333e47f621e682301c8d3709469ef71deb67bf6b036e1ab32fff84d3815a",
+          "pairedMedianMs": -0.21330000000000382,
+          "timingsMs": {
+            "baseline": [
+              0.4461999999999904,
+              0.3860000000000099,
+              0.4364999999999952,
+              0.4316999999999922,
+              0.3697999999999979,
+              0.36549999999999727,
+              0.363900000000001,
+              0.4024000000000001,
+              0.43140000000001066,
+              0.42079999999999984,
+              0.40800000000000125,
+              0.3894999999999982,
+              0.38240000000000407,
+              0.38470000000000937,
+              0.3802000000000021
+            ],
+            "candidate": [
+              0.2015999999999991,
+              0.23119999999998697,
+              0.9978999999999871,
+              0.20239999999999725,
+              0.19310000000000116,
+              0.19129999999999825,
+              0.2272999999999996,
+              0.17629999999999768,
+              0.17910000000000537,
+              0.19169999999999732,
+              0.1816000000000031,
+              0.7682000000000073,
+              0.1868999999999943,
+              0.15720000000000312,
+              0.16689999999999827
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "工单只匹配自己队列的资源与所有者。"
+            },
+            {
+              "id": "C2",
+              "text": "每份工单保留对应回执及请求顺序。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "55e030d843aaf5bb8e6cca955891e84e469e0d81f30753f0f25538ef3fba0246",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "fe8075824ff998e5a4b7db3f5671077cbe1127e753642930b885033efe2967d6",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "orders-holdout-1",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.4469999999999885
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.28050000000001774
+            }
+          },
+          "inputDigest": "75e257d42a3d3dce48a70424a4e47436c9ffb05926d4f2642f9a84ac8df3174e",
+          "pairedMedianMs": -0.1734000000000151,
+          "timingsMs": {
+            "baseline": [
+              0.4455999999999989,
+              0.5224999999999937,
+              0.4444000000000017,
+              0.4469999999999885,
+              0.45870000000000744,
+              0.4433000000000078,
+              0.45880000000001075,
+              0.44700000000000273,
+              0.444500000000005,
+              0.4522000000000048,
+              0.4633000000000038,
+              0.466700000000003,
+              0.4450999999999965,
+              0.39639999999999986,
+              0.2980999999999767
+            ],
+            "candidate": [
+              0.19350000000000023,
+              0.20529999999999404,
+              0.18039999999999168,
+              0.18429999999999325,
+              0.2383999999999986,
+              0.28240000000000975,
+              0.2881,
+              0.3429999999999893,
+              0.28600000000000136,
+              0.2787999999999897,
+              0.2843000000000018,
+              0.2845999999999833,
+              0.28050000000001774,
+              0.5623999999999967,
+              0.2504999999999882
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "工单只匹配自己队列的资源与所有者。"
+            },
+            {
+              "id": "C2",
+              "text": "每份工单保留对应回执及请求顺序。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "e196314ebfe5468195c7187e79ba735f7003cf87307dc8fe2a0158f8ac5d500d",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "8bfe28694b3db8a26387f516c1690b3d8ce66d24772013358e614035cd7c48cd",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "orders-holdout-2",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.3897999999999797
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.3066000000000031
+            }
+          },
+          "inputDigest": "54c893cc855b94d3deba171b0b0e10d897e97aac9f9b1f83ef2b864e6db37e16",
+          "pairedMedianMs": -0.143100000000004,
+          "timingsMs": {
+            "baseline": [
+              0.36240000000000805,
+              0.38889999999997826,
+              0.3511000000000024,
+              0.40500000000000114,
+              0.42719999999999914,
+              0.3897999999999797,
+              0.3645999999999958,
+              0.3567000000000178,
+              0.36419999999998254,
+              0.45690000000001874,
+              0.6119000000000199,
+              0.5281999999999982,
+              0.47059999999999036,
+              0.3632000000000062,
+              0.3970000000000198
+            ],
+            "candidate": [
+              0.21930000000000405,
+              0.22280000000000655,
+              0.21250000000000568,
+              0.24639999999999418,
+              0.21739999999999782,
+              0.26839999999998554,
+              0.3123999999999967,
+              0.3254000000000019,
+              0.3532999999999902,
+              0.3066000000000031,
+              0.33619999999999095,
+              0.3505000000000109,
+              0.29479999999998086,
+              0.30869999999998754,
+              0.559899999999999
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "工单只匹配自己队列的资源与所有者。"
+            },
+            {
+              "id": "C2",
+              "text": "每份工单保留对应回执及请求顺序。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "4a47b406ce5ea50f4153ddb792406bd0868317881c3cfdc7affa53142e700063",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "05e895ecab4e8b5378fc88f1c468d939cbc3c0ca4347f895f2f48088e3a6cd48",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "orders-holdout-3",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.4239000000000033
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.22849999999999682
+            }
+          },
+          "inputDigest": "c5457c10882b14459eebf116216478d0c8745098b67856aa950e374acae84e56",
+          "pairedMedianMs": -0.20400000000000773,
+          "timingsMs": {
+            "baseline": [
+              0.4239000000000033,
+              0.4216999999999871,
+              0.4268000000000143,
+              0.4176000000000215,
+              0.4189000000000078,
+              0.4217000000000155,
+              0.41620000000000346,
+              0.4262000000000228,
+              0.42210000000000036,
+              0.41689999999999827,
+              0.4977999999999838,
+              0.4860000000000184,
+              0.4859000000000151,
+              0.4847000000000037,
+              0.4538000000000011
+            ],
+            "candidate": [
+              0.21989999999999554,
+              0.24340000000000828,
+              0.22979999999998313,
+              0.219600000000014,
+              0.21169999999997913,
+              0.2331000000000074,
+              0.21199999999998909,
+              0.22849999999999682,
+              0.21300000000002228,
+              0.22440000000000282,
+              0.23029999999999973,
+              0.25030000000000996,
+              0.24230000000000018,
+              0.21469999999999345,
+              0.44319999999999027
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "工单只匹配自己队列的资源与所有者。"
+            },
+            {
+              "id": "C2",
+              "text": "每份工单保留对应回执及请求顺序。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "ea45c152bc91ef6f926da816387d843029d7c82abaee4083597b5fd69a30a547",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "8fc7bfd621a4479e430dfc6553d05b9c5b111d7c747a68d9a3fbd9a9be4feb52",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "orders-holdout-4",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.4977000000000089
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.25020000000000664
+            }
+          },
+          "inputDigest": "26e0682be5f3a1fd7377ab78337e1e02d2d36563ca61a68589810cd17e3e916a",
+          "pairedMedianMs": -0.24800000000001887,
+          "timingsMs": {
+            "baseline": [
+              0.4860999999999933,
+              0.48150000000001114,
+              0.4919999999999902,
+              0.5108999999999924,
+              0.49459999999999127,
+              0.4977000000000089,
+              0.49439999999998463,
+              0.4995000000000118,
+              0.4925000000000068,
+              0.4761000000000024,
+              0.664100000000019,
+              0.5944000000000074,
+              0.5201999999999884,
+              0.5338999999999885,
+              0.529200000000003
+            ],
+            "candidate": [
+              0.25149999999999295,
+              0.23929999999998586,
+              0.22499999999999432,
+              0.22169999999999845,
+              0.23810000000000286,
+              0.25020000000000664,
+              0.2477000000000089,
+              0.2481999999999971,
+              0.2763999999999953,
+              0.24929999999997676,
+              0.41610000000000014,
+              0.29769999999999186,
+              0.252900000000011,
+              0.5457999999999856,
+              0.26030000000000086
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "工单只匹配自己队列的资源与所有者。"
+            },
+            {
+              "id": "C2",
+              "text": "每份工单保留对应回执及请求顺序。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "e39c1c8418e3368ae037fd041bd8d96ac71efca12886e1627ddadecd0c99c900",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "16692ff888c51ee03aac80bd3ae921c61bce1cfa64d1af690b420f1ca17ceab3",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "taskId": "orders-holdout-5",
+          "version": 1,
+          "phase": "implement",
+          "baseline": {
+            "worker": "array-scan",
+            "result": {
+              "passed": true,
+              "ms": 0.5609000000000037
+            }
+          },
+          "candidate": {
+            "worker": "typed-index",
+            "result": {
+              "passed": true,
+              "ms": 0.25849999999999795
+            }
+          },
+          "inputDigest": "c15f70cfcefa3fd30bc1bbd28d2d0d1bbd13d3146f7aeb8abffdd10d4fb9c017",
+          "pairedMedianMs": -0.3083000000000027,
+          "timingsMs": {
+            "baseline": [
+              0.5586000000000126,
+              0.5550000000000068,
+              0.5615999999999985,
+              0.5510000000000161,
+              0.5568999999999846,
+              0.5661999999999807,
+              0.5713000000000079,
+              0.5573000000000263,
+              0.555499999999995,
+              0.5609000000000037,
+              0.5668000000000006,
+              0.5555999999999983,
+              0.6238999999999919,
+              0.6263000000000147,
+              0.6328000000000031
+            ],
+            "candidate": [
+              0.31289999999998486,
+              0.2522999999999911,
+              0.2617000000000189,
+              0.23970000000002756,
+              0.24549999999999272,
+              0.25499999999999545,
+              0.24979999999999336,
+              0.2844000000000051,
+              0.2546999999999855,
+              0.266900000000021,
+              0.25849999999999795,
+              0.584699999999998,
+              0.24750000000000227,
+              0.2723000000000013,
+              0.28069999999999595
+            ]
+          },
+          "acceptance": [
+            {
+              "id": "C1",
+              "text": "工单只匹配自己队列的资源与所有者。"
+            },
+            {
+              "id": "C2",
+              "text": "每份工单保留对应回执及请求顺序。"
+            }
+          ],
+          "outcomes": [
+            {
+              "workerId": "array-scan",
+              "evidenceRef": "86dd7da7c4667947f407f3246b373904e31b3c48ff78a6d7d630ea3215655358",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            },
+            {
+              "workerId": "typed-index",
+              "evidenceRef": "9f3bc48a86fcaf8dee01d0fdbdcc5bfe76db52eda5f97947301a472ecc1dedc2",
+              "checks": [
+                {
+                  "id": "C1",
+                  "status": "passed"
+                },
+                {
+                  "id": "C2",
+                  "status": "passed"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "negative": {
+    "name": "negative-control",
+    "trainingSamples": 12,
+    "cases": 1,
+    "unverified": 0,
+    "regressions": 1,
+    "gained": 0,
+    "deltaMs": 0,
+    "verdict": "regressed",
+    "pairsPerCase": 15,
+    "pairedMedianDeltaMs": 0.0004999999999881766,
+    "latencyMs": {
+      "baseline": {
+        "p50": 0.0002000000000066393,
+        "p95": 0.0012000000000114142
+      },
+      "candidate": {
+        "p50": 0.0007999999999981355,
+        "p95": 0.0016999999999995907
+      }
+    },
+    "evidence": [
+      {
+        "taskId": "collision-negative-control",
+        "version": 1,
+        "phase": "implement",
+        "baseline": {
+          "worker": "array-scan",
+          "result": {
+            "passed": true,
+            "ms": 0.0002000000000066393
+          }
+        },
+        "candidate": {
+          "worker": "typed-index",
+          "result": {
+            "passed": false,
+            "ms": 0.0007999999999981355
+          }
+        },
+        "inputDigest": "68b97277d48a8f878d408ccdb0dca96b26ab16bae90bcc8da446a593dc16f767",
+        "pairedMedianMs": 0.0004999999999881766,
+        "timingsMs": {
+          "baseline": [
+            0.0012000000000114142,
+            0.0005000000000165983,
+            0.00030000000000995897,
+            0.0001999999999782176,
+            0.0002000000000066393,
+            0.00030000000000995897,
+            0.0002000000000066393,
+            0.0001999999999782176,
+            0.0002000000000066393,
+            0.0002000000000066393,
+            0.00030000000000995897,
+            0.00030000000000995897,
+            0.0002000000000066393,
+            0.00029999999998153726,
+            0.0002000000000066393
+          ],
+          "candidate": [
+            0.0016999999999995907,
+            0.0010000000000047748,
+            0.0007999999999981355,
+            0.0007999999999981355,
+            0.0009000000000014552,
+            0.0006999999999948159,
+            0.0007999999999981355,
+            0.0009000000000014552,
+            0.0007999999999981355,
+            0.0006000000000199179,
+            0.0006999999999948159,
+            0.0006999999999948159,
+            0.0006999999999948159,
+            0.0005999999999914962,
+            0.0006000000000199179
+          ]
+        },
+        "acceptance": [
+          {
+            "id": "C1",
+            "text": "合法标识包含冒号时仍精确保持租户、工单及所有者。"
+          }
+        ],
+        "outcomes": [
+          {
+            "workerId": "array-scan",
+            "evidenceRef": "8d5061a89bb33b0bb0f9bba6179054a3c052cae9949c4cb8891797a9eef4f591",
+            "checks": [
+              {
+                "id": "C1",
+                "status": "passed"
+              }
+            ]
+          },
+          {
+            "workerId": "typed-index",
+            "evidenceRef": "c72ff365e78cf7a730c48757ad4bdd8d9dd0e16a9a8e6a78226aaec1c2b47b8e",
+            "checks": [
+              {
+                "id": "C1",
+                "status": "failed"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "passed": true
+}
