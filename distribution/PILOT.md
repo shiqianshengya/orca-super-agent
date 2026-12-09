@@ -21,6 +21,8 @@
 
 当前版本的实测范围由发布回执记录。正式对比前，端到端耗时、真实客户机器上的 P95、升级与回滚需要现场验证。
 
+路由回放使用 `node distribution/replay-routing.mjs <隔离观察记录.json>`。输入包含 `workers`、已独立核验的 `training` 和验证集 `cases`。每个验证任务包含固定的 `acceptance`，候选记录以相同验收条件、任务版本、证据引用及耗时对照。训练与验证不能共享同一个任务版本。工具使用本地规则，不调用模型，也不更新项目配置。
+
 在源码目录运行 `node distribution/measure-runtime.mjs` 查看同口径的运行代码行数。输出保留原始 3,983 行基线和 1,991 行减半目标。
 
 在源码工作区运行 `node --no-warnings distribution/bench-queue.mjs` 可比较 5,000 条任务、100,000 条事件下的本机查询 P95。脚本验证前后返回相同结果，并使用一次性 SQLite，适用于定位队列层开销。
