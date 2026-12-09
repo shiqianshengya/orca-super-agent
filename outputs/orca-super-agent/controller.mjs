@@ -158,13 +158,21 @@ export class Store {
     }
   }
 
+  #taskTransaction(id, apply) {
+    return this.transaction(() => apply(this.get(id)));
+  }
+
+  #children(task) {
+    return task.childIds?.map((id) => this.get(id)) ?? [task];
+  }
+
   verifyScope(projectPath, mode) {
     const path = process.platform === 'win32' ? projectPath.toLowerCase() : projectPath;
     const scope = JSON.stringify({ path, mode });
-    const read = this.db.prepare('SELECT scope FROM database_scope WHERE singleton = 1');
+    const read = this.statement('SELECT scope FROM database_scope WHERE singleton = 1');
     let existing = read.get();
     if (!existing) {
-      this.db.prepare('INSERT OR IGNORE INTO database_scope VALUES (1, ?)').run(scope);
+      this.statement('INSERT OR IGNORE INTO database_scope VALUES (1, ?)').run(scope);
       existing = read.get();
     }
     if (existing?.scope !== scope) throw new Error('dataDir 已用于另一项目或执行模式，请给当前配置指定独立的 dataDir。');
@@ -191,8 +199,8 @@ export class Store {
   }
 
   setCoordinatorRecovery(runId, pending) {
-    if (!pending) return this.db.prepare('DELETE FROM coordinator_recovery WHERE run_id = ?').run(runId);
-    this.db.prepare('INSERT OR REPLACE INTO coordinator_recovery VALUES (?, ?)').run(runId, JSON.stringify(pending));
+    if (!pending) return this.statement('DELETE FROM coordinator_recovery WHERE run_id = ?').run(runId);
+    this.statement('INSERT OR REPLACE INTO coordinator_recovery VALUES (?, ?)').run(runId, JSON.stringify(pending));
   }
 
   queryTasks(sql, ...params) {
@@ -285,8 +293,7 @@ export class Store {
   }
 
   change(id, apply, kind, payload) {
-    return this.transaction(() => {
-      const task = this.get(id);
+    return this.#taskTransaction(id, (task) => {
       if (typeof apply === 'function') {
         if (apply(task) === false) return null;
       } else Object.assign(task, apply);
@@ -307,12 +314,10 @@ export class Store {
     const receipt = requestId && `submit:${requestId}`;
     const fingerprint = receipt && createHash('sha256').update(JSON.stringify([goal, Boolean(options.requiresGitHub)])).digest('hex');
     return this.transaction(() => {
-      if (receipt) {
-        const stored = this.db.prepare('SELECT task_id, payload FROM events WHERE dedupe = ?').get(receipt);
-        if (stored) {
-          if (JSON.parse(stored.payload).fingerprint !== fingerprint) throw new Error('此提交标识已有不同内容。');
-          return this.get(stored.task_id);
-        }
+      const stored = receipt && this.statement('SELECT task_id, payload FROM events WHERE dedupe = ?').get(receipt);
+      if (stored) {
+        if (JSON.parse(stored.payload).fingerprint !== fingerprint) throw new Error('此提交标识已有不同内容。');
+        return this.get(stored.task_id);
       }
       const parent = this.insertTask(plan?.goal ?? goal, false, options);
       if (receipt) this.event(parent.id, 'submission_received', { fingerprint }, receipt);
@@ -322,22 +327,21 @@ export class Store {
 
   writePlan(parent, plan) {
     const ids = new Map(plan.tasks.map(({ key }, index) => [key, `${parent.id}.${index + 1}`]));
-    parent.goal = plan.goal;
-    parent.childIds = [...ids.values()];
-    parent.constraints = plan.constraints;
-    parent.state = 'group_active';
+    const { goal, constraints } = plan;
+    const childIds = [...ids.values()];
+    Object.assign(parent, { goal, childIds, constraints, state: 'group_active' });
     this.put(parent);
-    for (const child of plan.tasks) {
-      const task = this.insertTask(child.goal, child.readOnly, {
-        id: ids.get(child.key),
+    for (const { key, goal, readOnly, intensity, acceptance, dependsOn, workspaceFrom } of plan.tasks) {
+      const dependencies = dependsOn.map((dependency) => ids.get(dependency));
+      const task = this.insertTask(goal, readOnly, {
+        id: ids.get(key),
         group: {
-          parentId: parent.id, constraints: plan.constraints, intensity: child.intensity, acceptance: child.acceptance,
-          dependencies: child.dependsOn.map((key) => ids.get(key)), workspaceFrom: ids.get(child.workspaceFrom),
+          parentId: parent.id, constraints, intensity, acceptance, dependencies, workspaceFrom: ids.get(workspaceFrom),
         },
       });
-      this.event(task.id, 'subtask_planned', { parentId: parent.id, dependencies: task.dependencies, acceptance: task.acceptance });
+      this.event(task.id, 'subtask_planned', { parentId: parent.id, dependencies, acceptance });
     }
-    this.event(parent.id, 'task_plan', { childIds: parent.childIds, constraints: plan.constraints });
+    this.event(parent.id, 'task_plan', { childIds, constraints });
     return parent;
   }
 
@@ -345,7 +349,8 @@ export class Store {
     // Plans created through the current queue are expanded at submission. Old queued roots may need migration.
     const candidates = this.queryTasks(`SELECT data FROM tasks WHERE ${unplannedRoots} ORDER BY rowid`);
     const plans = [];
-    for (const task of candidates.filter(acceptsPlan)) {
+    for (const task of candidates) {
+      if (!acceptsPlan(task)) continue;
       try {
         const plan = planFor(task.goal);
         if (plan) plans.push({ task, plan });
@@ -363,7 +368,7 @@ export class Store {
   }
 
   insertTask(goal, readOnly = false, { requiresGitHub = false, id, group } = {}) {
-    const sequence = id ? null : this.db.prepare("SELECT COALESCE(MAX(CAST(SUBSTR(id,3) AS INTEGER)),0) + 1 AS number FROM tasks WHERE id NOT LIKE '%.%'").get().number;
+    const sequence = id ? null : this.statement("SELECT COALESCE(MAX(CAST(SUBSTR(id,3) AS INTEGER)),0) + 1 AS number FROM tasks WHERE id NOT LIKE '%.%'").get().number;
     const task = {
       id: id ?? `A-${String(sequence).padStart(3, '0')}`, goal, instructions: [], version: 1, readOnly, requiresGitHub, ...group,
       state: 'queued', phase: null, attempt: 0, evidence: null, createdAt: now(),
@@ -395,8 +400,7 @@ export class Store {
   answer(id, { version, questionId, text }) {
     text = typeof text === 'string' ? text.trim() : '';
     if (!text || text.length > 1200) throw new Error('请提供 1 至 1200 个字符的补充内容。');
-    return this.transaction(() => {
-      const task = this.get(id);
+    return this.#taskTransaction(id, (task) => {
       if (task.version !== version) throw new Error('任务版本已变化，请刷新并核对当前问题。');
       const receipt = { id: task.id, version, questionId };
       const previous = task.answers?.find((answer) => answer.questionId === questionId);
@@ -420,9 +424,8 @@ export class Store {
     if (typeof instruction !== 'string' || !instruction.trim() || instruction.length > 1200) {
       throw new Error('请填写 1 至 1200 个字符的返工要求。');
     }
-    return this.transaction(() => {
-      const parent = this.get(id);
-      if (parent.state !== 'completed' || parent.version !== version || parent.result?.version !== version ||
+    return this.#taskTransaction(id, (parent) => {
+      if (!sameVersion(parent, version, 'completed') || parent.result?.version !== version ||
           isAccepted(parent.id, version)) throw new Error('验收状态已变化，请刷新后重试。');
       if (typeof all !== 'boolean' || (all && (!parent.childIds || childId !== undefined))) {
         throw new Error('全部返工只适用于总任务，不能同时指定单个子任务。');
@@ -431,38 +434,38 @@ export class Store {
       if (!parent.childIds && childId !== undefined) throw new Error('此任务没有子任务。');
 
       const targetId = childId ?? parent.id;
-      const children = parent.childIds?.map((item) => this.get(item)) ?? [parent];
+      const children = this.#children(parent);
+      const batch = all ? { all: true } : {};
+      const selectedInstruction = all
+        ? `总任务的共同返工原因如下。请只处理与本子任务目标相关的部分，并保留本子任务的验收条件。\n${instruction}`
+        : instruction;
       // Plans normally have topological order. Iterate to also handle existing stored plans in a different order.
       const affected = new Set(all ? parent.childIds : [targetId]);
-      while (true) {
-        const size = affected.size;
+      let previousSize;
+      do {
+        previousSize = affected.size;
         for (const child of children) if (child.dependencies?.some((dep) => affected.has(dep))) affected.add(child.id);
-        if (size === affected.size) break;
-      }
+      } while (affected.size !== previousSize);
       for (const item of children.filter((child) => affected.has(child.id))) {
         if (item.state !== 'completed' || item.run || item.launchUncertain) {
           throw new Error(`子任务 ${item.id} 状态已变化，请刷新后重试。`);
         }
         const selected = all || item.id === targetId;
-        const followUp = all ? `总任务的共同返工原因如下。请只处理与本子任务目标相关的部分，并保留本子任务的验收条件。\n${instruction}` :
-          selected ? instruction :
-          '前置任务已返工。等待新版本成果后，沿用本子任务原有目标和验收条件重新核验。';
-        revise(item, followUp);
+        revise(item, selected ? selectedInstruction : '前置任务已返工。等待新版本成果后，沿用本子任务原有目标和验收条件重新核验。');
         item.detail = selected ? '已收到返工要求，等待重新派工。' : '等待前置任务重新验收。';
         this.put(item, selected ? 'rework_requested' : 'dependency_rework', {
-          version: item.version, targetId, ...(all && { all: true }), ...(selected && { instruction }),
+          version: item.version, targetId, ...batch, ...(selected && { instruction }),
         });
       }
       const waiting = all ? children.filter((child) => child.dependencies?.length).map(({ id }) => id) :
         [...affected].filter((item) => item !== targetId);
       if (parent.childIds) {
         parent.version++;
-        parent.state = 'group_active';
-        parent.result = null;
+        Object.assign(parent, { state: 'group_active', result: null });
         parent.detail = all ? `全部 ${affected.size} 个子任务已重新排队，按原依赖执行。` :
           `${targetId} 已重新排队${waiting.length ? `，${waiting.join('、')} 等待新版成果` : ''}。`;
         this.put(parent, 'group_rework_requested', {
-          targetId, waiting, version: parent.version, ...(all && { all: true, instruction }),
+          targetId, waiting, version: parent.version, ...batch, ...(all && { instruction }),
         });
       }
       return { id: targetId, waiting, ...(all && { reopened: [...affected] }) };
@@ -470,10 +473,9 @@ export class Store {
   }
 
   cancel(id) {
-    return this.transaction(() => {
-      const root = this.get(id);
+    return this.#taskTransaction(id, (root) => {
       if (endStates.includes(root.state) || root.state === 'cancel_pending' || root.cancelRequested) return null;
-      const targets = root.childIds?.map((child) => this.get(child)) ?? [root];
+      const targets = this.#children(root);
       if (targets.some((task) => task.state === 'awaiting_approval')) throw new Error('请先在验收卡拒绝待审批动作。');
       for (const task of targets) {
         if (endStates.includes(task.state) || task.state === 'cancel_pending') continue;
@@ -493,8 +495,7 @@ export class Store {
   }
 
   setPaused(id, paused, expected) {
-    return this.transaction(() => {
-      const task = this.get(id);
+    return this.#taskTransaction(id, (task) => {
       if (expected && (task.version !== expected.version || task.pausedAt !== expected.pausedAt)) {
         throw new Error('暂停状态已变化，请刷新后重试。');
       }
@@ -504,15 +505,13 @@ export class Store {
       if (Boolean(task.pausedAt) === paused) return task;
       task.pausedAt = paused ? now() : null;
       this.put(task, paused ? 'task_paused' : 'task_resumed');
-      if (!paused) {
-        for (const child of task.childIds?.map((childId) => this.get(childId)) ?? [task]) {
-          if (this.pausedBy(child) || child.run || child.launchUncertain || child.state !== 'attention') continue;
-          const latest = this.history(child.id, 4).find(({ kind }) => !['task_paused', 'task_resumed'].includes(kind));
-          if (latest?.kind !== 'launch_rejection_confirmed') continue;
-          child.state = 'queued';
-          child.detail = '已恢复任务，等待派工。';
-          this.put(child, 'requeue_after_rejection');
-        }
+      if (paused) return task;
+      for (const child of this.#children(task)) {
+        if (this.pausedBy(child) || child.run || child.launchUncertain || child.state !== 'attention') continue;
+        const latest = this.history(child.id, 4).find(({ kind }) => !['task_paused', 'task_resumed'].includes(kind));
+        if (latest?.kind !== 'launch_rejection_confirmed') continue;
+        Object.assign(child, { state: 'queued', detail: '已恢复任务，等待派工。' });
+        this.put(child, 'requeue_after_rejection');
       }
       return task;
     });
@@ -523,7 +522,7 @@ export class Store {
     return this.transaction(() => {
       for (const parent of this.queryTasks('SELECT tasks.data FROM dirty_task_groups JOIN tasks USING (id) ORDER BY tasks.rowid')) {
         if (!Array.isArray(parent.childIds)) continue;
-        const children = parent.childIds.map((child) => this.get(child));
+        const children = this.#children(parent);
         const byId = new Map(children.map((task) => [task.id, task]));
         const finished = [];
         let busy = false, ready = false, blocked = false;
@@ -544,13 +543,10 @@ export class Store {
           : finished.length === children.length ? 'completed' : !busy && !ready && blocked ? 'needs_input' : 'group_active';
         const detail = [`${finished.length}/${children.length} 个子任务已验收`, ...lines].join('\n');
         if (parent.state === state && parent.detail === detail) continue;
-        parent.state = state;
-        parent.detail = detail;
-        if (state === 'completed') {
-          parent.result = { version: parent.version, children: finished.map((child) => ({
-            id: child.id, summary: child.result?.summary ?? child.detail, worktreePath: child.worktreePath,
-          })) };
-        } else parent.result = null;
+        Object.assign(parent, { state, detail });
+        parent.result = state === 'completed' ? { version: parent.version, children: finished.map((child) => ({
+          id: child.id, summary: child.result?.summary ?? child.detail, worktreePath: child.worktreePath,
+        })) } : null;
         this.put(parent, 'group_progress', { state, detail });
       }
       this.db.exec('DELETE FROM dirty_task_groups');
@@ -559,12 +555,15 @@ export class Store {
 
   bind(id, thread) {
     if (!thread || thread.length > 256) throw new Error('讨论串标识应为 1 到 256 个字符。');
-    this.transaction(() => {
-      this.get(id);
-      const old = this.db.prepare('SELECT task_id FROM subscriptions WHERE thread = ?').get(thread);
-      if (old && old.task_id !== id) throw new Error(`讨论串已关联 ${old.task_id}`);
-      this.db.prepare('INSERT OR IGNORE INTO subscriptions VALUES (?, ?)').run(thread, id);
+    this.#taskTransaction(id, () => {
+      const previousId = this.#boundTask(thread);
+      if (previousId !== null && previousId !== id) throw new Error(`讨论串已关联 ${previousId}`);
+      this.statement('INSERT OR IGNORE INTO subscriptions VALUES (?, ?)').run(thread, id);
     });
+  }
+
+  #boundTask(thread) {
+    return this.statement('SELECT task_id FROM subscriptions WHERE thread = ?').get(thread)?.task_id ?? null;
   }
 
   signal({ id, thread, text, source }, { autoReview = false } = {}) {
@@ -573,28 +572,26 @@ export class Store {
       throw new Error('事件需要合法的 id、thread、source 和 text。');
     }
     return this.transaction(() => {
-      const binding = this.db.prepare('SELECT task_id FROM subscriptions WHERE thread = ?').get(thread);
-      const taskId = binding?.task_id ?? null;
-      const inserted = this.event(taskId, 'signal', { id, thread, text, source }, JSON.stringify([source, id]));
+      const taskId = this.#boundTask(thread);
+      const payload = { id, thread, text, source };
+      const inserted = Boolean(this.event(taskId, 'signal', payload, JSON.stringify([source, id])));
       if (inserted && taskId) {
         const task = this.get(taskId);
         // An environment event is evidence. Only an explicit user instruction changes the goal.
         task.lastSignal = { source, text, at: now() };
         this.put(task);
       }
-      if (!taskId && autoReview && source === 'local-git') {
-        if (inserted) {
-          this.db.prepare('INSERT INTO pending_reviews VALUES (?, ?) ON CONFLICT(thread) DO UPDATE SET payload = excluded.payload')
-            .run(thread, JSON.stringify({ id, thread, text, source }));
-        }
-        return { inserted: Boolean(inserted), taskId: this.admitReview(thread) };
+      if (taskId || !autoReview || source !== 'local-git') return { inserted, taskId };
+      if (inserted) {
+        this.statement('INSERT INTO pending_reviews VALUES (?, ?) ON CONFLICT(thread) DO UPDATE SET payload = excluded.payload')
+          .run(thread, JSON.stringify(payload));
       }
-      return { inserted: Boolean(inserted), taskId };
+      return { inserted, taskId: this.admitReview(thread) };
     });
   }
 
   admitReview(thread) {
-    const pending = this.db.prepare('SELECT payload FROM pending_reviews WHERE thread = ?').get(thread);
+    const pending = this.statement('SELECT payload FROM pending_reviews WHERE thread = ?').get(thread);
     if (!pending || this.statement(`SELECT 1 FROM tasks WHERE json_extract(data, '$.autoReviewThread') = ?
       AND (${stateIn(endStates)}) IS NOT TRUE LIMIT 1`).get(thread, ...endStates)) return null;
     const { id, source, text } = JSON.parse(pending.payload);
@@ -602,7 +599,7 @@ export class Store {
     task.autoReviewThread = thread;
     task.lastSignal = { source, text, at: now() };
     this.put(task, 'signal_assigned', { id, thread, source });
-    this.db.prepare('DELETE FROM pending_reviews WHERE thread = ?').run(thread);
+    this.statement('DELETE FROM pending_reviews WHERE thread = ?').run(thread);
     return task.id;
   }
 
@@ -615,17 +612,15 @@ export class Store {
         catch (error) { if (error.code === 'ESRCH') alive = false; }
         if (alive) throw new Error(`已有总控进程 PID ${existing.pid}，本进程只保留一个派工者。`);
       }
-      this.db.prepare('INSERT OR REPLACE INTO controller VALUES (1, ?, ?, ?)').run(owner, process.pid, now());
+      this.statement('INSERT OR REPLACE INTO controller VALUES (1, ?, ?, ?)').run(owner, process.pid, now());
       // A dispatch interrupted before its receipt is an ambiguous side effect.
       for (const task of this.list({ states: ['routing', 'launching'] })) {
         if (task.state === 'routing') {
           task.state = 'queued';
           this.put(task);
-        }
-        if (task.state === 'launching') {
-          task.state = 'attention';
-          task.launchUncertain = true;
-          task.detail = '总控在收到派工回执前退出，需要核对现有工作区和 Worker。';
+        } else {
+          Object.assign(task, { state: 'attention', launchUncertain: true,
+            detail: '总控在收到派工回执前退出，需要核对现有工作区和 Worker。' });
           this.put(task, 'launch_unconfirmed', { attempt: task.attempt });
         }
       }
@@ -638,16 +633,16 @@ export class Store {
     }
   }
 
-  controller() { return this.db.prepare('SELECT owner, pid, heartbeat FROM controller').get(); }
+  controller() { return this.statement('SELECT owner, pid, heartbeat FROM controller').get(); }
   pauseQuota(provider, until) {
     if (!provider) return;
-    this.db.prepare('INSERT INTO quota_pauses VALUES (?, ?) ON CONFLICT(provider) DO UPDATE SET until_ms = MAX(until_ms, excluded.until_ms)')
+    this.statement('INSERT INTO quota_pauses VALUES (?, ?) ON CONFLICT(provider) DO UPDATE SET until_ms = MAX(until_ms, excluded.until_ms)')
       .run(provider, until);
   }
   quotaPaused(provider) {
-    return (this.db.prepare('SELECT until_ms FROM quota_pauses WHERE provider = ?').get(provider ?? '')?.until_ms ?? 0) > Date.now();
+    return (this.statement('SELECT until_ms FROM quota_pauses WHERE provider = ?').get(provider ?? '')?.until_ms ?? 0) > Date.now();
   }
-  release(owner) { this.db.prepare('DELETE FROM controller WHERE owner = ?').run(owner); }
+  release(owner) { this.statement('DELETE FROM controller WHERE owner = ?').run(owner); }
   close() { this.db.close(); }
 }
 
@@ -728,6 +723,12 @@ function recordReport(store, current, report, dispatchId, { quota, late } = {}) 
     ...(dispatchId && { dispatchId }), ...(late && { late: true }) });
 }
 
+function checkReportCommit(report, task, config) {
+  if (!config.approvals || !task.worktreePath || !hasVerification(report, task)) return null;
+  return verifiedCommit(config, task.worktreePath).then((commit) => { report.verifiedCommit = commit; },
+    () => { report.verifiedCommit = undefined; });
+}
+
 export class Controller {
   constructor(config, store, executor) {
     this.config = config;
@@ -746,11 +747,12 @@ export class Controller {
   drain() { return Promise.all([...this.dispatching.values(), ...this.observing.values()]); }
 
   async tick({ waitForDispatch = true } = {}) {
-    this.store.heartbeat(this.owner);
+    const { store, executor, config, observing, dispatching } = this;
+    store.heartbeat(this.owner);
     if (this.approvals) {
       await this.approvals.execute();
-      for (const task of this.store.list({ requestingApproval: true })) {
-        if (!task.worktreePath || this.store.pausedBy(task)) continue;
+      for (const task of store.list({ requestingApproval: true })) {
+        if (!task.worktreePath || store.pausedBy(task)) continue;
         const mergeTarget = mergeApprovalTarget(task);
         const kind = mergeTarget ? 'merge' : 'handoff';
         if ((!mergeTarget && !approvalRequested(task)) || this.approvals.byTask(task.id, task.version, kind)) continue;
@@ -759,51 +761,51 @@ export class Controller {
           else await this.approvals.prepare(task.id, task.version);
         }
         catch (error) {
-          this.store.change(task.id, (current) => {
+          const detail = fact(error);
+          store.change(task.id, (current) => {
             if (!sameVersion(current, task.version, 'completed')) return false;
-            current.state = 'needs_input';
-            current.detail = fact(error);
-            if (mergeTarget) current.blockedMergeTarget = mergeTarget;
-          }, 'approval_preparation_blocked', { error: fact(error) });
+            Object.assign(current, { state: 'needs_input', detail, ...(mergeTarget && { blockedMergeTarget: mergeTarget }) });
+          }, 'approval_preparation_blocked', { error: detail });
         }
       }
     }
-    this.store.expandPendingPlans();
+    store.expandPendingPlans();
     // Keep receipt recovery in the observation lane so an unavailable Worker cannot block its siblings.
-    if (this.executor.recover) {
-      for (const task of this.store.list({ states: recoverableStates })) {
-        if (!task.run) track(this.observing, task.id, () => this.recover(task));
+    if (executor.recover) {
+      for (const task of store.list({ states: recoverableStates })) {
+        if (!task.run) track(observing, task.id, () => this.recover(task));
       }
-      if (waitForDispatch) await Promise.all(this.observing.values());
+      if (waitForDispatch) await Promise.all(observing.values());
     }
-    const observable = this.store.observationCandidates();
-    let lateSlots = this.config.maxParallel - observable.filter((task) => task.lateReport && this.observing.has(task.id)).length;
+    const observable = store.observationCandidates();
+    let lateSlots = config.maxParallel - observable.filter((task) => task.lateReport && observing.has(task.id)).length;
     for (const task of observable) {
       if (observableStates.includes(task.state)) {
-        track(this.observing, task.id, () => this.observe(task));
+        track(observing, task.id, () => this.observe(task));
       } else if (lateSlots > 0 && task.lateReport && task.state === 'needs_input' &&
           task.version === task.lateReport.run.version && Date.now() >= task.lateReport.checkAfter &&
-          !this.observing.has(task.id)) {
+          !observing.has(task.id)) {
         lateSlots--;
-        track(this.observing, task.id, () => this.recoverLateReport(task));
+        track(observing, task.id, () => this.recoverLateReport(task));
       }
     }
-    if (waitForDispatch) await Promise.all(this.observing.values());
-    const current = this.store.dispatchCandidates();
+    if (waitForDispatch) await Promise.all(observing.values());
+    const current = store.dispatchCandidates();
     const byId = new Map(current.map((task) => [task.id, task]));
     const find = (id) => {
       if (!id) return;
-      if (!byId.has(id)) byId.set(id, this.store.find(id));
+      if (!byId.has(id)) byId.set(id, store.find(id));
       return byId.get(id);
     };
-    const uncertainCount = current.filter((task) =>
-      (activeStates.includes(task.state) && task.state !== 'report_pending') ||
-      (task.state === 'attention' && task.launchUncertain)).length;
-    const slots = Math.max(0, this.config.maxParallel - uncertainCount);
     const workspaceOf = (task) => task.worktreeId ?? find(task.workspaceFrom)?.worktreeId;
-    const occupied = new Set(current.filter((task) => activeStates.includes(task.state) || task.launchUncertain)
-      .map(workspaceOf).filter(Boolean));
-    let launches = [];
+    const occupied = new Set();
+    let slots = config.maxParallel;
+    for (const task of current) {
+      const active = activeStates.includes(task.state);
+      if (active ? task.state !== 'report_pending' : task.state === 'attention' && task.launchUncertain) slots--;
+      if (active || task.launchUncertain) occupied.add(workspaceOf(task));
+    }
+    const launches = [];
     for (const task of current) {
       if (launches.length >= slots) break;
       if (task.state !== 'queued' || task.childIds || task.pausedAt) continue;
@@ -815,27 +817,26 @@ export class Controller {
       if (workspace) occupied.add(workspace);
       launches.push(task);
     }
-    if (this.executor.ensureCoordinator && (!this.bindingChecked || launches.length)) {
+    if (executor.ensureCoordinator && (!this.bindingChecked || launches.length)) {
       try {
-        await this.executor.ensureCoordinator(this.store);
-        if (this.bindingError) this.store.event(null, 'coordinator_ready');
+        await executor.ensureCoordinator(store);
+        if (this.bindingError) store.event(null, 'coordinator_ready');
         this.bindingError = null;
         this.bindingChecked = true;
       } catch (error) {
         const detail = fact(error);
-        if (this.bindingError !== detail) this.store.event(null, 'coordinator_blocked', { code: error.code, detail });
+        if (this.bindingError !== detail) store.event(null, 'coordinator_blocked', { code: error.code, detail });
         this.bindingError = detail;
-        launches = [];
+        launches.length = 0;
       }
     }
     if (launches.length) {
-      const policy = this.store.routingPolicy(this.config.adaptiveRouting);
-      const feedback = policy.mode !== 'disabled'
-        ? this.store.routingFeedback() : {};
-      for (const task of launches) track(this.dispatching, task.id, () => this.route(task, feedback, policy));
+      const policy = store.routingPolicy(config.adaptiveRouting);
+      const feedback = policy.mode !== 'disabled' ? store.routingFeedback() : {};
+      for (const task of launches) track(dispatching, task.id, () => this.route(task, feedback, policy));
     }
     if (waitForDispatch) await this.drain();
-    this.store.settleGroups();
+    store.settleGroups();
   }
 
   async recover(task) {
@@ -863,19 +864,13 @@ export class Controller {
     const { store } = this;
     const config = { ...this.config, adaptiveRouting: policy.mode };
     const claimed = store.change(task.id, (current) => {
-      if (current.state !== 'queued' || store.pausedBy(current)) return false;
-      if (current.dependencies?.some((id) => store.get(id).state !== 'completed')) return false;
+      if (current.state !== 'queued' || store.pausedBy(current) ||
+          current.dependencies?.some((id) => store.get(id).state !== 'completed')) return false;
       if (current.workspaceFrom && !current.worktreeId) {
-        const source = store.get(current.workspaceFrom);
-        if (!source.worktreeId) {
-          current.state = 'needs_input';
-          current.detail = '前置任务没有可复用的工作区。';
-          return;
-        }
-        current.worktreeId = source.worktreeId;
-        current.worktreePath = source.worktreePath;
-      }
-      current.state = 'routing';
+        const { worktreeId, worktreePath } = store.get(current.workspaceFrom);
+        Object.assign(current, worktreeId ? { worktreeId, worktreePath, state: 'routing' }
+          : { state: 'needs_input', detail: '前置任务没有可复用的工作区。' });
+      } else current.state = 'routing';
     }, 'routing', { version: task.version });
     if (claimed?.state !== 'routing') return;
     const blockRouting = (detail, kind) => store.change(task.id, (current) => {
@@ -916,21 +911,20 @@ export class Controller {
     const history = store.history(task.id);
     const sample = reviewSample(claimed, claimed.evidence, history, config.workers);
     const notes = projectNotes(store);
-    const workspaceNotes = notes.map(({ text }) => text);
     let decision;
     try {
       const unavailable = new Set(claimed.failedWorkerIds ?? []);
       const workers = config.workers.filter((item) => !unavailable.has(item.id) && !store.quotaPaused(providerFor(item)));
-      const routingConfig = config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini')
-        ? { ...config, router: null } : config;
-      decision = await decide({ task: claimed, workers, history, evidence: claimed.evidence, feedback,
-        config: routingConfig, workspaceNotes });
+      const args = { task: claimed, workers, history, evidence: claimed.evidence, feedback,
+        config: config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini') ? { ...config, router: null } : config,
+        workspaceNotes: notes.map(({ text }) => text) };
+      decision = await decide(args);
       if (decision.quotaProvider) {
         const provider = decision.quotaProvider;
-        store.pauseQuota(provider, Date.now() + (config.quotaCooldownMs ?? 3600000));
+        this.pauseProvider(provider);
         store.event(task.id, 'router_quota', { provider });
-        decision = await decide({ task: claimed, workers: workers.filter((item) => providerFor(item) !== provider),
-          history, evidence: claimed.evidence, config: { ...config, router: null }, workspaceNotes, feedback });
+        decision = await decide({ ...args, workers: workers.filter((item) => providerFor(item) !== provider),
+          config: { ...config, router: null } });
       }
     } catch (error) {
       blockRouting(fact(error), 'router_error');
@@ -949,14 +943,12 @@ export class Controller {
       if (sample) store.event(task.id, 'routing_sample', { ...sample, version: current.version },
         `routing-sample:${task.id}:${current.version}:${sample.producerAttempt}`);
       if (worker && store.quotaPaused(providerFor(worker))) {
-        current.state = 'queued';
-        current.detail = '模型刚进入额度暂停，本任务会重新选择 Worker。';
+        Object.assign(current, { state: 'queued', detail: '模型刚进入额度暂停，本任务会重新选择 Worker。' });
         return;
       }
       current.detail = decision.reason;
       if (decision.action === 'finish' && hasVerification(current.evidence, current)) {
-        current.state = 'completed';
-        current.result = current.evidence;
+        Object.assign(current, { state: 'completed', result: current.evidence });
       } else if (!worker || decision.action === 'needs_input' || !['dispatch', 'review'].includes(decision.action)) {
         current.state = 'needs_input';
         if (decision.instructions) current.detail = `${decision.reason}\n${decision.instructions}`;
@@ -964,17 +956,11 @@ export class Controller {
         current.state = 'needs_input';
         current.detail = '任务已达到自动执行轮次上限，需要人工查看已有结果。';
       } else {
-        current.state = 'launching';
-        current.phase = decision.phase;
         current.attempt++;
-        current.attemptsThisVersion = (current.attemptsThisVersion ?? 0) + 1;
-        current.runVersion = current.version;
-        current.workerId = worker.id;
-        current.effort = worker.effort;
-        current.model = worker.model;
-        current.launchToken = randomUUID();
-        current.launchUncertain = false;
-        current.launchRequestId = null;
+        Object.assign(current, { state: 'launching', phase: decision.phase,
+          attemptsThisVersion: (current.attemptsThisVersion ?? 0) + 1, runVersion: current.version,
+          workerId: worker.id, effort: worker.effort, model: worker.model,
+          launchToken: randomUUID(), launchUncertain: false, launchRequestId: null });
       }
     }, 'decision', { ...decision, reasoning, version: claimed.version, routingPolicyRevision: policy.revision });
     if (next?.state !== 'launching') return;
@@ -993,23 +979,25 @@ export class Controller {
         if (current.state === 'launching') current.state = 'running';
       }, 'launched', { run, version: next.runVersion, attempt: next.attempt });
     } catch (error) {
+      const detail = fact(error);
+      const uncertain = error.uncertain !== false;
+      const quota = isQuotaError(detail) || isQuotaError(error.code);
       store.change(task.id, (current) => {
-        current.launchUncertain = error.uncertain !== false;
-        current.launchRequestId = current.launchUncertain ? error.requestId ?? null : null;
-        current.detail = fact(error);
-        const quota = isQuotaError(fact(error)) || isQuotaError(error.code);
-        if (quota) store.pauseQuota(providerFor(worker), Date.now() + (config.quotaCooldownMs ?? 3600000));
-        if (current.state === 'cancel_pending' && !current.launchUncertain) current.state = 'cancelled';
-        if (current.state === 'launching') {
-          current.state = current.launchUncertain ? 'attention' : quota || error.bindingRejected ? 'queued' : 'needs_input';
-          if (quota && !current.launchUncertain) current.retryPhase = next.phase;
-          if (error.bindingRejected && current.version === next.runVersion) {
-            current.attemptsThisVersion = Math.max(0, current.attemptsThisVersion - 1);
-            current.retryPhase = next.phase;
-          }
-        }
-      }, 'launch_error', { error: fact(error), code: error.code, requestId: error.requestId, uncertain: error.uncertain !== false });
+        Object.assign(current, { launchUncertain: uncertain, launchRequestId: uncertain ? error.requestId ?? null : null,
+          detail });
+        if (quota) this.pauseProvider(providerFor(worker));
+        if (current.state === 'cancel_pending' && !uncertain) current.state = 'cancelled';
+        if (current.state !== 'launching') return;
+        current.state = uncertain ? 'attention' : quota || error.bindingRejected ? 'queued' : 'needs_input';
+        const restoreAttempt = error.bindingRejected && current.version === next.runVersion;
+        if (restoreAttempt) current.attemptsThisVersion = Math.max(0, current.attemptsThisVersion - 1);
+        if (restoreAttempt || (quota && !uncertain)) current.retryPhase = next.phase;
+      }, 'launch_error', { error: detail, code: error.code, requestId: error.requestId, uncertain });
     }
+  }
+
+  pauseProvider(provider) {
+    this.store.pauseQuota(provider, Date.now() + (this.config.quotaCooldownMs ?? 3600000));
   }
 
   async observe(task) {
@@ -1046,9 +1034,8 @@ export class Controller {
       return;
     }
     const report = normalizeReport(observed.report, task);
-    if (this.approvals && task.worktreePath && hasVerification(report, task)) {
-      report.verifiedCommit = await verifiedCommit(this.config, task.worktreePath).catch(() => undefined);
-    }
+    const verification = checkReportCommit(report, task, this.config);
+    if (verification) await verification;
     const quota = observed.quota === true || isQuotaError(observed.detail) ||
       (report?.outcome !== 'success' && isQuotaError(report?.summary));
     store.change(task.id, (current) => {
@@ -1088,7 +1075,7 @@ export class Controller {
           this.config.workers.some((worker) => worker.id !== task.workerId && worker.enabled !== false &&
             !(current.failedWorkerIds ?? []).includes(worker.id)))) {
         const provider = providerFor(this.config.workers.find((item) => item.id === task.workerId));
-        if (quota) store.pauseQuota(provider, Date.now() + (this.config.quotaCooldownMs ?? 3600000));
+        if (quota) this.pauseProvider(provider);
         else current.failedWorkerIds = [...new Set([...(current.failedWorkerIds ?? []), task.workerId])];
         if (current.version === task.runVersion) current.retryPhase = task.phase;
         current.state = 'queued';
@@ -1110,9 +1097,8 @@ export class Controller {
     const expired = Date.now() >= until;
     const observed = expired ? null : await this.executor.inspect(run).catch(() => null);
     const report = observed?.quota ? null : normalizeReport(observed?.report, task);
-    if (this.approvals && task.worktreePath && hasVerification(report, task)) {
-      report.verifiedCommit = await verifiedCommit(this.config, task.worktreePath).catch(() => undefined);
-    }
+    const verification = checkReportCommit(report, task, this.config);
+    if (verification) await verification;
     this.store.change(task.id, (current) => {
       if (!sameVersion(current, run.version, 'needs_input') || current.attempt !== run.attempt ||
           current.lateReport?.run.dispatchId !== run.dispatchId) return false;

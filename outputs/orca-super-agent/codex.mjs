@@ -12,6 +12,8 @@ const windows = process.platform === 'win32';
 const defaultCodex = windows ? 'codex.exe' : 'codex';
 const gitNullConfig = windows ? 'NUL' : '/dev/null';
 const defaultTimeoutMs = 30 * 60 * 1000;
+const topLevelArgs = ['rev-parse', '--show-toplevel'];
+const reportLimit = 128 * 1024;
 
 function key(value) {
   return createHash('sha256').update(String(value)).digest('hex').slice(0, 24);
@@ -58,11 +60,8 @@ async function git(args, cwd, timeout = 20_000) {
 
 function loadReport(path, run) {
   try {
-    if (statSync(path).size > 128 * 1024) return undefined;
-    return parseWorkerReport(readFileSync(path, 'utf8'), run, { legacy: true, limit: 128 * 1024 });
-  } catch {
-    return undefined;
-  }
+    if (statSync(path).size <= reportLimit) return parseWorkerReport(readFileSync(path, 'utf8'), run, { legacy: true, limit: reportLimit });
+  } catch {}
 }
 
 export class Codex {
@@ -83,7 +82,7 @@ export class Codex {
   }
 
   async projectRoot() {
-    const root = await git(['rev-parse', '--show-toplevel'], this.project);
+    const root = await git(topLevelArgs, this.project);
     if (!samePath(root, this.project)) throw new Error('projectPath must be the root of the Git checkout');
     return root;
   }
@@ -112,12 +111,13 @@ export class Codex {
     if (!directory || !/^[a-f0-9]{24}$/.test(relative(workspaces, directory))) {
       throw new Error('Shared checkout identity could not be verified.');
     }
-    const ready = join(workspaces, basename(directory) + '.json');
+    const workspaceKey = basename(directory);
+    const ready = join(workspaces, workspaceKey + '.json');
     const existing = readJson(ready);
     if (existing) {
-      if (existing.project !== this.project || !existing.taskId || key(existing.taskId) !== basename(directory) ||
+      if (existing.project !== this.project || !existing.taskId || key(existing.taskId) !== workspaceKey ||
           (!task.workspaceFrom && existing.taskId !== task.id) ||
-          !existsSync(join(directory, '.git')) || !samePath(directory, await git(['rev-parse', '--show-toplevel'], directory))) {
+          !existsSync(join(directory, '.git')) || !samePath(directory, await git(topLevelArgs, directory))) {
         throw new Error('Existing task checkout identity could not be verified');
       }
       return { directory, base: existing.base };
@@ -149,9 +149,9 @@ export class Codex {
       throw new Error('Invalid Codex effort setting');
     }
     const identity = { id: task.id, runVersion: task.version, attempt };
-    const runDir = join(this.data, 'runs', runKey(identity.id, identity.runVersion, attempt));
-    const prior = await this.recover(identity);
-    if (prior) return prior;
+    const runDir = this.#runDir(identity);
+    const previous = await this.recover(identity);
+    if (previous) return previous;
 
     const { directory, base } = await this.workspaceFor(task).catch((error) => {
       error.uncertain = false;
@@ -202,8 +202,13 @@ export class Codex {
       ...(worker.effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(worker.effort)] : []), '-'];
   }
 
-  async recover({ id, runVersion, attempt }) {
-    const runDir = join(this.data, 'runs', runKey(id, runVersion, attempt));
+  #runDir({ id, runVersion, attempt }) {
+    return join(this.data, 'runs', runKey(id, runVersion, attempt));
+  }
+
+  async recover(identity) {
+    const { id, runVersion, attempt } = identity;
+    const runDir = this.#runDir(identity);
     const request = readJson(join(runDir, 'request.json'));
     if (!request) return null;
     const receipt = request.receipt;
@@ -217,9 +222,7 @@ export class Codex {
   async inspect(run) {
     const runDir = this.ownedRun(run);
     const finished = readJson(join(runDir, 'result.json'));
-    if (finished?.status === 'terminated-unconfirmed') {
-      return { state: 'unknown', detail: finished.detail };
-    }
+    if (finished?.status === 'terminated-unconfirmed') return { state: 'unknown', detail: finished.detail };
     if (finished?.status === 'cancelled-before-start') {
       return { state: 'exited', stopped: true, detail: finished.detail };
     }
@@ -237,10 +240,9 @@ export class Codex {
     if (started && request && Date.now() < started.time + request.timeout + 30_000) {
       return { state: 'running', detail: 'Waiting for the direct Codex turn.' };
     }
-    if (request && Date.now() < request.time + 30_000) {
-      return { state: 'running', detail: 'Waiting for the direct Codex helper to start.' };
-    }
-    return { state: 'unknown', detail: 'There is no final process receipt. Inspect the run before continuing.' };
+    return request && Date.now() < request.time + 30_000
+      ? { state: 'running', detail: 'Waiting for the direct Codex helper to start.' }
+      : { state: 'unknown', detail: 'There is no final process receipt. Inspect the run before continuing.' };
   }
 
   async send() {
@@ -277,10 +279,7 @@ async function runHelper(runDir) {
   const finish = value => writeJson(result, { ...value, time: Date.now() });
   writeJson(join(runDir, 'started.json'), { time: Date.now() });
   const cancel = join(runDir, 'cancel');
-  if (existsSync(cancel)) {
-    finish({ status: 'cancelled-before-start', detail: 'Cancelled before Codex started.' });
-    return;
-  }
+  if (existsSync(cancel)) return finish({ status: 'cancelled-before-start', detail: 'Cancelled before Codex started.' });
 
   const logs = ['events.jsonl', 'stderr.log'].map(name => openSync(join(runDir, name), 'a'));
   let worker;
