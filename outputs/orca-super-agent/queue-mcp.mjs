@@ -15,6 +15,8 @@ const tool = (name, description, properties, required = Object.keys(properties))
 const tools = [
   tool('submit_task', '向 Super-agent 提交一个任务。可将 SUPER_AGENT_PLAN 加换行及 JSON 计划放入 goal，服务端会一次性建立总任务和子任务。', { goal: brief, requiresGitHub }, ['goal']),
   tool('task_status', '查看一个已有任务或列出近期任务。', { taskId }, []),
+  tool('task_handoff', '读取任务当前版本的交接记录、成果引用和项目决定。', { taskId }),
+  tool('project_memory', '读取项目决定及其来源记录。', {}),
   tool('update_task', '修改已有任务的要求并生成新版本。回答 Worker 的现有问题请用 answer_task。', { taskId, instruction: brief, requiresGitHub }, ['taskId', 'instruction']),
   tool('answer_task', '提交用户对当前问题的答复。先查 task_status 获取问题编号和任务版本。保留原工作区与验收条件。',
     { taskId, version: { type: 'integer', minimum: 1 }, questionId: { type: 'string', pattern: '^v[0-9]+-r[0-9]+$' },
@@ -24,7 +26,8 @@ const tools = [
   tool('resume_task', '解除用户暂停。已暂停子任务的独立暂停和前置依赖仍有效。', { taskId }),
 ];
 const operations = { submit_task: 'submit', update_task: 'update', answer_task: 'answer',
-  pause_task: 'pause', resume_task: 'unpause', cancel_task: 'cancel' };
+  pause_task: 'pause', resume_task: 'unpause', cancel_task: 'cancel',
+  task_handoff: 'handoff', project_memory: 'memory' };
 
 function summary(task, store, includeChildren = true) {
   return {
@@ -62,7 +65,7 @@ function call(name, args) {
     }
     const result = taskCommand(store, config, operations[name], { ...args, id: args.taskId,
       text: args.goal ?? args.instruction ?? args.answer });
-    return name === 'answer_task' ? result : summary(result, store);
+    return ['answer_task', 'task_handoff', 'project_memory'].includes(name) ? result : summary(result, store);
   });
 }
 

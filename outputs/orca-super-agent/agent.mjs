@@ -34,6 +34,8 @@ const help = `本地 Orca Super-agent
   node agent.mjs answer A-001 1 v1-r2 "答复"  回答当前问题，沿用任务版本
   node agent.mjs note "项目通用决定"      后续派工时提供给 Router 与 Worker
   node agent.mjs status [A-001]           查看任务、结果及工作区
+  node agent.mjs handoff A-001            查看当前版本的交接记录
+  node agent.mjs memory                  查看项目决定及记录时间
   node agent.mjs log [A-001]              查看决策与环境事件
   node agent.mjs cancel A-001             请求取消并等待停止确认
   node agent.mjs pause A-001              暂停后续派工，保留当前轮结果
@@ -307,6 +309,8 @@ export async function main(args = process.argv.slice(2)) {
       print(receipt);
     }
     else if (command === 'note') note(words.join(' '));
+    else if (command === 'handoff') print(apply('handoff', { id: id() }));
+    else if (command === 'memory') print(apply('memory', {}));
     else if (command === 'status') {
       if (words[0]) display(store.get(id()), true);
       else if (values.json) print(store.list());

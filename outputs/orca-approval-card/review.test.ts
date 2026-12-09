@@ -3,6 +3,27 @@ import { test } from 'node:test';
 import { mockHost, mount } from 'orca/testing';
 import * as review from './src/review';
 
+test('交接记录按需读取并绑定任务版本', async (t) => {
+  const item = { id: 'A-004.1', version: 2, title: '数据核验', detail: '需要复查。' };
+  const requests: unknown[] = [];
+  const panel = await mount(review, { host: mockHost({ requests: {
+    'approvals.list': () => ({ project: 'fixture', approvals: [], reviews: [], blocked: [item] }),
+    'approvals.handoff': (input: unknown) => {
+      requests.push(input);
+      return { artifacts: [{ path: 'proof.csv', attempt: 1 }], reports: [] };
+    },
+  } }) });
+  t.after(() => panel.unmount());
+  assert.deepEqual(requests, []);
+  await panel.press({ type: 'Button', text: '看交接记录' });
+  assert.deepEqual(requests, [{ id: item.id, version: item.version }]);
+  assert.ok(panel.find({ type: 'Text', text: /proof\.csv/ }));
+  item.version = 3;
+  await panel.press({ type: 'Button', text: '刷新' });
+  assert.equal(panel.find({ type: 'Text', text: /proof\.csv/ }), null);
+  assert.deepEqual(panel.errors, []);
+});
+
 test('补充要求显示校验与提交结果，并保留失败时的输入', async (t) => {
   const item = { id: 'A-001.1', version: 3, title: '更新样例页面', detail: '需要确认要求。', recoverable: true };
   const expected = { id: item.id, version: item.version, text: '使用隔离环境核验。' };

@@ -18,6 +18,7 @@ async function main() {
       }
       return board;
     }
+    if (operation === 'handoff') return taskCommand(store, config, 'handoff', input);
     if (!config.approvals) throw new Error('此项目尚未启用审批。');
     if (operation === 'unpause') {
       if (typeof input.pausedAt !== 'string' || !input.pausedAt) throw new Error('请刷新暂停卡。');

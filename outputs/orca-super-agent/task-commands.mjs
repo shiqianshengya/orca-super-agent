@@ -1,4 +1,5 @@
 import { Approvals } from './approvals.mjs';
+import { handoffFor, projectNotes } from './handoff.mjs';
 
 export function taskCommand(store, config, operation, input = {}) {
   const { id, version, text } = input;
@@ -9,6 +10,12 @@ export function taskCommand(store, config, operation, input = {}) {
     case 'unpause': return store.setPaused(id, false, input.expected);
     case 'cancel': return store.cancel(id) ?? store.get(id);
     case 'answer': return store.answer(id, input);
+    case 'memory': return projectNotes(store, 40);
+    case 'handoff': {
+      const task = store.get(id);
+      if (version !== undefined && task.version !== version) throw new Error('任务版本已变化，请刷新后查看交接。');
+      return handoffFor(store, task);
+    }
     case 'continueBlocked': {
       const instruction = typeof text === 'string' ? text.trim() : '';
       if (!instruction || instruction.length > 1200) throw new Error('请提供 1 至 1200 个字符的补充内容。');
