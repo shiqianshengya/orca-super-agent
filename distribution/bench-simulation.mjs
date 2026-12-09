@@ -142,12 +142,25 @@ async function exercise(limit, contention, implementation) {
 }
 
 const reference = process.argv[2] && await import(pathToFileURL(resolve(process.argv[2])));
-const current = { Store, Controller };
+const repeat = Number(process.argv[3] ?? '1');
+assert.ok(Number.isSafeInteger(repeat) && repeat >= 1 && repeat <= 9, 'Pass a sample count from 1 to 9.');
+const implementations = { ...(reference && { baseline: reference }), current: { Store, Controller } };
 const results = [];
 for (const contention of [false, true]) {
   for (const limit of [10, 30, 100]) {
-    const baseline = reference && await exercise(limit, contention, reference);
-    results.push({ baseline, current: await exercise(limit, contention, current) });
+    const samples = Object.fromEntries(Object.keys(implementations).map((name) => [name, []]));
+    for (let i = 0; i < repeat; i++) {
+      const versions = Object.entries(implementations);
+      for (const [name, implementation] of (i % 2 ? versions.reverse() : versions)) {
+        samples[name].push(await exercise(limit, contention, implementation));
+      }
+    }
+    const metrics = ['throughputTasksPerSec', 'queueP95ms', 'completionP95ms'];
+    const medians = Object.fromEntries(Object.entries(samples).map(([name, observations]) => [
+      name, { ...observations[0], ...Object.fromEntries(metrics.map((metric) =>
+        [metric, percentile(observations.map((observation) => observation[metric]), 0.5)])) },
+    ]));
+    results.push({ ...medians, ...(repeat > 1 && { samples }) });
   }
 }
-console.log(JSON.stringify({ workload, archived: 5000, results }, null, 2));
+console.log(JSON.stringify({ workload, archived: 5000, ...(repeat > 1 && { repeat }), results }, null, 2));

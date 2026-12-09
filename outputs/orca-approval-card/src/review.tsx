@@ -1,4 +1,4 @@
-import { atom, Badge, Button, Card, EmptyState, Heading, plugin, read, Row, Select, set, Stack, Text, Textarea, type PanelContext } from 'orca';
+import { atom, Badge, Button, Card, EmptyState, Heading, Input, plugin, read, Row, Select, set, Stack, Text, Textarea, type PanelContext } from 'orca';
 
 type Item = {
   id: string; version: number; title: string; detail: string; worktree?: string; summary?: string;
@@ -11,8 +11,12 @@ type Item = {
   card?: { id: string; status: string; kind: 'handoff' | 'merge'; target: string; source: string;
     expected?: string; method?: string; description?: string };
 };
-type Board = { project: string; approvals: Item[]; reviews: Item[]; blocked: Item[]; accepted?: Item[]; dispatcherSetup?: string };
 type Tab = 'approvals' | 'reviews' | 'blocked';
+type Selection = { section?: Tab; page: number; query: string };
+type Board = Record<Tab, Item[]> & {
+  project: string; accepted?: Item[]; dispatcherSetup?: string;
+  pagination?: Selection & { counts: Record<Tab, number>; pages: Record<Tab, number> };
+};
 type DraftMode = 'resume' | 'single' | 'all';
 type Draft = { id: string; version: number; mode: DraftMode; text: string; childId: string; error: string; questionId?: string };
 type Handoff = { artifacts: { path: string; attempt: number }[];
@@ -20,7 +24,8 @@ type Handoff = { artifacts: { path: string; attempt: number }[];
   sourceHandoff?: { from: string; taskId: string; version: number } };
 type ActionResult = { status?: string; id?: string; waiting?: string[]; reopened?: string[]; duplicate?: boolean };
 const board = atom<Board | null>(null);
-const tab = atom<Tab>('approvals');
+const selection = atom<Selection>({ page: 0, query: '' });
+const filter = atom('');
 const message = atom('');
 const busy = atom(false);
 const opened = atom('');
@@ -80,14 +85,33 @@ function actionMessage(operation: string, result: ActionResult, done: string) {
 
 async function loadBoard() {
   try {
-    const value = await plugin.request('approvals.list', {}) as Board;
-    if (!read(board)) set(tab, value.approvals.length ? 'approvals' : value.reviews.length ? 'reviews' : 'blocked');
-    set(board, value);
+    for (;;) {
+      const requested = read(selection);
+      const value = await plugin.request('approvals.list', requested) as Board;
+      if (requested !== read(selection)) continue;
+      const section = value.pagination?.section ?? requested.section ??
+        (value.approvals.length ? 'approvals' : value.reviews.length ? 'reviews' : 'blocked');
+      const page = value.pagination?.page ?? requested.page;
+      if (section !== requested.section || page !== requested.page) set(selection, { ...requested, section, page });
+      set(board, value);
+      return;
+    }
   } catch (error) { set(message, errorText(error)); }
 }
 
 function refresh() {
   return pendingRefresh ??= loadBoard().finally(() => { pendingRefresh = undefined; });
+}
+
+function shows(data: Board | null, { section, page, query }: Selection) {
+  const paging = data?.pagination;
+  return data && (!paging || (paging.query === query && page === (paging.section === section ? paging.page : 0)));
+}
+
+function navigate(change: Partial<Selection>) {
+  const next = { ...read(selection), ...change };
+  set(selection, next);
+  if (!shows(read(board), next)) return refresh();
 }
 
 async function act(operation: string, data: Record<string, unknown>, done = '') {
@@ -251,9 +275,15 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
 
 export default function Panel() {
   const data = read(board);
-  const current = read(tab);
+  const view = read(selection);
+  const { section: current = 'approvals', page, query } = view;
   const section = tabs.find(({ id }) => id === current)!;
-  const selected = data?.[current] ?? [];
+  const rows = data?.[current] ?? [];
+  const paging = data?.pagination;
+  const ready = shows(data, view);
+  const pages = paging?.pages[current] ?? 1;
+  const count = (id: Tab) => paging?.counts[id] ?? data?.[id].length ?? 0;
+  const search = () => navigate({ page: 0, query: read(filter).trim().toLowerCase() });
   return (
     <Stack gap="md">
       <Row justify="between" align="center">
@@ -264,15 +294,25 @@ export default function Panel() {
       {data?.dispatcherSetup ? <Text size="sm">在 Orca 左侧新建「{data.dispatcherSetup}」，选择代理后确认。队列会自动连接。</Text> : null}
       <Row gap="xs" wrap>
         {tabs.map(({ id, title }) => <Button key={id} variant={current === id ? 'solid' : 'ghost'}
-          onPress={() => { set(tab, id); resetSelection(); }}>{title} {data?.[id].length ?? 0}</Button>)}
+          onPress={() => { resetSelection(); return navigate({ section: id, page: 0 }); }}>{title} {count(id)}</Button>)}
       </Row>
+      {pages > 1 || query ? <Row gap="xs" wrap>
+        <Input label="任务编号或标题" type="search" value={read(filter)} maxLength={120}
+          onChange={(value) => set(filter, value)} onSubmit={search} />
+        <Button variant="ghost" onPress={search}>查找</Button>
+      </Row> : null}
       {read(message) ? <Text size="sm">{read(message)}</Text> : null}
-      {!data ? <Text muted>正在连接任务队列</Text> : selected.length === 0 ? (
-        <EmptyState title={section.empty} />
-      ) : selected.map((item) => <TaskCard key={item.id} item={item} section={current} />)}
-      {current === 'reviews' && data?.accepted?.length ? <Button variant="ghost"
+      {ready && pages > 1 ? <Row align="center" justify="between">
+        <Button variant="ghost" disabled={page === 0} onPress={() => navigate({ page: page - 1 })}>上一页</Button>
+        <Text size="xs" muted>{page + 1} / {pages}</Text>
+        <Button variant="ghost" disabled={page + 1 === pages} onPress={() => navigate({ page: page + 1 })}>下一页</Button>
+      </Row> : null}
+      {!ready ? <Text muted>正在加载任务</Text> : rows.length === 0 ? (
+        <EmptyState title={query ? '没有匹配的任务' : section.empty} />
+      ) : rows.map((item) => <TaskCard key={item.id} item={item} section={current} />)}
+      {ready && current === 'reviews' && data?.accepted?.length ? <Button variant="ghost"
         onPress={() => set(showAccepted, !read(showAccepted))}>{read(showAccepted) ? '收起已验收成果' : '查看已验收成果'} {data.accepted.length}</Button> : null}
-      {current === 'reviews' && read(showAccepted) ? data?.accepted?.map((item) =>
+      {ready && current === 'reviews' && read(showAccepted) ? data?.accepted?.map((item) =>
         <TaskCard key={item.id} item={item} section="reviews" accepted />) : null}
     </Stack>
   );

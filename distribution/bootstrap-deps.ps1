@@ -48,12 +48,13 @@ function Test-NodeVersion([string]$Node) {
 }
 
 function Require-InstalledDependency([string]$Key, [string]$Executable, [string[]]$Candidates,
-    [string[]]$InstallerArguments = @(), [scriptblock]$Accept = {param($Path) [bool]$Path}) {
+    [string[]]$InstallerArguments = @(), [scriptblock]$Accept = {param($Path) [bool]$Path},
+    [string[]]$AfterInstall = $Candidates, [string]$MissingMessage = "安装后未找到可用的 $Executable。") {
     $path = Find-InstalledExecutable $Executable $Candidates
     if (& $Accept $path) { return $path }
     Install-BundledDependency $Key $InstallerArguments
-    $path = Find-InstalledExecutable $Executable $Candidates
-    if (!(& $Accept $path)) { throw "安装后未找到可用的 $Executable。" }
+    $path = Find-InstalledExecutable $Executable $AfterInstall
+    if (!(& $Accept $path)) { throw $MissingMessage }
     return $path
 }
 
@@ -69,12 +70,9 @@ function Initialize-Dependencies([string]$SelectedOrca) {
     $programs = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
     $defaultOrca = Join-Path $env:LOCALAPPDATA 'Programs\orca\resources\bin\orca.exe'
     if ($SelectedOrca -and !(Test-Path -LiteralPath $SelectedOrca -PathType Leaf)) { throw "找不到指定的 Orca CLI：$SelectedOrca" }
-    $orca = Find-InstalledExecutable 'orca.exe' @($SelectedOrca, $env:ORCA_CLI_COMMAND, $defaultOrca)
-    if (!$orca) {
-        Install-BundledDependency 'orca' @('/S')
-        $orca = Find-InstalledExecutable 'orca.exe' @($defaultOrca, (Join-Path $programs 'orca\resources\bin\orca.exe'))
-    }
-    if (!$orca) { throw 'Orca 安装后未找到 CLI。请用 -OrcaPath 指定 resources\bin\orca.exe。' }
+    $orca = Require-InstalledDependency 'orca' 'orca.exe' @($SelectedOrca, $env:ORCA_CLI_COMMAND, $defaultOrca) @('/S') `
+        -AfterInstall @($defaultOrca, (Join-Path $programs 'orca\resources\bin\orca.exe')) `
+        -MissingMessage 'Orca 安装后未找到 CLI。请用 -OrcaPath 指定 resources\bin\orca.exe。'
 
     $nodeCandidates = @((Join-Path $programs 'nodejs\node.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe'))
     $node = Require-InstalledDependency 'node' 'node.exe' $nodeCandidates -Accept ${function:Test-NodeVersion}

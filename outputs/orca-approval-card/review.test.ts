@@ -132,3 +132,39 @@ test('返工保留子任务选择和错误，刷新后阻止提交旧版本', as
   assert.ok(panel.find({ type: 'Text', text: 'A-001 的全部 2 个子任务已重新排队，按原依赖执行。' }));
   assert.deepEqual(panel.errors, []);
 });
+
+test('可换页并查找末尾任务，答复沿用该任务的版本和问题编号', async (t) => {
+  const items = Array.from({ length: 25 }, (_, index) => ({
+    id: `A-${index + 101}`, version: 3, title: `隔离任务 ${index + 1}`, detail: '', recoverable: true,
+    question: { id: 'v3-r2', text: '本轮用哪个隔离环境？' },
+  }));
+  const requests: unknown[] = [];
+  const panel = await mount(review, { host: mockHost({ requests: {
+    'approvals.list': ({ page, query }: { page: number; query: string }) => {
+      const matches = items.filter(({ id }) => id.toLowerCase().includes(query));
+      return {
+        project: 'fixture', approvals: [], reviews: [], blocked: matches.slice(page * 24, (page + 1) * 24),
+        pagination: { section: 'blocked', page, query, counts: { approvals: 0, reviews: 0, blocked: items.length },
+          pages: { approvals: 1, reviews: 1, blocked: Math.ceil(matches.length / 24) } },
+      };
+    },
+    'approvals.answer': (input: unknown) => { requests.push(input); return { id: items.at(-1)?.id }; },
+  } }) });
+  t.after(() => panel.unmount());
+  const press = (text: string) => panel.press({ type: 'Button', text });
+  const lastBadge = { type: 'Badge', text: 'A-125' };
+  assert.equal(panel.findAll({ type: 'Card' }).length, 24);
+  assert.equal(panel.find(lastBadge), null);
+  await press('下一页');
+  assert.ok(panel.find(lastBadge));
+  await press('上一页');
+  await panel.type({ type: 'Input', label: '任务编号或标题' }, 'a-125');
+  await press('查找');
+  assert.equal(panel.findAll({ type: 'Card' }).length, 1);
+  assert.ok(panel.find(lastBadge));
+  await press('回答问题');
+  await panel.type({ type: 'Textarea', label: '问题答复' }, '沿用隔离环境。');
+  await press('提交并继续');
+  assert.deepEqual(requests, [{ id: 'A-125', version: 3, questionId: 'v3-r2', text: '沿用隔离环境。' }]);
+  assert.deepEqual(panel.errors, []);
+});

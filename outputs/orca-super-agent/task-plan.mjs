@@ -8,8 +8,10 @@ function bounded(value, max, label) {
 
 export function parseTaskPlan(input) {
   const normalized = input.replace(/^SUPER_AGENT_PLAN\r\n/, prefix);
-  if (!normalized.startsWith(prefix)) return null;
-  const value = JSON.parse(normalized.slice(prefix.length));
+  return normalized.startsWith(prefix) ? normalizeTaskPlan(JSON.parse(normalized.slice(prefix.length))) : null;
+}
+
+function normalizeTaskPlan(value) {
   const goal = bounded(value?.goal, 5000, '总任务目标');
   const constraints = value.constraints === undefined || value.constraints === ''
     ? '' : bounded(value.constraints, 1800, '共同约束');
@@ -17,21 +19,17 @@ export function parseTaskPlan(input) {
     throw new Error('计划需要 2 到 6 个子任务。');
   }
   const tasks = value.tasks.map((child) => {
-    if (!keyPattern.test(child?.key ?? '') || typeof child.readOnly !== 'boolean' ||
-        !['low', 'medium', 'high'].includes(child.intensity) ||
-        !Array.isArray(child.acceptance) || !child.acceptance.length || child.acceptance.length > 6 ||
-        !Array.isArray(child.dependsOn) || child.dependsOn.some((key) => typeof key !== 'string') ||
-        (child.workspaceFrom !== undefined && !child.dependsOn.includes(child.workspaceFrom))) {
+    const { key, goal, readOnly, intensity, workspaceFrom, dependsOn, acceptance } = child ?? {};
+    if (!keyPattern.test(key ?? '') || typeof readOnly !== 'boolean' || !['low', 'medium', 'high'].includes(intensity) ||
+        !Array.isArray(acceptance) || !acceptance.length || acceptance.length > 6 ||
+        !Array.isArray(dependsOn) || dependsOn.some((key) => typeof key !== 'string') ||
+        (workspaceFrom !== undefined && !dependsOn.includes(workspaceFrom))) {
       throw new Error('子任务需要有效的编号、读写范围、强度、前置项和验收条件。');
     }
     return {
-      key: child.key,
-      goal: bounded(child.goal, 2500, '子任务目标'),
-      readOnly: child.readOnly,
-      intensity: child.intensity,
-      workspaceFrom: child.workspaceFrom,
-      dependsOn: [...new Set(child.dependsOn)],
-      acceptance: child.acceptance.map((check, index) => ({ id: `C${index + 1}`, text: bounded(check, 450, '验收条件') })),
+      key, goal: bounded(goal, 2500, '子任务目标'), readOnly, intensity, workspaceFrom,
+      dependsOn: [...new Set(dependsOn)],
+      acceptance: acceptance.map((check, index) => ({ id: `C${index + 1}`, text: bounded(check, 450, '验收条件') })),
     };
   });
   const byKey = new Map(tasks.map((task) => [task.key, task]));
@@ -55,31 +53,27 @@ export function inferTaskPlan(input) {
   const checks = [...sections[3].matchAll(/^\s*[-*]\s+(.+)$/gm)].map((item) => item[1].trim());
   if (items.length < 2 || items.length > 6 || items.length !== checks.length ||
       items.some((item) => item.length > 900) || checks.some((check) => check.length > 450) || sections[2].length > 1800) return null;
-  const earlier = [];
   const tasks = items.map((goal, i) => {
-    const key = `step-${i + 1}`;
     const readOnly = /^(?:最终|给出|检查|核对|核实|查验|确认|读取|审查|验证|在.*(?:中找到|读取))/.test(goal) &&
       !/新增|写入|修改|实现|删除|提交代码/.test(goal);
-    const dependsOn = earlier.length && /^(?:最终|汇总|随后|再根据|根据前|依赖前|在.{0,20}完成后)/.test(goal)
-      ? [...earlier] : [];
-    earlier.push(key);
-    return { key, goal, readOnly, intensity: 'low', acceptance: [checks[i]], dependsOn };
+    const dependsOn = /^(?:最终|汇总|随后|再根据|根据前|依赖前|在.{0,20}完成后)/.test(goal)
+      ? Array.from({ length: i }, (_, earlier) => `step-${earlier + 1}`) : [];
+    return { key: `step-${i + 1}`, goal, readOnly, intensity: 'low', acceptance: [checks[i]], dependsOn };
   });
   if (tasks.filter((item) => !item.readOnly).length > 1) return null;
   // Only independently scoped steps and an optional final report are inferred here.
-  return parseTaskPlan(prefix + JSON.stringify({ goal: input.split(/\r?\n/, 1)[0], constraints: sections[2].trim(), tasks }));
+  return normalizeTaskPlan({ goal: input.split(/\r?\n/, 1)[0], constraints: sections[2].trim(), tasks });
 }
 
 export function effortFor(worker, task, decision, history) {
   if (!worker.effortLevels) return { effort: worker.effort, reason: '使用该 Worker 的固定档位' };
-  const reports = history.filter(({ kind, payload }) => kind === 'worker_report' && payload.version === task.version && !payload.quota)
-    .map(({ payload }) => payload);
-  const latest = reports.at(-1);
+  const reports = history.filter(({ kind, payload }) => kind === 'worker_report' && payload.version === task.version && !payload.quota);
+  const latest = reports.at(-1)?.payload;
   const failedChecks = latest?.checks?.some((check) => check.status === 'failed' && check.details?.trim());
   const difficult = task.intensity === 'high' || decision.routing?.signals?.some(({ signal }) => signal === 'complexity');
   const failedWithEvidence = latest && !latest.question &&
     (failedChecks || (latest.outcome === 'failed' && latest.files?.length > 0));
-  const level = failedWithEvidence && (difficult || latest.effort === 'high' || reports.filter((report) => report.outcome === 'failed').length >= 2)
+  const level = failedWithEvidence && (difficult || latest.effort === 'high' || reports.filter(({ payload }) => payload.outcome === 'failed').length >= 2)
     ? 'hard' : difficult || failedWithEvidence ? 'complex' : 'routine';
   return {
     effort: worker.effortLevels[level] ?? worker.effort,

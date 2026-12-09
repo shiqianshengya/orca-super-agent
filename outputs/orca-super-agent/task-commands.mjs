@@ -24,7 +24,7 @@ export function taskCommand(store, config, operation, input = {}) {
       return { id: store.update(id, instruction, { expected }).id };
     }
   }
-  if (operation === 'listApprovals') return new Approvals(store, config).snapshot();
+  if (operation === 'listApprovals') return new Approvals(store, config).snapshot(input);
   if (!config.approvals) throw new Error('此项目尚未启用审批。');
   const approvals = new Approvals(store, config);
   switch (operation) {
