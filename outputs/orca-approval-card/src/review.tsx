@@ -15,12 +15,15 @@ type Board = { project: string; approvals: Item[]; reviews: Item[]; blocked: Ite
 type Tab = 'approvals' | 'reviews' | 'blocked';
 type DraftMode = 'resume' | 'single' | 'all';
 type Draft = { id: string; version: number; mode: DraftMode; text: string; childId: string; error: string; questionId?: string };
+type Handoff = { artifacts: { path: string; attempt: number }[];
+  reports: { seq: number; attempt: number; summary?: string; verificationPassed: boolean }[] };
 type ActionResult = { status?: string; id?: string; waiting?: string[]; reopened?: string[]; duplicate?: boolean };
 const board = atom<Board | null>(null);
 const tab = atom<Tab>('approvals');
 const message = atom('');
 const busy = atom(false);
 const opened = atom('');
+const handoff = atom<{ key: string; data?: Handoff; error?: string } | null>(null);
 const draft = atom<Draft | null>(null);
 const targetBranch = atom('');
 const showAccepted = atom(false);
@@ -40,8 +43,22 @@ const actionMessages: Record<string, string> = {
 
 function resetSelection() {
   set(opened, '');
+  set(handoff, null);
   set(draft, null);
   set(targetBranch, '');
+}
+
+async function toggleHandoff(item: Item) {
+  const key = `${item.id}:${item.version}`;
+  if (read(handoff)?.key === key) { set(handoff, null); return; }
+  const request = { key };
+  set(handoff, request);
+  try {
+    const data = await plugin.request('approvals.handoff', { id: item.id, version: item.version }) as Handoff;
+    if (read(handoff) === request) set(handoff, { key, data });
+  } catch (error) {
+    if (read(handoff) === request) set(handoff, { key, error: errorText(error) });
+  }
 }
 
 function toggleDraft(item: Item, mode: DraftMode) {
@@ -78,6 +95,7 @@ async function act(operation: string, data: Record<string, unknown>, done = '') 
   try {
     const result = await plugin.request('approvals.' + operation, data) as ActionResult;
     set(opened, '');
+    set(handoff, null);
     if (['resume', 'answer', 'rework'].includes(operation)) set(draft, null);
     set(message, actionMessage(operation, result, done));
     // An in-flight refresh may have read the queue before this action committed.
@@ -153,6 +171,8 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
   const merging = card?.kind === 'merge';
   const current = read(draft);
   const form = current?.id === item.id ? current : null;
+  const loaded = read(handoff);
+  const record = loaded?.key === `${item.id}:${item.version}` ? loaded : null;
   return (
     <Card title={item.title}>
       <Stack gap="sm">
@@ -195,6 +215,19 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
           {item.recoverable ? <Button variant="ghost" disabled={waiting} onPress={() => toggleDraft(item, 'resume')}>
             {form?.mode === 'resume' ? '收起' : item.question ? '回答问题' : '补充要求'}
           </Button> : null}
+        </Stack> : null}
+        {section !== 'approvals' ? <Stack gap="xs">
+          <Button variant="ghost" onPress={() => toggleHandoff(item)}>{record ? '收起交接记录' : '看交接记录'}</Button>
+          {record?.error ? <Text size="sm">{record.error}</Text> : null}
+          {record && !record.data && !record.error ? <Text size="sm">正在读取交接记录…</Text> : null}
+          {record?.data && !record.data.reports.length && !record.data.artifacts.length
+            ? <Text size="sm">本版本暂无 Worker 报告。</Text> : null}
+          {record?.data?.reports.map((report) => <Text key={report.seq} size="sm">
+            第 {report.attempt} 轮 · {report.verificationPassed ? '复核通过' : 'Worker 报告'} · {report.summary}
+          </Text>)}
+          {record?.data?.artifacts.map(({ path, attempt }) => <Text key={path} size="xs" muted>
+            {path} · 第 {attempt} 轮
+          </Text>)}
         </Stack> : null}
         {form && (section === 'reviews' ? !accepted : section === 'blocked' && item.recoverable)
           ? <DraftForm item={item} value={form} /> : null}

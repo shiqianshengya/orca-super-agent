@@ -117,6 +117,12 @@ test('A-002.3 keeps verification evidence through cross-entry answers, restart a
   const question = mcp('task_status', { taskId: id }).tasks[0].question;
   assert.deepEqual(question, { id: 'v1-r2', text: questionText, phase: 'verify' });
   assert.deepEqual(panel('list').result.blocked.find((item) => item.id === id).question, question);
+  const handoff = mcp('task_handoff', { taskId: id });
+  assert.deepEqual(cli('handoff', id), handoff);
+  assert.deepEqual(panel('handoff', { id, version: 1 }).result, handoff);
+  assert.deepEqual(handoff.artifacts.map(({ path, attempt }) => [path, attempt]), [['static-check.txt', 2]]);
+  assert.deepEqual(handoff.acceptance, standard);
+  assert.equal(panel('handoff', { id, version: 2 }).ok, false);
   assert.equal(panel('resume', { id, version: 1, text: answerText }).ok, false);
   const payload = { id, version: 1, questionId: question.id, text: answerText };
   assert.deepEqual(panel('answer', payload), { ok: true, result: { id, version: 1, questionId: question.id, duplicate: false } });

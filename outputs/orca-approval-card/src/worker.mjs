@@ -10,7 +10,7 @@ export default function activate(orca) {
     const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
     env[key] = [dirname(binding.git), env[key]].filter(Boolean).join(delimiter);
   }
-  for (const operation of ['list', 'decide', 'review', 'prepare', 'prepareMerge', 'resume', 'answer', 'rework', 'unpause']) {
+  for (const operation of ['list', 'handoff', 'decide', 'review', 'prepare', 'prepareMerge', 'resume', 'answer', 'rework', 'unpause']) {
     orca.panels.handle('approvals.' + operation, async (input, { signal }) => {
       const serialized = JSON.stringify(input ?? {});
       if (serialized.length > 4200) throw new Error('输入过长。');
