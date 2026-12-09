@@ -6,29 +6,29 @@ import { taskCommand } from './task-commands.mjs';
 import { taskQuestion } from './worker-report.mjs';
 
 const target = process.argv[2];
-const taskId = { type: 'string', pattern: '^A-[0-9]+(?:\\.[0-9]+)?$' };
+const taskIdPattern = /^A-[0-9]+(?:\.[0-9]+)?$/i;
+const taskId = { type: 'string', pattern: taskIdPattern.source };
 const brief = { type: 'string', minLength: 1, maxLength: 12000 };
 const requiresGitHub = { type: 'boolean', description: '仅在当前用户请求规划了需要 GitHub 仓库的具体交付时设为 true，例如要求建仓或交付 PR。仅提到 GitHub 或纯本地工作时省略。' };
-const tool = (name, description, properties, required = Object.keys(properties)) => ({
-  name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
+const tool = (operation, description, properties, { required = Object.keys(properties), raw = false } = {}) => ({
+  operation, raw, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
-const tools = [
-  tool('submit_task', '提交任务。多子任务时 goal 使用 SUPER_AGENT_PLAN 加换行及 JSON。重试沿用同一个 requestId 和原内容。',
-    { goal: brief, requiresGitHub, requestId: { type: 'string', pattern: '^[A-Za-z0-9:_-]{8,100}$' } }, ['goal']),
-  tool('task_status', '查看一个已有任务或列出近期任务。', { taskId }, []),
-  tool('task_handoff', '读取任务当前版本的交接记录、成果引用和项目决定。', { taskId }),
-  tool('project_memory', '读取项目决定及其来源记录。', {}),
-  tool('update_task', '修改已有任务的要求并生成新版本。回答 Worker 的现有问题请用 answer_task。', { taskId, instruction: brief, requiresGitHub }, ['taskId', 'instruction']),
-  tool('answer_task', '提交用户对当前问题的答复。先查 task_status 获取问题编号和任务版本。保留原工作区与验收条件。',
+const commands = {
+  submit_task: tool('submit', '提交任务。多子任务时 goal 使用 SUPER_AGENT_PLAN 加换行及 JSON。重试沿用同一个 requestId 和原内容。',
+    { goal: brief, requiresGitHub, requestId: { type: 'string', pattern: '^[A-Za-z0-9:_-]{8,100}$' } }, { required: ['goal'] }),
+  task_status: tool('status', '查看一个已有任务或列出近期任务。', { taskId }, { required: [] }),
+  task_handoff: tool('handoff', '读取任务当前版本的交接记录、成果引用和项目决定。', { taskId }, { raw: true }),
+  project_memory: tool('memory', '读取项目决定及其来源记录。', {}, { raw: true }),
+  update_task: tool('update', '修改已有任务的要求并生成新版本。回答 Worker 的现有问题请用 answer_task。',
+    { taskId, instruction: brief, requiresGitHub }, { required: ['taskId', 'instruction'] }),
+  answer_task: tool('answer', '提交用户对当前问题的答复。先查 task_status 获取问题编号和任务版本。保留原工作区与验收条件。',
     { taskId, version: { type: 'integer', minimum: 1 }, questionId: { type: 'string', pattern: '^v[0-9]+-r[0-9]+$' },
-      answer: { ...brief, maxLength: 1200 } }),
-  tool('cancel_task', '请求取消现有任务。可能仍在等待实际停止确认。', { taskId }),
-  tool('pause_task', '暂停任务及其子任务的新派工。已启动的当前轮仍会结束并保存回执。', { taskId }),
-  tool('resume_task', '解除用户暂停。已暂停子任务的独立暂停和前置依赖仍有效。', { taskId }),
-];
-const operations = { submit_task: 'submit', update_task: 'update', answer_task: 'answer',
-  pause_task: 'pause', resume_task: 'unpause', cancel_task: 'cancel',
-  task_handoff: 'handoff', project_memory: 'memory' };
+      answer: { ...brief, maxLength: 1200 } }, { raw: true }),
+  cancel_task: tool('cancel', '请求取消现有任务。可能仍在等待实际停止确认。', { taskId }),
+  pause_task: tool('pause', '暂停任务及其子任务的新派工。已启动的当前轮仍会结束并保存回执。', { taskId }),
+  resume_task: tool('unpause', '解除用户暂停。已暂停子任务的独立暂停和前置依赖仍有效。', { taskId }),
+};
+const tools = Object.entries(commands).map(([name, { description, inputSchema }]) => ({ name, description, inputSchema }));
 
 function summary(task, store, includeChildren = true) {
   return {
@@ -46,27 +46,22 @@ function summary(task, store, includeChildren = true) {
 }
 
 function call(name, args) {
-  const spec = tools.find((item) => item.name === name);
+  const spec = typeof name === 'string' && Object.hasOwn(commands, name) && commands[name];
   if (!spec || !args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some((key) => !Object.hasOwn(spec.inputSchema.properties, key)) ||
       spec.inputSchema.required.some((key) => key === 'version' ? !Number.isSafeInteger(args[key]) || args[key] < 1 :
         typeof args[key] !== 'string' || !args[key].trim()) ||
       (args.requiresGitHub !== undefined && typeof args.requiresGitHub !== 'boolean') ||
-      (args.taskId !== undefined && (typeof args.taskId !== 'string' || !/^A-[0-9]+(?:\.[0-9]+)?$/i.test(args.taskId)))) {
+      (args.taskId !== undefined && (typeof args.taskId !== 'string' || !taskIdPattern.test(args.taskId)))) {
     throw new Error('工具参数无效。');
   }
   const config = loadConfig(readFileSync(target, 'utf8').replace(/^\uFEFF/, '').trim());
   return Store.using(config, (store) => {
-    if (name === 'task_status') {
-      return {
-        project: config.projectPath,
-        tasks: args.taskId ? [summary(store.get(args.taskId), store)]
-          : store.list({ recentRoots: true }).map((task) => summary(task, store)),
-      };
-    }
-    const result = taskCommand(store, config, operations[name], { ...args, id: args.taskId,
+    if (spec.operation === 'status') return { project: config.projectPath,
+      tasks: (args.taskId ? [store.get(args.taskId)] : store.list({ recentRoots: true })).map((task) => summary(task, store)) };
+    const result = taskCommand(store, config, spec.operation, { ...args, id: args.taskId,
       text: args.goal ?? args.instruction ?? args.answer });
-    return ['answer_task', 'task_handoff', 'project_memory'].includes(name) ? result : summary(result, store);
+    return spec.raw ? result : summary(result, store);
   });
 }
 
