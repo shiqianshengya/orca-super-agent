@@ -1,0 +1,16 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f4f7fa"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Orca 任务"><link rel="apple-touch-icon" href="/icon-180.png"><link rel="icon" href="/icon-192.png"><link rel="manifest" href="/app.webmanifest"><link rel="stylesheet" href="/style.css"><title>Orca · 移动控制中心</title></head><body>
+<div id="shell"><header><div class="mark"><img src="/icon-192.png" alt=""><strong>Orca</strong><span>2.0</span></div><div id="signal" role="status">连接中</div></header>
+<main id="content">
+<div id="welcome">
+  <section class="hero welcome"><div class="eyebrow">SUPER-AGENT</div><h1>移动控制中心</h1><p>远程派工，随时验收</p></section>
+  <form id="pair" class="box" method="post"><h2>连接你的电脑</h2><p class="intro">在电脑打开「Orca 手机配对」，生成一次性配对码。每台设备单独连接。</p>
+  <label>12 位配对码<input autocomplete="one-time-code" type="text" pattern="[0-9 ]{12,16}" inputmode="numeric" name="code" placeholder="0000  0000  0000" maxlength="16" required></label>
+  <div class="error" aria-live="polite"></div><button class="primary fill" disabled>正在加载连接组件…</button></form>
+  <details class="install"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3M7 8l5-5 5 5M5 11H3v10h18V11h-2"/></svg>添加到手机桌面</summary>
+  <p><b>iPhone</b>　用 Safari 打开，点“分享” → “添加到主屏幕”，有“作为网页 App 打开”时启用。</p>
+  <p><b>鸿蒙 5 / 6</b>　用华为浏览器打开，点菜单 → “添加至桌面”。也可以在书签中长按该网页，选择“添加至桌面”。</p>
+  <p>建议先添加，再从桌面图标打开并配对。临时网址在电脑端重启手机服务后会变。</p></details>
+  <p class="caption"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>仅在自己的设备上配对</p>
+</div></main><nav id="dock" hidden aria-label="主导航"></nav></div>
+<dialog id="sheet"></dialog><aside id="toast" role="status" aria-live="polite" hidden></aside>
+<script type="module" async src="/ui.js"></script></body></html>

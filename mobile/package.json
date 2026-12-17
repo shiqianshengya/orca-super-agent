@@ -1,0 +1,10 @@
+{
+ "name":"orca-mobile-center",
+ "version":"2.0.0",
+ "type":"module",
+ "private":true,
+ "engines":{"node":">=22.13.0"},
+ "scripts":{"start":"node start.mjs","test":"node --test test/*.test.mjs"},
+ "dependencies":{"qrcode":"1.5.4"},
+ "devDependencies":{"playwright":"1.56.1"}
+}

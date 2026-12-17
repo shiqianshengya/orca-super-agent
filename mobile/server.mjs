@@ -1,0 +1,166 @@
+import {createServer} from 'node:http'
+import {createHash, randomBytes, randomInt, timingSafeEqual} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {brotliCompressSync,gzipSync} from 'node:zlib'
+import QRCode from 'qrcode'
+import {Problem} from './queue.mjs'
+
+const digest = s => createHash('sha256').update(s).digest()
+const lifetime = 7 * 86400
+const files = new Map()
+for(const [file,mime] of Object.entries({
+  '/index.html':'text/html; charset=utf-8','/ui.js':'text/javascript; charset=utf-8','/style.css':'text/css',
+  '/app.webmanifest':'application/manifest+json','/sw.js':'text/javascript','/icon-192.png':'image/png',
+  '/icon-512.png':'image/png','/icon-180.png':'image/png','/ocean.svg':'image/svg+xml'
+})) files.set(file,{mime,bytes:readFileSync(new URL('./public'+file,import.meta.url))})
+// Keep the first screen to one round trip on high latency mobile connections.
+const dataUri=(type,buf)=>'data:'+type+';base64,'+buf.toString('base64')
+const mark=dataUri('image/svg+xml',readFileSync(new URL('./icon.svg',import.meta.url)))
+const style=files.get('/style.css').bytes.toString().replace('/ocean.svg',dataUri('image/svg+xml',files.get('/ocean.svg').bytes))
+const styleHash="'sha256-"+digest(style.replaceAll('\r\n','\n')).toString('base64')+"'"
+const index=files.get('/index.html')
+const page=index.bytes.toString().replaceAll('/icon-192.png',mark)
+  .replace('<link rel="stylesheet" href="/style.css">',()=>'<style>'+style+'</style>')
+function bundle(content,mime=index.mime){
+  const bytes=Buffer.from(content)
+  return {mime,bytes,gzip:gzipSync(bytes),br:brotliCompressSync(bytes)}
+}
+const first=bundle(page.replace('<html ','<html data-pair '))
+files.set('/ui.js',bundle(files.get('/ui.js').bytes,files.get('/ui.js').mime))
+files.set('/index.html',bundle(page.replace('<div id="welcome">','<div id="welcome" hidden>')))
+files.set('/',files.get('/index.html'))
+const adminFiles=new Map(['index.html','admin.js','style.css'].map((name,i)=>[i?'/'+name:'/',{
+  mime:['text/html; charset=utf-8','text/javascript; charset=utf-8','text/css'][i],
+  bytes:readFileSync(new URL('./admin/'+name,import.meta.url))}]))
+
+const bind=(server,port)=>new Promise((resolve,reject)=>{
+  server.once('error',reject)
+  server.listen(port,'127.0.0.1',()=>resolve('http://127.0.0.1:'+server.address().port))
+})
+function send(res,status,object) {
+  const data=Buffer.from(JSON.stringify(object))
+  const gzip=data.length>1024 && /\bgzip\b/i.test(res.req.headers['accept-encoding']||'')
+  if(gzip)res.setHeader('content-encoding','gzip')
+  res.writeHead(status,{'content-type':'application/json; charset=utf-8'})
+  res.end(gzip?gzipSync(data,{level:3}):data)
+}
+function fail(message,status=403) { throw new Problem(message,status) }
+function handler(originFor,assets,api) {
+  return createServer({maxHeaderSize:16384,requestTimeout:12000,headersTimeout:8000}, async (req,res)=>{
+    const app=assets===files
+    res.setHeader('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self' "+(app?styleHash:'')+"; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; img-src 'self' data:; connect-src 'self'")
+    res.setHeader('referrer-policy','no-referrer')
+    res.setHeader('x-content-type-options','nosniff')
+    res.setHeader('x-frame-options','DENY')
+    res.setHeader('cache-control','no-store')
+    res.setHeader('permissions-policy','geolocation=(), microphone=(), camera=()')
+    try {
+      const origin=originFor()
+      if (!origin || req.headers.host !== new URL(origin).host ||
+          (origin.startsWith('https:') && req.headers['x-forwarded-proto'] !== 'https')) fail('入口未启用。')
+      if(origin.startsWith('https:')) res.setHeader('strict-transport-security','max-age=86400')
+      const path=req.url.split('?')[0]
+      if (['GET','HEAD'].includes(req.method) && assets.has(path)) {
+        const asset=app && (path==='/' || path==='/index.html') && !req.headers.cookie ? first : assets.get(path)
+        const {mime}=asset
+        const accepts=req.headers['accept-encoding']||''
+        const encoding=asset.br && (/\bbr\b/.test(accepts)?'br':/\bgzip\b/.test(accepts)?'gzip':null)
+        if(encoding)res.setHeader('content-encoding',encoding)
+        if(asset.br)res.setHeader('vary','accept-encoding')
+        if(app && path==='/ui.js')res.setHeader('cache-control','private, max-age=3600')
+        const bytes=encoding ? asset[encoding] : asset.bytes
+        res.writeHead(200,{'content-type':mime,'content-length':bytes.length})
+        return res.end(req.method==='HEAD'?null:bytes)
+      }
+      if(req.method!=='POST'||req.url!=='/api') fail('未找到。',404)
+      if(req.headers.origin!==origin || req.headers['x-orca-client']!=='mobile-2' ||
+          req.headers['content-type']!=='application/json' ||
+          (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site']!=='same-origin')) fail('来源不匹配。')
+      const chunks=[]
+      let size=0
+      for await (const chunk of req) {
+        size+=chunk.length
+        if(size>64000) fail('内容过长。',413)
+        chunks.push(chunk)
+      }
+      let data
+      try {data=JSON.parse(Buffer.concat(chunks).toString('utf8'))} catch {fail('请求格式无效。',400)}
+      if(!data || Array.isArray(data) || typeof data.op!=='string') fail('请求格式无效。',400)
+      send(res,200,await api(data,req,res))
+    } catch(e) {
+      if(e instanceof Problem) send(res,e.status,{error:e.message})
+      else send(res,500,{error:'连接队列失败，请在电脑检查原队列与调度者。'})
+    }
+  })
+}
+
+export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,onStop=()=>{}}={}) {
+  let publicOrigin, adminOrigin, qr, secret, expires=0, attempts=0, closed=false
+  const devices=new Map()
+  const name=localOnly?'orca-test':'__Host-orca-mobile'
+  const cookie=(res,token,max)=>res.setHeader('set-cookie',name+'='+token+'; Path=/; SameSite=Strict; HttpOnly; Max-Age='+max+(localOnly?'':'; Secure'))
+  const purge=()=>{for(const [id,d] of devices)if(d.expires<=clock())devices.delete(id)}
+  const mobile=handler(()=>publicOrigin,files,(q,req,res)=>{
+    purge()
+    if(q.op==='pair') {
+      if(!secret || clock()>=expires || attempts>=6) fail('请在电脑配对页生成新配对码。',401)
+      const code=String(q.code??'').replace(/\s/g,'')
+      if(!timingSafeEqual(digest(secret),digest(code))) {
+        attempts++
+        fail('配对码不正确，请检查电脑上的数字。',401)
+      }
+      secret=null
+      const token=randomBytes(32).toString('base64url')
+      const device={id:randomBytes(12).toString('hex'),name:/iPhone|iPad/.test(req.headers['user-agent'])?'iPhone / iPad':
+        /Harmony|OpenHarmony|HUAWEI/i.test(req.headers['user-agent'])?'HarmonyOS':'移动浏览器',paired:clock(),expires:clock()+lifetime*1000}
+      devices.set(digest(token).toString('hex'),device)
+      cookie(res,token,lifetime)
+      return {ok:true,home:queue.request({op:'home'})}
+    }
+    const value=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)
+    const key=digest(value || '').toString('hex')
+    const session=devices.get(key)
+    if(!session) fail('请连接这台电脑。',401)
+    if(q.op==='logout') { devices.delete(key); cookie(res,'',0); return {ok:true} }
+    if(q.op==='session') return {name:session.name,paired:session.paired,expires:session.expires}
+    const result=queue.request(q)
+    if(q.snapshot===true && ['submit','answer','rework','supplement','review','decide','pause','unpause'].includes(q.op)){
+      // A committed operation must not turn into a retry if the read afterwards fails.
+      const id=q.op==='submit' ? result.id : q.id
+      try { return {id,detail:queue.request({op:'detail',id})} } catch { return {id} }
+    }
+    return result
+  })
+  const admin=handler(()=>adminOrigin,adminFiles,(q)=>{
+    purge()
+    if(q.op==='issue') {
+      if(!publicOrigin) fail('正在建立连接，请稍后再试。',409)
+      secret=String(randomInt(1_000_000_000_000)).padStart(12,'0')
+      expires=clock()+5*60000
+      attempts=0
+    } else if(q.op==='revoke') {
+      for(const [key,d] of devices)if(q.id===d.id)devices.delete(key)
+    } else if(q.op==='stop') {
+      devices.clear();secret=null
+      setTimeout(onStop,100)
+      return {stopped:true}
+    } else if(q.op!=='status') fail('不支持的操作。',400)
+    return {url:publicOrigin,qr,code:secret && expires>clock() && attempts<6 ? secret : null,expires,devices:[...devices.values()]}
+  })
+  // The local console and the tunnel have separate HTTP listeners and disjoint routes.
+  const internal=await bind(mobile,0)
+  try { adminOrigin=await bind(admin,adminPort) } catch(e) { mobile.close(); throw e }
+  async function publish(origin) {
+    if(publicOrigin || !(localOnly ? origin===internal : /^https:\/\/[a-z0-9-]{8,63}\.app\.lhr\.life$/.test(origin))) throw Error('Invalid mobile origin')
+    qr=await QRCode.toDataURL(origin,{width:296,margin:3,errorCorrectionLevel:'M'})
+    publicOrigin=origin
+  }
+  if(localOnly) await publish(internal)
+  return {internal,adminOrigin,publish,close() {
+    if(closed)return
+    closed=true
+    devices.clear()
+    for(const server of [admin,mobile]) { server.close(); server.closeAllConnections() }
+    queue.close()
+  }}
+}

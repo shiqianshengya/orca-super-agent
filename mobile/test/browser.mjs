@@ -1,0 +1,139 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { chromium,webkit } from 'playwright'
+import {fixture} from './fixture.mjs'
+import { join } from 'node:path'
+import {mkdirSync} from 'node:fs'
+
+const dir=process.env.ORCA_SCREEN_DIR
+if(dir)mkdirSync(dir,{recursive:true})
+for(const [engine,options] of [[chromium,{channel:'msedge'}],[webkit,{executablePath:process.env.WEBKIT_EXE}]]){
+  test(engine.name()+' phone and desktop share replies, approval, rework and dispatch',async t=>{
+    const f=await fixture(t)
+    const {t:question,group,a,b}=f.seed()
+    const browser=await engine.launch({...options,headless:true})
+    t.after(()=>browser.close())
+    const page=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:390,height:844},locale:'zh-CN'})
+    page.setDefaultTimeout(5500)
+    const errors=[]
+    page.on('pageerror',e=>errors.push(String(e)))
+    const find=s=>page.locator(s).first()
+    const click=s=>find(s).tap()
+    const act=s=>click('[data-act="'+s+'"]')
+    const submit=s=>click('#'+s+' button:not([type=button])')
+    const open=id=>click('[data-id="'+id+'"]')
+    const tab=name=>click('[data-tab="'+name+'"]')
+    const capture=async name=>{
+      if(dir) await page.screenshot({path:join(dir,engine.name()+'-'+name+'.png')})
+    }
+    const fit=async()=>{
+      for(const [width,height] of [[320,568],[360,760],[768,1024],[844,390],[390,844]]){
+        await page.setViewportSize({width,height})
+        await page.waitForTimeout(55)
+        const diff=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)
+        assert.ok(diff<=1,engine.name()+' overflow '+width+'px by '+diff)
+      }
+    }
+    try{
+      const pc=await browser.newPage()
+      await pc.goto(f.service.adminOrigin)
+      await pc.locator('#issue').click()
+      await pc.waitForFunction(()=>document.querySelector('#digits').innerText.replace(/\s/g,'').length===12)
+      const code=await pc.locator('#digits').innerText()
+      assert.equal(await pc.locator('#url').innerText(),f.service.internal)
+      assert.ok(await pc.locator('#qr').isVisible())
+      await page.goto(f.service.internal)
+      await find('#pair').waitFor()
+      await fit();await capture('pair')
+      await find('#pair input').fill(code)
+      await submit('pair')
+      await find('.stats').waitFor()
+      await pc.getByText('撤销',{exact:true}).waitFor()
+      await page.reload()
+      await find('.stats').waitFor()
+      await fit();await capture('dashboard')
+      await tab('board')
+      await find('.pills').waitFor()
+      await open(a.id)
+      await find('[data-act=approve]').waitFor()
+      await fit();await capture('approve')
+      await act('approve')
+      await submit('action')
+      await page.waitForFunction(()=>!document.querySelector('dialog').open)
+      assert.equal(f.cards.get('review-123').status,'approved')
+      await tab('board')
+      await click('[data-section=blocked]')
+      await open(question.id)
+      await act('answer')
+      await find('dialog textarea').fill('华为浏览器与 Safari')
+      await submit('action')
+      await page.waitForFunction(()=>!document.querySelector('dialog').open)
+      assert.equal(f.store.get(question.id).answers[0].text,'华为浏览器与 Safari')
+      await tab('board');await click('[data-section=blocked]')
+      await open(b.id);await act('supplement')
+      await find('dialog textarea').fill('本地测试环境已就绪，仅复核原条件')
+      await submit('action')
+      await page.waitForFunction(()=>!document.querySelector('dialog').open)
+      assert.equal(f.store.get(b.id).version,2)
+      await tab('board');await click('[data-section=reviews]')
+      await open(group.id);await act('all')
+      await find('dialog textarea').fill('重新核对桌面与手机的全部标准')
+      await fit();await capture('rework')
+      await submit('action')
+      await page.waitForFunction(()=>!document.querySelector('dialog').open)
+      assert.ok(group.childIds.every(id=>f.store.get(id).version===2))
+      const plan=async()=>{
+        await tab('add')
+        await find('#send textarea').fill('移动端并行验收')
+        for(const s of ['外观','交互']){
+          await act('step')
+          await page.locator('fieldset textarea[name=task]').last().fill('只读检查'+s)
+          await page.locator('fieldset textarea[name=criteria]').last().fill(s+'通过')
+        }
+        await page.locator('[name=intensity]').last().selectOption('high')
+      }
+      await plan()
+      await fit()
+      // Discard the real server's first committed submit response at the fetch boundary.
+      await page.evaluate(()=>{
+        const original=window.fetch.bind(window)
+        window.fetch=async(...args)=>{
+          const response=await original(...args)
+          if(response.ok && JSON.parse(args[1].body).op==='submit'){
+            window.fetch=original
+            throw new TypeError('lost response')
+          }
+          return response
+        }
+      })
+      await submit('send')
+      await page.getByText('连接中断，未确认结果。',{exact:false}).waitFor()
+      assert.equal(f.store.get('A-005').childIds.length,2)
+      await page.reload()
+      await plan()
+      await submit('send')
+      await find('[data-act=pause]').waitFor()
+      assert.equal(f.store.find('A-006'),undefined)
+      assert.equal(f.store.get('A-005.2').intensity,'high')
+      const status=f.mcp('task_status',{taskId:'A-005'}).tasks[0]
+      assert.equal(status.children.length,2)
+      await act('pause');await submit('action')
+      await find('[data-act=unpause]').waitFor()
+      assert.ok(f.store.get(status.id).pausedAt)
+      await act('unpause');await submit('action')
+      await find('[data-act=pause]').waitFor()
+      assert.equal(f.store.get(status.id).pausedAt,null)
+      await act('handoff')
+      await page.getByText('暂无记录').first().waitFor()
+      await tab('user'); await act('logout');await submit('action')
+      await find('#pair').waitFor()
+      await pc.getByText('尚未配对设备',{exact:true}).waitFor()
+      await pc.close()
+      assert.deepEqual(errors,[])
+    }catch(e){
+      console.log({engine:engine.name(), errors, hint:(await page.locator('main').innerText()).slice(-270)})
+      await capture('failure')
+      throw e
+    }
+  })
+}

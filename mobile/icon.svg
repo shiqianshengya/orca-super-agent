@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><defs><linearGradient id="a" x2=".4" y2="1"><stop stop-color="#80e6d1"/><stop offset="1" stop-color="#19a5b0"/></linearGradient></defs><path fill="url(#a)" d="M0 0H512V512H0Z"/><circle fill="#fff2c9" cx="319" cy="202" r="109"/><g transform="translate(14 54) rotate(-8 220 245) scale(1.38)"><path fill="#091d35" d="M100 217Q124 190 119 158Q104 179 80 183Q56 176 30 178Q66 192 70 224Q115 228 154 194Q192 189 221 202Q217 182 190 164Q231 130 269 136Q245 113 187 111Q180 41 139 31Q154 77 122 126Q108 148 100 217Z"/>
+<path fill="#102a41" d="M91 211Q124 195 132 162Q147 101 224 81C306 59 341 103 301 127Q265 145 196 163Q128 211 91 211Z"/>
+<path fill="#f6fcfe" d="M99 211Q153 191 184 145Q226 151 311 117Q301 133 254 149Q231 156 191 164Q145 203 99 211Z"/>
+<path fill="#ecfbff" d="M226 112Q238 89 267 100Q253 118 226 112Z"/><path fill="#04172c" d="M207 140Q217 156 234 191Q193 190 180 153Z"/>
+<path fill="#e0f6f6" d="M274 107l3-1 1 3-4 1Z"/></g><path fill="#0a4963" d="M0 385Q111 304 251 377T512 336V512H0"/><path fill="#102c47" d="M0 391Q201 471 327 403T512 413V512H0"/></svg>

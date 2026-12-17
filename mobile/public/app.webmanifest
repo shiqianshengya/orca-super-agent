@@ -1,0 +1,5 @@
+{
+  "id":"/","name":"Orca 移动控制中心","short_name":"Orca 任务","lang":"zh-CN","start_url":"/","scope":"/",
+  "display":"standalone","background_color":"#f4f7fa","theme_color":"#f4f7fa",
+  "icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]
+}

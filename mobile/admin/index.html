@@ -1,0 +1,9 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Orca · 手机配对</title><link rel="stylesheet" href="style.css">
+<main><header><strong>Orca <b>2.0</b></strong><span>仅本机 · 配对管理</span></header>
+<section><div><small>移动控制中心</small><h1>把验收卡带在身边</h1>
+<p>① 用手机扫码，或打开下方链接。<br>② 先添加到主屏幕，再从桌面打开。<br>③ 在这里生成一次性配对码，输入到手机。</p>
+<button id="issue" disabled>生成配对码</button><output id="digits"></output><p id="expires"></p></div>
+<div class="qr"><img hidden id="qr" alt="在手机上打开控制中心"><a id="url">正在建立加密连接…</a></div></section>
+<p class="hint">配对后可查看原队列、派工、审批和返工。仅在自己的设备上输入，勿转发配对码。每部手机单独配对，关闭服务后所有设备自动失效。临时入口由 localhost.run 中继并终止 HTTPS，重启后地址会变。请勿通过此入口传输密钥或机密内容。</p>
+<h2>已配对设备</h2><div id="devices"></div><footer><span id="info"></span><button class="light" id="stop">关闭手机服务</button></footer></main>
+<script type="module" src="admin.js"></script></html>
