@@ -1,5 +1,5 @@
 const $=s=>document.querySelector(s)
-const content=$('#content'),dock=$('#dock'),signal=$('#signal'),sheet=$('#sheet')
+const content=$('#content'),dock=$('#dock'),signal=$('#signal'),sheet=$('#sheet'),bell=$('#bell')
 const paths={
   home:'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
   tasks:'M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1',
@@ -17,12 +17,14 @@ const states={queued:'排队中',group_active:'协作中',routing:'分配中',la
 const phases={investigate:'调查',implement:'实现',verify:'复核'}
 const tabs={home:'工作台',tasks:'任务',add:'派工',board:'验收卡',user:'设备'}
 const sections={approvals:'待审批',blocked:'需处理',reviews:'待验收'}
+const notifyKinds={task_completed:'任务完成',approval_pending:'待审批',env_blocked:'环境阻塞',quota_exhausted:'额度不足'}
+const auditActions={pair:'设备配对',submit:'手机派工',decide:'审批决定',answer:'回答问题',supplement:'补充要求',pause:'暂停派工',unpause:'继续派工',rework:'要求返工',revoke:'撤销设备'}
 const button=(act,text,kind='soft',attrs='')=>`<button type="button" data-act="${act}" class="${kind}" ${attrs}>${text}</button>`
 const badge=t=>`<small class="badge ${t.pausedAt?'warn':t.state==='completed'?'good':t.state==='cancelled'?'muted':['needs_input','attention','awaiting_approval'].includes(t.state)?'warn':''}">${t.pausedAt?'已暂停':states[t.state]||'查看'}</small>`
 const title=(label,after='')=>`<div class="line"><h2>${label}</h2>${after}</div>`
 const noItems=s=>`<div class="empty">${icon('check')}${s}</div>`
 const block=(label,body)=>body?`<section class="box">${title(label)}${body}</section>`:''
-let tab='home',detail,home,section='approvals',query='',page=0,busy=false,session=false,epoch=0,toastTimer,view,back=[],handoff,action
+let tab='home',detail,home,section='approvals',query='',page=0,busy=false,session=false,epoch=0,toastTimer,view,back=[],handoff,action,lastUnread=null,pushEnabled=false
 const total=h=>Object.values(h.counts).reduce((x,y)=>x+y,0)
 function notify(text){
   const toast=$('#toast')
@@ -47,8 +49,8 @@ async function api(op,fields={}){
 }
 const install=$('.install').outerHTML,welcome=$('#welcome').innerHTML
 function unpair(){
-  epoch++;session=false;home=view=detail=action=handoff=null;back=[];dock.hidden=true
-  lastSubmission=null;query='';page=0;tab='home'
+  epoch++;session=false;home=view=detail=action=handoff=null;back=[];dock.hidden=true;bell.hidden=true
+  lastSubmission=null;lastUnread=null;pushEnabled=false;query='';page=0;tab='home'
   if(sheet.open)sheet.close()
   $('#toast').hidden=true
   signal.textContent='设备连接';signal.className=''
@@ -151,11 +153,48 @@ function submission(f){
 function device(s){
   return '<h1>我的设备</h1>'+block('已连接 · '+html(home.project),'<p>'+html(s.name)+'</p><p>配对时间　'+new Date(s.paired).toLocaleString()+'</p><p>到期时间　'+new Date(s.expires).toLocaleString()+'</p>')+
     install+block('连接说明','<p>设备与原调度者共用同一项目。桌面服务需持续运行。手机端退出或电脑撤销后，必须重新配对。</p>')+
-    button('logout','断开这台设备','danger fill')
+    '<div class="actions">'+button('audit','操作审计记录 '+icon('right'),'soft fill')+button('logout','断开这台设备','danger fill')+'</div>'
+}
+function pushStatusText(){
+  if(!window.isSecureContext)return {supported:false,reason:'当前非 HTTPS 安全环境，已回退为前台可见提醒。'}
+  if(!('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window))
+    return {supported:false,reason:'当前浏览器不支持 Web Push（iOS 需先添加到主屏幕并从桌面打开），已回退为前台可见提醒。'}
+  if(Notification.permission==='denied')return {supported:false,reason:'系统通知权限已被拒绝，已回退为前台可见提醒。'}
+  if(pushEnabled)return {supported:true,active:true,reason:'Web Push 已开启（需电脑端手机服务保持运行与联网）。'}
+  return {supported:true,active:false,reason:'尚未开启 Web Push，当前使用前台可见提醒。'}
+}
+function notificationsView(data){
+  const ps=pushStatusText()
+  const pushBtn=ps.supported?(ps.active?button('push_off','关闭系统推送','soft fill'):button('push_on','开启 Web Push 推送','primary fill')):''
+  const list=data.items.length?'<div class="list">'+data.items.map(n=>`<button type="button" class="row ${n.readAt?'':'unread-row'}" data-act="open_note" data-id="${html(n.id)}" data-task="${html(n.taskId||'')}">
+    <div><div class="rowtitle">${n.readAt?'':'<span class="unread-dot"></span>'}<b>${html(notifyKinds[n.kind]||n.kind)}</b><small>${new Date(n.createdAt).toLocaleString()}</small></div>
+    <strong>${html(n.title)}</strong><small class="note">${html(n.body)}</small></div>${n.taskId?icon('right'):''}</button>`).join('')+'</div>':noItems('暂无通知记录')
+  return `<div class="line">${button('home_back',icon('back')+'返回','link')}${button('refresh',icon('refresh'),'icon','aria-label="刷新"')}</div>
+    <h1>通知中心</h1>
+    <section class="box"><div class="line"><h2>推送状态</h2>${data.unreadCount?button('read_all','全部已读','link'):''}</div>
+    <p class="wrap">${html(ps.reason)}</p>${pushBtn}</section>${list}`
+}
+function auditView(data){
+  const pages=Math.max(1,Math.ceil(data.total/20))
+  const list=data.items.length?'<div class="list">'+data.items.map(a=>{
+    const meta=[a.taskId,a.version?'v'+a.version:'',a.decision==='approve'?'批准':a.decision==='reject'?'拒绝':'',a.scope==='all'?'全部返工':a.scope==='one'?'指定返工':'',a.deviceName||a.targetDeviceName||a.source].filter(Boolean).join(' · ')
+    return `<div class="row"><div><div class="rowtitle"><b>${html(auditActions[a.action]||a.action)}</b><small>${new Date(a.at).toLocaleString()}</small></div>
+      <strong>${html(meta||'系统操作')}</strong></div></div>`
+  }).join('')+'</div>':noItems('暂无操作审计记录')
+  return `<div class="line">${button('user_back',icon('back')+'返回','link')}${button('refresh',icon('refresh'),'icon','aria-label="刷新"')}</div>
+    <h1>操作审计</h1><p class="intro">仅记录操作类型、设备与任务编号，不含配对码、密钥或任务正文。</p>${list}
+    ${pages>1?'<div class="line pager">'+button('prev','上一页','soft',!page?'disabled':'')+(page+1)+' / '+pages+button('next','下一页','soft',page>=pages-1?'disabled':'')+'</div>':''}`
 }
 function setStatus(){
   signal.className=home.alive?'online':''
   signal.textContent=(home.alive?'总控在线':'总控待检查')+' · '+home.project
+  bell.hidden=false
+  const unread=Number(home.unreadNotifications||0)
+  const dot=bell.querySelector('i')
+  dot.hidden=!unread
+  dot.textContent=unread>99?'99+':String(unread)
+  if(lastUnread!==null && unread>lastUnread)notify('有 '+(unread-lastUnread)+' 条新通知，点击右上角铃铛查看')
+  lastUnread=unread
 }
 let loading=0
 async function refresh(quiet=false,initial){
@@ -168,13 +207,14 @@ async function refresh(quiet=false,initial){
       home=h;session=true
     }
     setStatus();nav()
-    const result=detail ? initial || await api('detail',{id:detail}):tab==='tasks'||tab==='board'?await api(tab,{query,page,section}):tab==='user'?await api('session'):home
+    const result=detail ? initial || await api('detail',{id:detail}):tab==='tasks'||tab==='board'?await api(tab,{query,page,section}):tab==='notifications'?await api('notifications'):tab==='audit'?await api('audit',{page}):tab==='user'?await api('session'):home
     if(ticket!==epoch || (quiet&&(sheet.open || document.activeElement?.matches('input,textarea,select'))))return
     if(result.pagination && !query){home.counts=result.pagination.counts;nav()}
+    if(tab==='notifications' && typeof result.unreadCount==='number'){home.unreadNotifications=result.unreadCount;setStatus()}
     const old=view
     if(quiet && JSON.stringify(result)===JSON.stringify(old))return
     view=result
-    content.innerHTML=detail?detailView(view):tab==='home'?dashboard(home):tab==='add'?dispatch():tab==='user'?device(view):listing(view)
+    content.innerHTML=detail?detailView(view):tab==='home'?dashboard(home):tab==='add'?dispatch():tab==='user'?device(view):tab==='notifications'?notificationsView(view):tab==='audit'?auditView(view):listing(view)
   }catch(e){
     if(ticket!==epoch)return
     signal.className='';signal.textContent='连接异常'
@@ -211,9 +251,43 @@ document.addEventListener('click',async event=>{
   if(!b||busy)return
   const {act,id}=b.dataset
   if(act==='tab')return go(b.dataset.tab)
+  if(act==='notifications')return go('notifications')
+  if(act==='audit')return go('audit')
+  if(act==='home_back')return go('home')
+  if(act==='user_back')return go('user')
   if(act==='tasks')return go('tasks')
   if(act==='pending')return go('board')
   if(act==='refresh')return refresh()
+  if(act==='read_all'){
+    try{const r=await api('notifications_read',{all:true});home.unreadNotifications=r.unreadCount;setStatus();await refresh()}
+    catch(e){notify(e.message)}
+    return
+  }
+  if(act==='open_note'){
+    const taskId=b.dataset.task
+    try{const r=await api('notifications_read',{ids:[id]});home.unreadNotifications=r.unreadCount;setStatus()}catch{}
+    if(taskId){back.push(null);return go('tasks',taskId)}
+    return refresh()
+  }
+  if(act==='push_on'){
+    try{
+      const perm=await Notification.requestPermission()
+      if(perm!=='granted'){notify('未授予通知权限，将继续使用前台可见提醒');return refresh()}
+      const reg=await navigator.serviceWorker.ready
+      const raw=Uint8Array.from(atob(view.vapidPublicKey.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0))
+      const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:raw})
+      await api('push_subscribe',{subscription:sub.toJSON()})
+      pushEnabled=true;notify('已开启 Web Push 推送');return refresh()
+    }catch(e){notify('推送开启失败，已回退前台提醒：'+e.message);return refresh()}
+  }
+  if(act==='push_off'){
+    try{
+      const reg=await navigator.serviceWorker.ready
+      const sub=await reg.pushManager.getSubscription()
+      if(sub){await api('push_unsubscribe',{endpoint:sub.endpoint});await sub.unsubscribe()}
+      pushEnabled=false;notify('已关闭系统推送');return refresh()
+    }catch(e){notify(e.message);return refresh()}
+  }
   if(act==='step')return addStep()
   if(act==='remove'){
     b.closest('fieldset').remove()
@@ -304,6 +378,6 @@ const auto=()=>{
 setInterval(auto,15000)
 document.addEventListener('visibilitychange',auto)
 window.addEventListener('online',auto)
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{})
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').then(r=>r.pushManager?.getSubscription()).then(s=>{pushEnabled=Boolean(s)}).catch(()=>{})
 if(document.documentElement.hasAttribute('data-pair'))unpair()
 else {content.innerHTML=noItems('正在连接控制中心…');refresh()}

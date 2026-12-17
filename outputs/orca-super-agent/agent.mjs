@@ -43,6 +43,7 @@ const help = `本地 Orca Super-agent
   node agent.mjs handoff A-001            查看当前版本的交接记录
   node agent.mjs memory                  查看项目决定及记录时间
   node agent.mjs log [A-001]              查看决策与环境事件
+  node agent.mjs audit [A-001]            查看移动控制中心操作审计记录
   node agent.mjs cancel A-001             请求取消并等待停止确认
   node agent.mjs pause A-001              暂停后续派工，保留当前轮结果
   node agent.mjs resume A-001             解除暂停，继续检查原有依赖
@@ -339,6 +340,15 @@ export async function main(args = process.argv.slice(2)) {
     else if (command === 'handoff' || command === 'memory') print(apply(command, command === 'handoff' ? { id: id() } : undefined));
     else if (command === 'status') showStatus(words[0] && id(), display, values.json ? print : lines);
     else if (command === 'log') print(store.history(words[0] ? id() : null, 200));
+    else if (command === 'audit') {
+      const taskId = words[0] ? id() : null;
+      const rows = store.statement(`
+        SELECT seq, task_id AS taskId, at, payload FROM events
+        WHERE kind = 'mobile_audit' ${taskId ? 'AND task_id = ?' : ''}
+        ORDER BY seq DESC LIMIT 200
+      `).all(...(taskId ? [taskId] : []));
+      print(rows.map((row) => ({ seq: row.seq, taskId: row.taskId, at: row.at, ...JSON.parse(row.payload) })));
+    }
     else if (command === 'bind') {
       const taskId = id();
       store.bind(taskId, words[1]);
