@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs'
 import {brotliCompressSync,gzipSync} from 'node:zlib'
 import QRCode from 'qrcode'
 import {Problem} from './queue.mjs'
+import {sendWebPush} from './notify.mjs'
 
 const digest = s => createHash('sha256').update(s).digest()
 const lifetime = 7 * 86400
@@ -94,12 +95,30 @@ function handler(originFor,assets,api) {
   })
 }
 
-export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,onStop=()=>{}}={}) {
-  let publicOrigin, adminOrigin, qr, secret, expires=0, attempts=0, closed=false
+export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,onStop=()=>{},fetchImpl=fetch,pushIntervalMs=15000}={}) {
+  let publicOrigin, adminOrigin, qr, secret, expires=0, attempts=0, closed=false, pushTimer=null
   const devices=new Map()
   const name=localOnly?'orca-test':'__Host-orca-mobile'
   const cookie=(res,token,max)=>res.setHeader('set-cookie',name+'='+token+'; Path=/; SameSite=Strict; HttpOnly; Max-Age='+max+(localOnly?'':'; Secure'))
   const purge=()=>{for(const [id,d] of devices)if(d.expires<=clock())devices.delete(id)}
+  const audit=(entry)=>{try{queue.recordAudit?.(entry)}catch{}}
+  async function dispatchPush() {
+    if(closed || !queue.syncNotifications || !queue.pushSubscriptions || !queue.vapidKeys) return { sent: 0 }
+    const { inserted } = queue.syncNotifications()
+    if(!inserted.length) return { sent: 0 }
+    const subs = queue.pushSubscriptions()
+    if(!subs.length) return { sent: 0 }
+    const vapid = queue.vapidKeys()
+    let sent = 0
+    for(const note of inserted) {
+      for(const sub of subs) {
+        const res = await sendWebPush(sub, note, vapid, fetchImpl)
+        if(res.ok) sent++
+        else if(res.expired) queue.removePushSubscription?.({ endpoint: sub.endpoint })
+      }
+    }
+    return { sent }
+  }
   const mobile=handler(()=>publicOrigin,files,(q,req,res)=>{
     purge()
     if(q.op==='pair') {
@@ -115,15 +134,39 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
         /Harmony|OpenHarmony|HUAWEI/i.test(req.headers['user-agent'])?'HarmonyOS':'移动浏览器',paired:clock(),expires:clock()+lifetime*1000}
       devices.set(digest(token).toString('hex'),device)
       cookie(res,token,lifetime)
+      audit({action:'pair',deviceId:device.id,deviceName:device.name,outcome:'success'})
       return {ok:true,home:queue.request({op:'home'})}
     }
     const value=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)
     const key=digest(value || '').toString('hex')
     const session=devices.get(key)
     if(!session) fail('请连接这台电脑。',401)
-    if(q.op==='logout') { devices.delete(key); cookie(res,'',0); return {ok:true} }
+    if(q.op==='logout') {
+      devices.delete(key); cookie(res,'',0)
+      queue.removePushSubscription?.({ deviceId: session.id })
+      audit({action:'revoke',targetDeviceId:session.id,targetDeviceName:session.name,source:'mobile'})
+      return {ok:true}
+    }
     if(q.op==='session') return {name:session.name,paired:session.paired,expires:session.expires}
-    const result=queue.request(q)
+    const payload = (q.op==='push_subscribe' || q.op==='push_unsubscribe')
+      ? { ...q, deviceId: session.id, origin: publicOrigin }
+      : q
+    const result=queue.request(payload)
+    if(['submit','answer','supplement','pause','unpause','rework','decide'].includes(q.op)) {
+      audit({
+        action: q.op,
+        taskId: q.op==='submit' ? result.id : q.id,
+        version: q.op==='submit' ? result.version : (result.version ?? q.version),
+        cardId: q.cardId,
+        decision: q.decision,
+        status: result.status,
+        questionId: q.questionId,
+        scope: q.scope,
+        childId: q.childId,
+        deviceId: session.id,
+        deviceName: session.name,
+      })
+    }
     if(q.snapshot===true && ['submit','answer','rework','supplement','review','decide','pause','unpause'].includes(q.op)){
       // A committed operation must not turn into a retry if the read afterwards fails.
       const id=q.op==='submit' ? result.id : q.id
@@ -139,7 +182,11 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
       expires=clock()+5*60000
       attempts=0
     } else if(q.op==='revoke') {
-      for(const [key,d] of devices)if(q.id===d.id)devices.delete(key)
+      for(const [key,d] of devices)if(q.id===d.id){
+        devices.delete(key)
+        queue.removePushSubscription?.({ deviceId: d.id })
+        audit({action:'revoke',targetDeviceId:d.id,targetDeviceName:d.name,source:'admin'})
+      }
     } else if(q.op==='stop') {
       devices.clear();secret=null
       setTimeout(onStop,100)
@@ -156,9 +203,14 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
     publicOrigin=origin
   }
   if(localOnly) await publish(internal)
-  return {internal,adminOrigin,publish,close() {
+  if(pushIntervalMs > 0) {
+    pushTimer = setInterval(()=>{ dispatchPush().catch(()=>{}) }, pushIntervalMs)
+    pushTimer.unref()
+  }
+  return {internal,adminOrigin,publish,dispatchPush,close() {
     if(closed)return
     closed=true
+    if(pushTimer) clearInterval(pushTimer)
     devices.clear()
     for(const server of [admin,mobile]) { server.close(); server.closeAllConnections() }
     queue.close()
