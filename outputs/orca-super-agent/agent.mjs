@@ -6,7 +6,7 @@ import { execFile, fork } from 'node:child_process';
 import { parseArgs, promisify } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { Store, Controller } from './controller.mjs';
+import { Store, Controller, controllerAlive } from './controller.mjs';
 import { taskCommand } from './task-commands.mjs';
 import { taskQuestion } from './worker-report.mjs';
 import { decide, summarizeRoutingReplay } from './router.mjs';
@@ -131,8 +131,7 @@ async function git(config, ...args) {
 async function gitSignal(config, store) {
   if (!config.watchGit) return;
   try {
-    const head = await git(config, 'rev-parse', 'HEAD');
-    const branch = await git(config, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const [head, branch] = (await git(config, 'rev-parse', 'HEAD', '--abbrev-ref', 'HEAD')).split(/\r?\n/);
     const thread = config.watchGit.thread ?? 'git:head';
     const initial = store.event(null, 'git_watch_started', { thread }, `git-watch-start:${thread}`);
     store.signal({ id: `${thread}:${branch}:${head}`, source: 'local-git', thread,
@@ -155,9 +154,7 @@ async function poll(tick, ms, signal, once, shouldStop = () => false) {
 function serve(config, store, executor, signal, once = false, onSettled) {
   const controller = new Controller(config, store, executor);
   controller.start();
-  const states = onSettled ? store.statement(`SELECT id, json_extract(data, '$.state') AS state
-    FROM tasks INDEXED BY tasks_by_state ORDER BY rowid`) : null;
-  const previous = states && new Map(states.all().map(({ id, state }) => [id, state]));
+  const reportChanges = onSettled && store.watchSettled(onSettled);
   let failed = false;
   const heartbeat = setInterval(() => {
     try { store.heartbeat(controller.owner); }
@@ -166,11 +163,7 @@ function serve(config, store, executor, signal, once = false, onSettled) {
   return poll(async () => {
     await gitSignal(config, store);
     await controller.tick({ waitForDispatch: once });
-    // Keep the read snapshot open until the matching task has been shown.
-    for (const { id, state } of states?.iterate() ?? []) {
-      if (previous.get(id) !== state && ['completed', 'cancelled', 'needs_input', 'attention'].includes(state)) onSettled(store.get(id));
-      previous.set(id, state);
-    }
+    reportChanges?.();
   }, config.pollMs, signal, once, () => failed).finally(async () => {
     try { await controller.drain(); }
     finally { clearInterval(heartbeat); controller.close(); }
@@ -407,11 +400,7 @@ export async function main(args = process.argv.slice(2)) {
         if (!controller) return await serve(config, store, await executorFor(config), quit.signal, values.once);
         await poll(() => {
           const status = controller.watchdog();
-          if (!values.recover || child || Date.now() < nextRestart) return;
-          if (status) {
-            try { process.kill(status.pid, 0); return; }
-            catch (error) { if (error.code !== 'ESRCH') return; }
-          }
+          if (!values.recover || child || Date.now() < nextRestart || controllerAlive(status)) return;
           child = fork(entryPath, ['serve', '--config', configPath], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
           nextRestart = Date.now() + 15000;
           store.event(null, 'controller_restart_requested', { previousPid: status?.pid ?? null, pid: child.pid });

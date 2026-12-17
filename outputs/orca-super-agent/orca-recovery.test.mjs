@@ -193,6 +193,28 @@ test('supervised completion uses the original dispatch and worker when reading c
   assert.equal(observed.completion.reportPath, 'report.md');
 });
 
+test('A-005.1: each successful dispatch spelling waits for its missing report even with a live preview', async () => {
+  const run = { kind: 'supervised', orcaRunId: config.orcaRunId, dispatchId: 'ctx_fixture',
+    handle: 'structworker_fixture', version: 2, attempt: 5, taskId: 'A-001' };
+  for (const status of ['succeeded', 'completed']) for (const activity of ['working', 'done', 'idle']) {
+    const execute = fakeCli((args) => args[1] === 'worker-show'
+      ? { dispatch: { id: run.dispatchId, status }, projection: { stage: { activity } } } : {});
+    assert.equal((await new Orca(config, { execute }).inspect(run)).completion?.dispatchId, run.dispatchId);
+  }
+});
+
+test('direct reads reject a different chat session even when report identity matches', async () => {
+  const run = { kind: 'chat', sessionId: 'orca_session_id:this', taskId: 'A-001', version: 1, attempt: 3 };
+  for (const settled of [false, true]) for (const session of ['this', 'other']) {
+    const execute = fakeCli((args) => args[1] === 'show' ? {} : {
+      orcaSessionId: 'orca_session_id:' + session, state: 'done', entries: [{ kind: 'message', role: 'assistant',
+        text: 'SUPER_AGENT_REPORT\n' + JSON.stringify({ ...run, outcome: 'success', summary: 'done' }) }],
+    });
+    const actual = await new Orca(config, { execute }).inspect(run, { settled });
+    assert.equal(Boolean(actual.report), session === 'this');
+  }
+});
+
 test('a completed dispatch reads the matching chat report even when a background command remains working', async () => {
   const run = { kind: 'supervised', orcaRunId: config.orcaRunId, dispatchId: 'ctx_fixture',
     handle: 'structworker_fixture', sessionId: 'orca_session_id:fixture', version: 3, attempt: 2, taskId: 'A-001' };

@@ -515,7 +515,7 @@ export class Orca {
     const quota = !report && (direct?.quota || quotaFromError(worker?.lastError) ||
       quotaFromError(dispatch?.lastFailure) || quotaFromTranscript(entries));
     const state = stopped ? 'exited' : 'idle';
-    if (!report && !quota && (dispatchStatus === 'completed' ||
+    if (!report && !quota && (['completed', 'succeeded'].includes(dispatchStatus) ||
         projection?.outcome === 'succeeded' || worker?.state === 'succeeded')) {
       const receipt = await this.#completionReceipt(run, dispatch?.taskId ?? projection?.taskId).catch(() => null);
       return { state, sessionId, completion: receipt ?? { dispatchId, outcome: 'succeeded' } };
@@ -624,7 +624,7 @@ export class Orca {
         readError = error;
         return null;
       });
-      if (settled && sessionAddress(read?.orcaSessionId) !== address) {
+      if ((settled || read?.orcaSessionId) && sessionAddress(read?.orcaSessionId) !== address) {
         return { state: 'unknown', sessionId: address, detail: readError?.message };
       }
       const report = read && (settled || read.state === 'done') ? matchingReport(read.entries, run) : undefined;

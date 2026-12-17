@@ -4,7 +4,7 @@ export const approvalTaskId = /^A-\d+(?:\.\d+)?$/;
 export const handoffRef = (id, version) => `refs/heads/super-agent/accepted/${id.toLowerCase()}-v${version}`;
 
 const versionPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
-const commitPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+export const commitPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const decisions = new Set(['allow', 'deny', 'manual']);
 const guardedActions = ['merge', 'github_repo_create', 'deploy', 'network_publish', 'credential_change', 'destructive_write'];
 const requiredEvidence = new Map([

@@ -57,6 +57,26 @@ test('verify identity, signed contents, timestamp and sequence without dispatchi
   assert.deepEqual(f.tasks(), []);
 });
 
+test('signed stream boundaries: clock skew, TTL and takeover are enforced before and after reboot', (t) => {
+  const f = fixture(t);
+  let sequence = 0;
+  for (const paused of [false, true]) for (const restart of [false, true]) for (const age of [-1, 0, 1, 2999, 3000, 3001]) {
+    f.advance(5000);
+    const site = f.site();
+    site.setTakeover(paused);
+    const frame = f.frame({ sequence: ++sequence });
+    f.advance(age);
+    const receiver = restart ? f.reopen() : site;
+    if (paused || age < 0 || age >= f.settings.staleAfterMs) assert.throws(() => receiver.import(frame));
+    else {
+      assert.equal(receiver.import(frame).inserted, true);
+      assert.equal(receiver.import(frame).inserted, false);
+      assert.equal(receiver.status().streams[0].status, 'online');
+    }
+    assert.deepEqual(f.tasks(), []);
+  }
+});
+
 test('disconnect, stale observations and operator takeover stay visible after restart', (t) => {
   const f = fixture(t);
   let site = f.site();

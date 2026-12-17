@@ -60,7 +60,9 @@ async function git(args, cwd, timeout = 20_000) {
 
 function loadReport(path, run) {
   try {
-    if (statSync(path).size <= reportLimit) return parseWorkerReport(readFileSync(path, 'utf8'), run, { legacy: true, limit: reportLimit });
+    if (statSync(path).size > reportLimit) return;
+    const report = parseWorkerReport(readFileSync(path, 'utf8'), run, { legacy: true, limit: reportLimit });
+    if (report) return { ...report, attempt: run.attempt };
   } catch {}
 }
 

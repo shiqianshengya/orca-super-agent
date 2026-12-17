@@ -10,24 +10,24 @@ import { effortFor, inferTaskPlan, parseTaskPlan } from './task-plan.mjs';
 import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } from './approvals.mjs';
 import { matchesWorkerReport, taskQuestion } from './worker-report.mjs';
 import { handoffFor, projectNotes } from './handoff.mjs';
-import { applyDependency, dependencyProposal, siblings } from './collaboration.mjs';
+import { applyDependency, dependencyProposal, dependents, siblings } from './collaboration.mjs';
 
 const observableStates = ['running', 'cancel_pending', 'report_pending'];
 const activeStates = ['routing', 'launching', ...observableStates];
 const endStates = ['completed', 'cancelled'];
 const recoverableStates = ['attention', 'cancel_pending'];
-const readyOrActive = ['queued', ...activeStates];
 const taskState = "json_extract(data, '$.state')";
 const stateIn = (states) => `${taskState} IN (${states.map(() => '?').join(', ')})`;
 const hasChildren = "json_type(data, '$.childIds') = 'array'";
 const uncertainDispatch = "json_extract(data, '$.launchUncertain') = 1";
 const hasRun = "json_type(data, '$.run') = 'object'";
 const hasLateReport = "json_type(data, '$.lateReport') = 'object'";
-const unplannedRoots = `${taskState} = 'queued' AND (
+const unplannedRoots = `(${taskState} = 'queued' AND
+  (instr(json_extract(data,'$.goal'), 'SUPER_AGENT_PLAN') = 1 OR instr(json_extract(data,'$.goal'), '目标与范围') > 0) AND (
   NULLIF(json_extract(data, '$.parentId'), '') IS NOT NULL OR ${hasChildren}
   OR json_extract(data, '$.attempt') != 0 OR json_extract(data, '$.requiresGitHub') = 1
   OR json_array_length(data, '$.instructions') > 0
-) IS NOT TRUE`;
+) IS NOT TRUE) IS TRUE`;
 // Both automatic approval requests use an explicit branch instruction.
 const approvalCandidates = `${taskState} = 'completed' AND json_type(data, '$.worktreePath') = 'text'
   AND instr(coalesce(json_extract(data, '$.instructions[#-1].text'), json_extract(data, '$.goal')), '分支') > 0`;
@@ -41,7 +41,18 @@ const planFor = (goal) => parseTaskPlan(goal) ?? inferTaskPlan(goal);
 const acceptsPlan = (task) => !(task.parentId || task.childIds || task.attempt || task.requiresGitHub || task.instructions?.length);
 const sameVersion = (task, version, state) => task.version === version && task.state === state;
 
+export function controllerAlive(status) {
+  if (!status) return false;
+  try { process.kill(status.pid, 0); return true; }
+  catch (error) { return error.code !== 'ESRCH'; }
+}
+
 function attachRun(task, run) {
+  const expected = { taskId: task.id, version: task.runVersion, attempt: task.attempt, workerId: task.workerId,
+    launchToken: task.launchToken, worktreeId: task.worktreeId };
+  if (!run || Object.entries(expected).some(([key, value]) => value != null && key in run && run[key] !== value)) {
+    throw new Error('派工回执与原任务或工作区不符，保留原现场。');
+  }
   task.run = run;
   task.worktreeId = run.worktreeId ?? task.worktreeId;
   task.worktreePath = run.worktreePath ?? task.worktreePath;
@@ -104,7 +115,9 @@ export class Store {
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS root_number ON tasks(CAST(SUBSTR(id,3) AS INTEGER)) WHERE instr(id, '.') = 0;
       CREATE INDEX IF NOT EXISTS tasks_by_state ON tasks(${taskState});
+      CREATE INDEX IF NOT EXISTS pending_plans ON tasks(id) WHERE ${unplannedRoots};
       CREATE INDEX IF NOT EXISTS task_groups ON tasks(id) WHERE ${hasChildren};
       CREATE INDEX IF NOT EXISTS task_approval_candidates ON tasks(id) WHERE ${approvalCandidates};
       CREATE INDEX IF NOT EXISTS task_uncertain_dispatch ON tasks(id) WHERE ${uncertainDispatch};
@@ -116,6 +129,7 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id, seq);
       CREATE INDEX IF NOT EXISTS events_by_kind ON events(kind, seq);
+      CREATE INDEX IF NOT EXISTS events_by_task_kind ON events(task_id, kind, seq);
       CREATE TABLE IF NOT EXISTS controller (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
         owner TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS subscriptions (
@@ -146,8 +160,8 @@ export class Store {
     }
   }
 
-  transaction(run) {
-    this.db.exec('BEGIN IMMEDIATE');
+  transaction(run, { deferred = false } = {}) {
+    this.db.exec(deferred ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const result = run();
       this.db.exec('COMMIT');
@@ -225,7 +239,13 @@ export class Store {
     ) ORDER BY rowid`, ...states, ...states);
   }
 
-  dispatchCandidates() { return this.candidates(readyOrActive, 'task_uncertain_dispatch', uncertainDispatch); }
+  dispatchCandidates(states = ['queued', ...activeStates]) {
+    return this.candidates(states, 'task_uncertain_dispatch', uncertainDispatch);
+  }
+
+  *queued() {
+    for (const row of this.statement(`SELECT data FROM tasks WHERE ${taskState} = 'queued' ORDER BY rowid`).iterate()) yield readTask(row);
+  }
 
   observationCandidates() {
     return this.candidates(observableStates, 'tasks_with_late_report',
@@ -234,6 +254,32 @@ export class Store {
 
   activeRuns() {
     return this.queryTasks(`SELECT data FROM tasks INDEXED BY tasks_with_run WHERE ${hasRun} ORDER BY rowid`);
+  }
+
+  watchSettled(notify) {
+    // One row per changed task. SQLite allocates the next rowid before resolving the id conflict.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS task_transitions(seq INTEGER PRIMARY KEY, id TEXT UNIQUE);
+      ${['INSERT', 'UPDATE'].map((action) => `
+        CREATE TRIGGER IF NOT EXISTS track_state_${action} AFTER ${action} ON tasks
+        ${action === 'UPDATE' ? "WHEN json_extract(old.data,'$.state') IS NOT json_extract(new.data,'$.state')" : ''}
+        BEGIN
+          INSERT INTO task_transitions(id) VALUES(new.id) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq;
+        END;`).join('\n')}`);
+    let cursor = this.statement('SELECT coalesce(max(seq), 0) AS seq FROM task_transitions').get().seq;
+    const previous = new Map(this.statement(`SELECT id, ${taskState} AS state FROM tasks INDEXED BY tasks_by_state`)
+      .all().map(({ id, state }) => [id, state]));
+    const delta = this.statement(`SELECT seq, tasks.id, ${taskState} AS state FROM task_transitions
+      CROSS JOIN tasks USING(id) WHERE seq > ? ORDER BY tasks.rowid`);
+    return () => {
+      // Keep the cursor open while the callback reads the same SQLite snapshot.
+      let next = cursor;
+      for (const { seq, id, state } of delta.iterate(cursor)) {
+        if (previous.get(id) !== state && ['completed', 'cancelled', 'needs_input', 'attention'].includes(state)) notify(this.get(id));
+        previous.set(id, state);
+        next = Math.max(seq, next);
+      }
+      cursor = next;
+    };
   }
 
   put(task, kind, payload) {
@@ -292,22 +338,47 @@ export class Store {
     });
   }
 
-  change(id, apply, kind, payload) {
-    return this.#taskTransaction(id, (task) => {
-      if (typeof apply === 'function') {
-        if (apply(task) === false) return null;
-      } else Object.assign(task, apply);
-      this.put(task);
-      if (kind) this.event(id, kind, payload);
-      return task;
-    });
+  #applyChange(id, apply, kind, payload) {
+    const task = this.get(id);
+    if (typeof apply === 'function') {
+      if (apply(task) === false) return null;
+    } else Object.assign(task, apply);
+    this.put(task, kind, payload);
+    return task;
+  }
+
+  change(...args) { return this.transaction(() => this.#applyChange(...args)); }
+
+  // Group only synchronous mutations ready in this turn. No Worker may start until COMMIT.
+  #writes = [];
+  commitChange(...args) {
+    const request = { ...Promise.withResolvers(), args };
+    if (this.#writes.push(request) === 1) queueMicrotask(() => this.#flush());
+    return request.promise;
+  }
+
+  #flush() {
+    const writes = this.#writes.splice(0);
+    try {
+      this.transaction(() => {
+        for (const write of writes) {
+          this.db.exec('SAVEPOINT mutation');
+          try { write.value = this.#applyChange(...write.args); }
+          catch (error) { this.db.exec('ROLLBACK TO mutation'); write.reject(error); }
+          this.db.exec('RELEASE mutation');
+        }
+      });
+      for (const write of writes) write.resolve(write.value);
+    } catch (error) {
+      for (const write of writes) write.reject(error);
+    }
   }
 
   create(goal, options = {}) {
     if (!goal.trim() || goal.length > 12000) throw new Error('任务描述应为 1 到 12000 个字符。');
     const plan = planFor(goal);
     if (plan && options.requiresGitHub) throw new Error('GitHub 建仓请作为独立任务提交。');
-    const { requestId } = options;
+    const { requestId, requiresGitHub } = options;
     if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9:_-]{8,100}$/.test(requestId))) {
       throw new Error('提交标识需为 8 至 100 个字母、数字、冒号、下划线或连字符。');
     }
@@ -319,7 +390,7 @@ export class Store {
         if (JSON.parse(stored.payload).fingerprint !== fingerprint) throw new Error('此提交标识已有不同内容。');
         return this.get(stored.task_id);
       }
-      const parent = this.insertTask(plan?.goal ?? goal, false, options);
+      const parent = this.insertTask(plan?.goal ?? goal, false, { requiresGitHub });
       if (receipt) this.event(parent.id, 'submission_received', { fingerprint }, receipt);
       return plan ? this.writePlan(parent, plan) : parent;
     });
@@ -347,7 +418,7 @@ export class Store {
 
   expandPendingPlans() {
     // Plans created through the current queue are expanded at submission. Old queued roots may need migration.
-    const candidates = this.queryTasks(`SELECT data FROM tasks WHERE ${unplannedRoots} ORDER BY rowid`);
+    const candidates = this.queryTasks(`SELECT data FROM tasks INDEXED BY pending_plans WHERE ${unplannedRoots} ORDER BY rowid`);
     const plans = [];
     for (const task of candidates) {
       if (!acceptsPlan(task)) continue;
@@ -368,7 +439,8 @@ export class Store {
   }
 
   insertTask(goal, readOnly = false, { requiresGitHub = false, id, group } = {}) {
-    const sequence = id ? null : this.statement("SELECT COALESCE(MAX(CAST(SUBSTR(id,3) AS INTEGER)),0) + 1 AS number FROM tasks WHERE id NOT LIKE '%.%'").get().number;
+    const sequence = id ? null : this.statement(`SELECT coalesce(max(CAST(substr(id,3) AS INTEGER)),0) + 1 AS number
+      FROM tasks WHERE instr(id, '.') = 0`).get().number;
     const task = {
       id: id ?? `A-${String(sequence).padStart(3, '0')}`, goal, instructions: [], version: 1, readOnly, requiresGitHub, ...group,
       state: 'queued', phase: null, attempt: 0, evidence: null, createdAt: now(),
@@ -386,11 +458,15 @@ export class Store {
       if (expected?.withoutQuestion && taskQuestion(task)) throw new Error('请刷新验收卡并回答当前问题。');
       if (task.childIds) throw new Error('请指定要更新的子任务编号。各子任务的验收条件独立保留。');
       if (task.state === 'awaiting_approval') throw new Error('请先在验收卡处理当前审批。');
-      if (task.parentId && this.queryTasks(`SELECT data FROM tasks WHERE EXISTS
-        (SELECT 1 FROM json_each(tasks.data, '$.dependencies') WHERE value = ?)`, task.id).some(hasStartedDependent)) {
+      if (task.parentId && siblings(this, task).some((peer) => peer.dependencies?.includes(task.id) && hasStartedDependent(peer))) {
         throw new Error('依赖此结果的子任务已开始，当前结果不能直接替换。请为修订提交新任务。');
       }
       if (['cancel_pending', 'cancelled'].includes(task.state)) throw new Error('该任务正在取消或已取消。');
+      const parent = task.parentId && this.get(task.parentId);
+      if (parent?.state === 'completed') {
+        this.put({ ...parent, version: parent.version + 1, state: 'group_active', result: null,
+          detail: `${task.id} 已收到新要求，等待新版成果。` }, 'group_reopened', { childId: task.id });
+      }
       const resuming = task.state === 'needs_input';
       revise(task, instruction, requiresGitHub);
       if (resuming) task.detail = '已收到补充要求，等待重新派工。';
@@ -439,13 +515,7 @@ export class Store {
       const selectedInstruction = all
         ? `总任务的共同返工原因如下。请只处理与本子任务目标相关的部分，并保留本子任务的验收条件。\n${instruction}`
         : instruction;
-      // Plans normally have topological order. Iterate to also handle existing stored plans in a different order.
-      const affected = new Set(all ? parent.childIds : [targetId]);
-      let previousSize;
-      do {
-        previousSize = affected.size;
-        for (const child of children) if (child.dependencies?.some((dep) => affected.has(dep))) affected.add(child.id);
-      } while (affected.size !== previousSize);
+      const affected = dependents(children, all ? parent.childIds : [targetId]);
       for (const item of children.filter((child) => affected.has(child.id))) {
         if (item.state !== 'completed' || item.run || item.launchUncertain) {
           throw new Error(`子任务 ${item.id} 状态已变化，请刷新后重试。`);
@@ -555,7 +625,7 @@ export class Store {
 
   bind(id, thread) {
     if (!thread || thread.length > 256) throw new Error('讨论串标识应为 1 到 256 个字符。');
-    this.#taskTransaction(id, () => {
+    this.#taskTransaction(id, ({ id }) => {
       const previousId = this.#boundTask(thread);
       if (previousId !== null && previousId !== id) throw new Error(`讨论串已关联 ${previousId}`);
       this.statement('INSERT OR IGNORE INTO subscriptions VALUES (?, ?)').run(thread, id);
@@ -606,12 +676,7 @@ export class Store {
   acquire(owner) {
     return this.transaction(() => {
       const existing = this.controller();
-      if (existing) {
-        let alive = true;
-        try { process.kill(existing.pid, 0); }
-        catch (error) { if (error.code === 'ESRCH') alive = false; }
-        if (alive) throw new Error(`已有总控进程 PID ${existing.pid}，本进程只保留一个派工者。`);
-      }
+      if (controllerAlive(existing)) throw new Error(`已有总控进程 PID ${existing.pid}，本进程只保留一个派工者。`);
       this.statement('INSERT OR REPLACE INTO controller VALUES (1, ?, ?, ?)').run(owner, process.pid, now());
       // A dispatch interrupted before its receipt is an ambiguous side effect.
       for (const task of this.list({ states: ['routing', 'launching'] })) {
@@ -697,12 +762,14 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
 }
 
 function normalizeReport(report, task) {
-  if (!matchesWorkerReport(report, { taskId: task.id, version: task.runVersion, attempt: task.attempt })) return null;
-  const checks = Array.isArray(report.checks) ? report.checks.slice(0, 30).map((check) => ({
+  if (!matchesWorkerReport(report, { taskId: task.id, version: task.runVersion, attempt: task.attempt }) ||
+      (report.question != null && typeof report.question !== 'string')) return null;
+  // Both transports bound the envelope. Truncating before verification can hide a later failure.
+  const checks = Array.isArray(report.checks) ? report.checks.map((check) => ({
     criterionId: typeof check?.criterionId === 'string' ? check.criterionId.slice(0, 12).toUpperCase() : undefined,
-    name: String(check?.name ?? '').slice(0, 500),
+    name: typeof check?.name === 'string' ? check.name.slice(0, 500) : '',
     status: ['passed', 'failed', 'skipped'].includes(check?.status) ? check.status : 'skipped',
-    details: String(check?.details ?? '').slice(0, 1200),
+    details: typeof check?.details === 'string' ? check.details.slice(0, 1200) : '',
   })) : [];
   const collaboration = dependencyProposal(report);
   return {
@@ -711,7 +778,8 @@ function normalizeReport(report, task) {
     effort: task.effort, outcome: report.outcome,
     summary: report.summary.slice(0, 4000), checks,
     files: Array.isArray(report.files) ? report.files.filter((x) => typeof x === 'string').slice(0, 30) : [],
-    question: typeof report.question === 'string' ? report.question.slice(0, 2000) : '',
+    question: report.question?.trim().slice(0, 2000) ?? '',
+    ...(report.quota === true && { quota: true }),
     ...(collaboration && { collaboration }),
   };
 }
@@ -748,7 +816,10 @@ export class Controller {
 
   async tick({ waitForDispatch = true } = {}) {
     const { store, executor, config, observing, dispatching } = this;
-    store.heartbeat(this.owner);
+    // A running controller already has a heartbeat timer. Always recheck ownership before a tick.
+    const status = store.controller();
+    const age = Date.now() - Date.parse(status?.heartbeat);
+    if (status?.owner !== this.owner || !(age >= 0 && age < Math.min(2000, config.staleMs / 2))) store.heartbeat(this.owner);
     if (this.approvals) {
       await this.approvals.execute();
       for (const task of store.list({ requestingApproval: true })) {
@@ -790,7 +861,7 @@ export class Controller {
       }
     }
     if (waitForDispatch) await Promise.all(observing.values());
-    const current = store.dispatchCandidates();
+    const current = store.dispatchCandidates(activeStates);
     const byId = new Map(current.map((task) => [task.id, task]));
     const find = (id) => {
       if (!id) return;
@@ -806,9 +877,8 @@ export class Controller {
       if (active || task.launchUncertain) occupied.add(workspaceOf(task));
     }
     const launches = [];
-    for (const task of current) {
-      if (launches.length >= slots) break;
-      if (task.state !== 'queued' || task.childIds || task.pausedAt) continue;
+    for (const task of slots > 0 ? store.queued() : []) {
+      if (task.launchUncertain || task.childIds || task.pausedAt) continue;
       const parent = find(task.parentId);
       if (parent?.cancelRequested || parent?.pausedAt ||
           task.dependencies?.some((id) => find(id)?.state !== 'completed')) continue;
@@ -816,6 +886,7 @@ export class Controller {
       if (workspace && occupied.has(workspace)) continue;
       if (workspace) occupied.add(workspace);
       launches.push(task);
+      if (launches.length >= slots) break;
     }
     if (executor.ensureCoordinator && (!this.bindingChecked || launches.length)) {
       try {
@@ -836,12 +907,14 @@ export class Controller {
       for (const task of launches) track(dispatching, task.id, () => this.route(task, feedback, policy));
     }
     if (waitForDispatch) await this.drain();
+    else await Promise.resolve(); // Let already-resolved observations enqueue their writes before tick returns.
     store.settleGroups();
   }
 
   async recover(task) {
     const { store } = this;
-    const eligible = (current) => !current.run && current.attempt === task.attempt && recoverableStates.includes(current.state);
+    const eligible = (current) => !current.run && current.attempt === task.attempt &&
+      current.launchToken === task.launchToken && current.runVersion === task.runVersion && recoverableStates.includes(current.state);
     try {
       const run = await this.executor.recover(task);
       if (!run) return;
@@ -933,7 +1006,8 @@ export class Controller {
     const selected = config.workers.find((item) => item.enabled !== false && item.id === decision.workerId);
     const reasoning = selected ? effortFor(selected, claimed, decision, history) : null;
     const worker = selected ? { ...selected, effort: reasoning.effort } : null;
-    const next = store.change(task.id, (current) => {
+    let peers;
+    const next = await store.commitChange(task.id, (current) => {
       if (current.state !== 'routing') return false;
       if (current.version !== claimed.version || store.pausedBy(current) ||
           store.routingPolicy(this.config.adaptiveRouting).revision !== policy.revision) {
@@ -957,6 +1031,7 @@ export class Controller {
         current.detail = '任务已达到自动执行轮次上限，需要人工查看已有结果。';
       } else {
         current.attempt++;
+        peers = siblings(store, current).map(({ id, goal, state }) => ({ id, goal: goal.slice(0, 180), state }));
         Object.assign(current, { state: 'launching', phase: decision.phase,
           attemptsThisVersion: (current.attemptsThisVersion ?? 0) + 1, runVersion: current.version,
           workerId: worker.id, effort: worker.effort, model: worker.model,
@@ -971,10 +1046,9 @@ export class Controller {
           worktree: precedent.worktreePath, preview: precedent.preview?.url,
           files: (precedent.result?.files ?? []).slice(0, 12) };
       });
-      const peers = siblings(store, next).map(({ id, goal, state }) => ({ id, goal: goal.slice(0, 180), state }));
       const run = await this.executor.launch({ task: next, worker, attempt: next.attempt,
         prompt: makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, peers, config) });
-      store.change(task.id, (current) => {
+      await store.commitChange(task.id, (current) => {
         attachRun(current, run);
         if (current.state === 'launching') current.state = 'running';
       }, 'launched', { run, version: next.runVersion, attempt: next.attempt });
@@ -1036,9 +1110,9 @@ export class Controller {
     const report = normalizeReport(observed.report, task);
     const verification = checkReportCommit(report, task, this.config);
     if (verification) await verification;
-    const quota = observed.quota === true || isQuotaError(observed.detail) ||
+    const quota = observed.quota === true || report?.quota === true || isQuotaError(observed.detail) ||
       (report?.outcome !== 'success' && isQuotaError(report?.summary));
-    store.change(task.id, (current) => {
+    await store.commitChange(task.id, (current) => {
       if (!current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
           current.runVersion !== task.runVersion || current.run.dispatchId !== task.run.dispatchId) return false;
       if ((observed.completion || current.state === 'report_pending') && !report &&
@@ -1096,7 +1170,7 @@ export class Controller {
     const { run, until } = task.lateReport;
     const expired = Date.now() >= until;
     const observed = expired ? null : await this.executor.inspect(run).catch(() => null);
-    const report = observed?.quota ? null : normalizeReport(observed?.report, task);
+    const report = observed?.quota || observed?.report?.quota ? null : normalizeReport(observed?.report, task);
     const verification = checkReportCommit(report, task, this.config);
     if (verification) await verification;
     this.store.change(task.id, (current) => {

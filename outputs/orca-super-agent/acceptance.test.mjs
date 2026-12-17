@@ -524,6 +524,58 @@ const groupPlan = {
 };
 const serializedPlan = (plan) => 'SUPER_AGENT_PLAN\n' + JSON.stringify(plan);
 
+test('A-004: coordinator refusal and lost acknowledgement have distinct retry rules at every restart boundary', async (t) => {
+  for (const uncertain of [true, false]) for (const restarts of [0, 1, 2, 3]) {
+    const f = setup(t, { maxAttempts: 1 });
+    const { id } = f.store.create('edit CSS');
+    let calls = 0;
+    const launch = f.executor.launch.bind(f.executor);
+    f.executor.launch = async (args) => {
+      if (++calls === 1) throw Object.assign(new Error('unconfirmed'), { uncertain, bindingRejected: !uncertain });
+      return launch(args);
+    };
+    await f.tick();
+    for (let i = 0; i < 2; i++) {
+      if (restarts & (1 << i)) f.restart();
+      await f.tick();
+    }
+    const task = f.store.get(id);
+    assert.equal(task.state, uncertain ? 'attention' : 'running');
+    assert.equal(task.attemptsThisVersion, 1);
+    assert.equal(calls, uncertain ? 1 : 2);
+  }
+});
+
+test('A-002.3: quota only reassigns the failed sibling, for each restart boundary and source of quota evidence', async (t) => {
+  const { workers } = JSON.parse((await import('node:fs')).readFileSync(new URL('./models.example.json', import.meta.url)));
+  for (const restarts of [0, 1, 2, 3]) for (const source of ['report', 'detail', 'flag']) {
+    const f = setup(t, { workers });
+    const [front, sibling, downstream] = f.store.create(serializedPlan(groupPlan)).childIds;
+    await f.tick();
+    if (restarts & 1) f.restart();
+    const first = f.store.get(front), peer = f.store.get(sibling);
+    const inspect = f.executor.inspect.bind(f.executor);
+    f.executor.inspect = async (run) => {
+      if (run.sessionId !== first.run.sessionId) return inspect(run);
+      return { state: 'exited', quota: source === 'flag', detail: source === 'detail' ? 'quota exceeded' : undefined,
+        report: source === 'report' ? { taskId: front, version: 1, attempt: 1, outcome: 'failed', summary: 'quota exceeded' } : undefined };
+    };
+    await f.tick();
+    if (restarts & 2) f.restart();
+    await f.tick();
+    const retry = f.store.get(front);
+    assert.equal(first.workerId, 'gemini-frontend');
+    assert.equal(retry.workerId, 'sol-implement');
+    assert.equal(retry.effort, 'low');
+    assert.equal(retry.attempt, 2);
+    for (const key of ['version', 'worktreeId', 'worktreePath', 'phase', 'acceptance']) assert.deepEqual(retry[key], first[key]);
+    assert.deepEqual(f.store.get(sibling).run, peer.run);
+    assert.equal(f.store.get(downstream).attempt, 0);
+    assert.equal(f.executor.launches.length, 3);
+    assert.ok(f.store.quotaPaused('gemini'));
+  }
+});
+
 test('a grouped task fences acceptance, keeps a sibling running during quota failover and waits for dependencies', async (t) => {
   const { workers: configured } = JSON.parse((await import('node:fs')).readFileSync(new URL('./models.example.json', import.meta.url)));
   const f = setup(t, { workers: configured });

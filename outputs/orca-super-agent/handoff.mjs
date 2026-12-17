@@ -11,9 +11,12 @@ function relativeFile(path) {
 }
 
 export function handoffFor(store, task, notes = projectNotes(store)) {
-  const reports = store.history(task.id, 8, 'worker_report')
-    .filter(({ payload }) => payload.version === task.version && payload.attempt <= task.attempt && !payload.quota)
-    .slice(-3).reverse().map(({ seq, at, payload }) => ({
+  const reports = store.statement(`SELECT seq, at, payload FROM events WHERE task_id = ? AND kind = 'worker_report'
+    AND json_extract(payload, '$.version') = ? AND json_extract(payload, '$.attempt') <= ?
+    AND json_extract(payload, '$.quota') IS NOT TRUE ORDER BY seq DESC LIMIT 3`)
+    .all(task.id, task.version, task.attempt ?? 0)
+    .map(({ seq, at, payload }) => ({ seq, at, payload: JSON.parse(payload) }))
+    .map(({ seq, at, payload }) => ({
       seq, at, phase: payload.phase, attempt: payload.attempt, worker: payload.workerId,
       dispatchId: payload.dispatchId, outcome: payload.outcome,
       summary: payload.summary?.slice(0, 500), verificationPassed: hasVerification(payload, task),

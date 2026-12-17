@@ -40,6 +40,7 @@ function currentEvidence(evidence, task) {
 
 export function hasVerification(evidence, task) {
   return currentEvidence(evidence, task) && evidence.phase === 'verify' && evidence.outcome === 'success' &&
+    !evidence.quota && !clean(evidence.question, 1) &&
     Array.isArray(evidence.checks) && evidence.checks.length > 0 &&
     evidence.checks.every((check) => clean(check?.name, 100) && check.status === 'passed') &&
     (!task.acceptance || task.acceptance.every(({ id }) =>

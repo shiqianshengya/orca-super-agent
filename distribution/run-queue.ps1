@@ -1,6 +1,7 @@
 param([switch]$WaitForOrca, [string]$ConfigPath, [string]$AgentPath, [string]$NodePath)
 
 $ErrorActionPreference = 'Stop'
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 $node = if ($NodePath) { (Get-Item -LiteralPath $NodePath).FullName } else { (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'node-path.txt') -Raw -Encoding UTF8).Trim() }
 $config = if ($ConfigPath) { (Get-Item -LiteralPath $ConfigPath).FullName } else { Join-Path $PSScriptRoot 'project.json' }
 $agent = if ($AgentPath) { (Get-Item -LiteralPath $AgentPath).FullName } else { Join-Path $PSScriptRoot 'orca-super-agent\agent.mjs' }

@@ -3,14 +3,20 @@ import { promisify } from 'node:util';
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, normalize, resolve } from 'node:path';
-import { approvalTaskId, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
+import { approvalTaskId, commitPattern as sha, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
 import { hasVerification } from './router.mjs';
 import { taskQuestion } from './worker-report.mjs';
 
 const exec = promisify(execFile);
-const sha = /^[a-f0-9]{40,64}$/;
 const stamp = () => new Date().toISOString();
 const activeCards = ['pending', 'approved', 'applying'];
+const versionField = "json_extract(data, '$.version')";
+const parentField = "json_extract(data, '$.parentId')";
+const titlePrefix = "substr(json_extract(data, '$.goal'), 1, 180)";
+const pausedField = "nullif(json_extract(data, '$.pausedAt'), '')";
+const delivered = `(json_extract(data, '$.state') = 'completed' AND json_extract(data, '$.result.version') = ${versionField}) IS TRUE`;
+const attention = `((${pausedField} IS NOT NULL AND json_extract(data, '$.state') <> 'cancelled')
+  OR (json_extract(data, '$.childIds') IS NULL AND json_extract(data, '$.state') IN ('needs_input','attention'))) IS TRUE`;
 const currentResult = (task, version) => task.version === version && task.result?.version === version;
 const awaitsApproval = (task, version) => task.version === version && task.state === 'awaiting_approval';
 const branchCard = (task, kind, details) => ({
@@ -125,7 +131,10 @@ export class Approvals {
     this.db = store.db;
     this.db.exec(`CREATE TABLE IF NOT EXISTS approval_cards (
       id TEXT PRIMARY KEY, task_id TEXT NOT NULL, version INTEGER NOT NULL,
-      kind TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(task_id, version, kind))`);
+      kind TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(task_id, version, kind));
+      CREATE INDEX IF NOT EXISTS panel_results ON tasks(id, ${versionField}, ${parentField}) WHERE ${delivered};
+      CREATE INDEX IF NOT EXISTS panel_titles ON tasks(id, ${titlePrefix});
+      CREATE INDEX IF NOT EXISTS panel_attention ON tasks(id, ${parentField}, ${pausedField}) WHERE ${attention};`);
   }
 
   handoffPolicy(task, source, target) {
@@ -372,11 +381,11 @@ export class Approvals {
       if (!currentResult(task, version) || task.state !== 'completed') {
         throw new Error('只有当前版本已交付的成果可以验收。');
       }
-      const prior = this.byTask(id, version, 'review');
+      const prior = this.byTask(task.id, version, 'review');
       if (prior) return prior;
-      const card = { id: randomUUID(), kind: 'review', taskId: id, version, status: 'accepted', decidedAt: stamp() };
+      const card = { id: randomUUID(), kind: 'review', taskId: task.id, version, status: 'accepted', decidedAt: stamp() };
       this.put(card);
-      this.store.event(id, 'human_review_accepted', { version, id: card.id });
+      this.store.event(task.id, 'human_review_accepted', { version, id: card.id });
       for (const verified of task.childIds?.map((child) => this.store.get(child)) ?? [task]) {
         const report = verified.result;
         if (!report?.workerId || !hasVerification(report, verified)) continue;
@@ -389,8 +398,11 @@ export class Approvals {
   }
 
   snapshot(input = {}) {
-    const tasks = this.store.list();
-    const byId = new Map(tasks.map((task) => [task.id, task]));
+    return this.store.transaction(() => this.#readBoard(input), { deferred: true });
+  }
+
+  #readBoard(input) {
+    const get = (id) => this.store.get(id);
     const title = (task, limit = 180) => task.goal.split(/\r?\n/, 1)[0].slice(0, limit);
     const row = (task) => ({
       id: task.id, version: task.version, title: title(task),
@@ -404,33 +416,42 @@ export class Approvals {
         reportPath: task.workerReceipt.reportPath, summary: task.workerReceipt.summary?.slice(0, 800),
       } : undefined,
       children: task.result?.children?.map(({ id, summary }) => ({ id, summary: summary?.slice(0, 180) })),
-      reworkChoices: task.childIds?.map((id) => ({ id, title: title(byId.get(id) ?? this.store.get(id), 90) })),
+      reworkChoices: task.childIds?.map((id) => ({ id, title: title(get(id), 90) })),
     });
-    const approvals = [], reviews = [], accepted = [], blocked = [];
-    for (const task of tasks) {
-      if (task.state === 'awaiting_approval') {
-        let card = this.byTask(task.id, task.version, 'merge');
-        if (!activeCards.includes(card?.status)) card = this.byTask(task.id, task.version, 'handoff');
-        if (activeCards.includes(card?.status)) approvals.push({ task, card });
-      } else if (task.state === 'completed' && currentResult(task, task.version)) {
-        if (this.byTask(task.id, task.version, 'review')) accepted.push(task);
-        else if (!task.parentId) reviews.push({ task });
-      }
-      if ((task.pausedAt && task.state !== 'cancelled') ||
-          (!task.childIds && ['needs_input', 'attention'].includes(task.state) && !this.store.pausedBy(task))) {
-        blocked.push({ task });
-      }
+    const cards = new Map();
+    for (const { id, version } of this.store.list({ states: ['awaiting_approval'] })) {
+      let card = this.byTask(id, version, 'merge');
+      if (!activeCards.includes(card?.status)) card = this.byTask(id, version, 'handoff');
+      if (activeCards.includes(card?.status)) cards.set(id, card);
     }
-    const lists = { approvals, reviews, blocked };
+    // Only materialize the visible tasks. Preserve insertion order even across A-999.
+    const ids = (sql) => JSON.parse(this.store.statement(`SELECT json_group_array(id) AS ids FROM (${sql})`).get().ids);
+    const reviewed = `EXISTS (SELECT 1 FROM approval_cards c WHERE c.task_id = tasks.id
+      AND c.version = json_extract(tasks.data, '$.version') AND c.kind = 'review')`;
+    const results = `SELECT id FROM tasks INDEXED BY panel_results WHERE ${delivered}`;
+    const accepted = ids(`${results} AND ${reviewed} ORDER BY rowid DESC LIMIT 12`);
+    const reviews = ids(`${results} AND ${parentField} IS NULL AND NOT ${reviewed} ORDER BY rowid`);
+    const blocked = ids(`SELECT id FROM tasks INDEXED BY panel_attention WHERE ${attention}
+      AND (${pausedField} IS NOT NULL OR ${parentField} IS NULL OR NOT EXISTS
+        (SELECT 1 FROM tasks p WHERE p.id = json_extract(tasks.data, '$.parentId')
+          AND nullif(json_extract(p.data,'$.pausedAt'), '') IS NOT NULL)) ORDER BY rowid`);
+    const lists = { approvals: [...cards.keys()], reviews, blocked };
     let pagination;
     if (Number.isSafeInteger(input?.page) && input.page >= 0) {
       const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
+      const matches = new Set();
+      if (query) {
+        const titles = this.store.statement(`SELECT id, ${titlePrefix} AS goal FROM tasks INDEXED BY panel_titles`);
+        for (const task of titles.iterate()) {
+          if (`${task.id} ${title(task)}`.toLowerCase().includes(query)) matches.add(task.id);
+        }
+      }
       const sections = Object.keys(lists);
       const counts = {}, pages = {};
       for (const name of sections) {
         const items = lists[name];
         counts[name] = items.length;
-        if (query) lists[name] = items.filter(({ task }) => `${task.id} ${title(task)}`.toLowerCase().includes(query));
+        if (query) lists[name] = items.filter((id) => matches.has(id));
         pages[name] = Math.max(1, Math.ceil(lists[name].length / 24));
       }
       const section = sections.includes(input.section) ? input.section : sections.find((name) => counts[name]) ?? 'blocked';
@@ -442,9 +463,9 @@ export class Approvals {
       pagination = { section, counts, page, pages, query };
     }
     return { project: this.config.projectPath,
-      approvals: lists.approvals.map(({ task, card }) => ({ ...row(task), card })),
-      reviews: lists.reviews.map(({ task }) => row(task)), accepted: accepted.slice(-12).reverse().map(row),
-      blocked: lists.blocked.map(({ task }) => ({
+      approvals: lists.approvals.map((id) => ({ ...row(get(id)), card: cards.get(id) })),
+      reviews: lists.reviews.map((id) => row(get(id))), accepted: accepted.map((id) => row(get(id))),
+      blocked: lists.blocked.map(get).map((task) => ({
         ...row(task), pausedAt: task.pausedAt, recoverable: !task.pausedAt && task.state === 'needs_input',
         question: taskQuestion(task) ?? undefined,
         mergeRetry: this.byTask(task.id, task.version, 'merge')?.target?.slice(11) ?? task.blockedMergeTarget,

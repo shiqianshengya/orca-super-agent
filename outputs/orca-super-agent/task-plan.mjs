@@ -20,7 +20,7 @@ function normalizeTaskPlan(value) {
   }
   const tasks = value.tasks.map((child) => {
     const { key, goal, readOnly, intensity, workspaceFrom, dependsOn, acceptance } = child ?? {};
-    if (!keyPattern.test(key ?? '') || typeof readOnly !== 'boolean' || !['low', 'medium', 'high'].includes(intensity) ||
+    if (typeof key !== 'string' || !keyPattern.test(key) || typeof readOnly !== 'boolean' || !['low', 'medium', 'high'].includes(intensity) ||
         !Array.isArray(acceptance) || !acceptance.length || acceptance.length > 6 ||
         !Array.isArray(dependsOn) || dependsOn.some((key) => typeof key !== 'string') ||
         (workspaceFrom !== undefined && !dependsOn.includes(workspaceFrom))) {
