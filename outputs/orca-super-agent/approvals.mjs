@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { approvalTaskId, commitPattern as sha, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
 import { hasVerification } from './router.mjs';
@@ -169,13 +169,15 @@ export class Approvals {
   }
 
   register(card, task, detail) {
+    card.operationId = createHash('sha256').update(JSON.stringify([this.config.projectPath, task.id, task.version,
+      card.kind, card.source, card.target, card.expected, task.acceptance])).digest('hex');
     this.put(card);
     if (card.status === 'denied') return card;
     const { id: approvalId, source, target, expected, version } = card;
     const ready = card.status === 'applied';
     if (card.kind === 'merge') task.blockedMergeTarget = null;
     this.store.put({ ...task, state: ready ? 'completed' : 'awaiting_approval', detail },
-      ready ? 'approval_not_needed' : 'approval_requested', { approvalId, source, target, expected, version });
+      ready ? 'approval_not_needed' : 'approval_requested', { approvalId, operationId: card.operationId, source, target, expected, version });
     return card;
   }
 
@@ -301,7 +303,7 @@ export class Approvals {
           ? '本地合并已拒绝。可重新申请或修改任务要求。' : '本地交接操作已拒绝。可修改任务要求后继续。';
         this.store.put({ ...task, state: 'needs_input', detail });
       }
-      this.store.event(task.id, 'approval_decided', { approvalId: card.id, decision });
+      this.store.event(task.id, 'approval_decided', { approvalId: card.id, operationId: card.operationId, decision });
       return card;
     });
   }
@@ -398,7 +400,7 @@ export class Approvals {
         const latest = this.store.get(card.taskId);
         const stale = failure && /旧批准无效|重新复核/.test(failure);
         this.put({ ...settled, status: failure ? (stale ? 'stale' : 'blocked') : 'applied', finishedAt: stamp(), failure });
-        this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, target: card.target, resultHead: settled.resultHead });
+        this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, operationId: card.operationId, target: card.target, resultHead: settled.resultHead });
         if (!awaitsApproval(latest, card.version)) return;
         const detail = failure ?? (isMerge
           ? `本地分支 ${card.target.slice(11)} 已包含批准的提交。`

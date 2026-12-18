@@ -49,10 +49,16 @@ export function controllerAlive(status) {
   catch (error) { return error.code !== 'ESRCH'; }
 }
 
-function attachRun(task, run) {
+export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function attachRun(task, run, recovered = false) {
   const expected = { taskId: task.id, version: task.runVersion, attempt: task.attempt, workerId: task.workerId,
     launchToken: task.launchToken, worktreeId: task.worktreeId };
-  if (!run || Object.entries(expected).some(([key, value]) => value != null && key in run && run[key] !== value)) {
+  const legacy = !run?.kind && run?.sessionId === task.id + ':' + task.attempt &&
+    run.workerId === task.workerId && run.worktreeId;
+  if (!run || (recovered && !legacy && (run.version !== task.runVersion || run.attempt !== task.attempt ||
+      !(run.dispatchId || run.sessionId) || (!run.taskId && !run.worktreeId && !run.launchToken))) ||
+      Object.entries(expected).some(([key, value]) => value != null && key in run && run[key] !== value)) {
     throw new Error('派工回执与原任务或工作区不符，保留原现场。');
   }
   task.run = run;
@@ -117,6 +123,12 @@ export class Store {
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS protect_criteria BEFORE UPDATE OF data ON tasks
+      WHEN json_type(old.data, '$.acceptance')='array' AND (
+        json_extract(old.data,'$.acceptance') IS NOT json_extract(new.data,'$.acceptance') OR
+        json_extract(old.data,'$.constraints') IS NOT json_extract(new.data,'$.constraints') OR
+        json_extract(old.data,'$.readOnly') IS NOT json_extract(new.data,'$.readOnly'))
+      BEGIN SELECT RAISE(ABORT,'Frozen acceptance or scope changed'); END;
       CREATE INDEX IF NOT EXISTS root_number ON tasks(CAST(SUBSTR(id,3) AS INTEGER)) WHERE instr(id, '.') = 0;
       CREATE INDEX IF NOT EXISTS tasks_by_state ON tasks(${taskState});
       CREATE INDEX IF NOT EXISTS pending_plans ON tasks(id) WHERE ${unplannedRoots};
@@ -989,7 +1001,7 @@ export class Controller {
       if (!run) return;
       store.change(task.id, (current) => {
         if (!eligible(current)) return false;
-        attachRun(current, run);
+        attachRun(current, run, true);
         current.launchUncertain = false;
         if (current.state === 'attention') current.state = 'running';
       }, 'launch_recovered', { run });
@@ -1006,7 +1018,7 @@ export class Controller {
     const { store } = this;
     const config = { ...this.config, adaptiveRouting: policy.mode };
     const claimed = store.change(task.id, (current) => {
-      if (current.state !== 'queued' || store.pausedBy(current) ||
+      if (current.state !== 'queued' || current.launchUncertain || current.run || current.version !== task.version || store.pausedBy(current) ||
           current.dependencies?.some((id) => store.get(id).state !== 'completed')) return false;
       if (current.workspaceFrom && !current.worktreeId) {
         const { worktreeId, worktreePath } = store.get(current.workspaceFrom);
@@ -1123,6 +1135,16 @@ export class Controller {
         current.detail = '任务已达到自动执行轮次上限，需要人工查看已有结果。';
       } else {
         current.attempt++;
+        const criteriaHash = digest([current.goal, current.constraints, current.acceptance, current.instructions]);
+        const operationId = digest([config.projectPath, current.id, current.version, decision.phase, criteriaHash]);
+        const dispatchKey = digest([operationId, current.attempt]);
+        const intent = { operationId, dispatchKey, criteriaHash, version: current.version, attempt: current.attempt,
+          phase: decision.phase, workerId: worker.id, effort: worker.effort, worktreeId: current.worktreeId,
+          worktreePath: current.worktreePath, startedAt: Date.now() };
+        if (!store.event(current.id, 'dispatch_intent', intent, 'dispatch:' + dispatchKey)) {
+          throw new Error('派工轮次已登记，需要核查原回执。');
+        }
+        current.intent = intent;
         if (cost) store.event(task.id, 'budget_reserved', { ...cost, attempt: current.attempt });
         peers = siblings(store, current).map(({ id, goal, state }) => ({ id, goal: goal.slice(0, 180), state }));
         Object.assign(current, { state: 'launching', phase: decision.phase,
@@ -1142,14 +1164,17 @@ export class Controller {
       const run = await this.executor.launch({ task: next, worker, attempt: next.attempt,
         prompt: makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, peers, config) });
       await store.commitChange(task.id, (current) => {
+        if (!['launching', 'cancel_pending'].includes(current.state) || current.launchToken !== next.launchToken ||
+            current.run || current.intent?.dispatchKey !== next.intent.dispatchKey) return false;
         attachRun(current, run);
         if (current.state === 'launching') current.state = 'running';
-      }, 'launched', { run, version: next.runVersion, attempt: next.attempt });
+      }, 'launched', { run, version: next.runVersion, attempt: next.attempt, dispatchKey: next.intent.dispatchKey });
     } catch (error) {
       const detail = fact(error);
       const uncertain = error.uncertain !== false;
       const quota = isQuotaError(detail) || isQuotaError(error.code);
       store.change(task.id, (current) => {
+        if (current.launchToken !== next.launchToken || current.run) return false;
         Object.assign(current, { launchUncertain: uncertain, launchRequestId: uncertain ? error.requestId ?? null : null,
           detail });
         const provider = providerFor(worker);
@@ -1220,7 +1245,12 @@ export class Controller {
     await store.commitChange(task.id, (current) => {
       if (!current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
           current.runVersion !== task.runVersion || current.run.dispatchId !== task.run.dispatchId) return false;
-      if ((observed.completion || current.state === 'report_pending') && !report &&
+      if (observed.completion?.dispatchId && task.run.dispatchId && observed.completion.dispatchId !== task.run.dispatchId) {
+        current.detail = '完成回执属于其他派工，等待原回执。';
+        return;
+      }
+      if ((observed.completion || current.state === 'report_pending' ||
+          (!quota && task.run.kind === 'supervised' && task.run.dispatchId)) && !report &&
           current.version === task.runVersion && current.state !== 'cancel_pending') {
         const sameReceipt = current.state === 'report_pending' && current.workerReceipt?.attempt === task.attempt;
         const receivedAt = sameReceipt ? current.workerReceipt.receivedAt : now();
@@ -1244,6 +1274,11 @@ export class Controller {
       }
       current.run = null;
       current.stopAttempted = false;
+      if (current.intent) {
+        const { dispatchKey, startedAt, operationId } = current.intent;
+        store.event(task.id, 'dispatch_usage', { dispatchKey, operationId, elapsedMs: Math.max(0, Date.now() - startedAt),
+          outcome: quota ? 'quota' : report?.outcome ?? 'unconfirmed' }, 'usage:' + dispatchKey);
+      }
       recordReport(store, current, report, task.run.dispatchId, { quota });
       if (this.config.selfHeal?.enabled === true && current.version === task.runVersion &&
           current.state !== 'cancel_pending' && !quota && !report?.collaboration && report?.outcome === 'failed') {
