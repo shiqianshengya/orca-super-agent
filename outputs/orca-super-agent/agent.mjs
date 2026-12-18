@@ -9,10 +9,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Store, Controller, controllerAlive } from './controller.mjs';
 import { taskCommand } from './task-commands.mjs';
 import { taskQuestion } from './worker-report.mjs';
-import { decide, summarizeRoutingReplay } from './router.mjs';
-import { providerFor } from './quota.mjs';
+import { decide, summarizeRoutingReplay, inspectRoutingReplay } from './router.mjs';
+import { normalizeBudget, providerFor } from './quota.mjs';
 import { previewDirectory } from './preview.mjs';
-import { normalizeActionPolicy } from './action-policy.mjs';
+import { evaluateActionPolicy, normalizeActionPolicy } from './action-policy.mjs';
 
 const entryPath = fileURLToPath(import.meta.url);
 const exec = promisify(execFile);
@@ -29,6 +29,7 @@ const help = `本地 Orca Super-agent
   node agent.mjs insights                查看本项目各阶段 Worker 的历史证据统计
   node agent.mjs site <动作>              现场状态、人工接管、能力发现或签名交接
   node agent.mjs policy                  查看当前路由策略版本
+  node agent.mjs policy replay <版本> <回放结果.json>
   node agent.mjs policy <模式|rollback> <版本> [回放结果.json]
                                          变更后续派工所用策略
   node agent.mjs supervise [工作区路径]   配置专用 Orca 总控终端，启用主动停止
@@ -43,6 +44,7 @@ const help = `本地 Orca Super-agent
   node agent.mjs handoff A-001            查看当前版本的交接记录
   node agent.mjs memory                  查看项目决定及记录时间
   node agent.mjs log [A-001]              查看决策与环境事件
+  node agent.mjs audit [A-001]            查看移动控制中心操作审计记录
   node agent.mjs cancel A-001             请求取消并等待停止确认
   node agent.mjs pause A-001              暂停后续派工，保留当前轮结果
   node agent.mjs resume A-001             解除暂停，继续检查原有依赖
@@ -68,12 +70,20 @@ export function loadConfig(path) {
   const input = parseJson(readFileSync(file, 'utf8'));
   const config = {
     mode: 'orca', dataDir: './state', pollMs: 2000, staleMs: 300000,
-    maxParallel: 2, maxAttempts: 12, workers: templates, ...input,
+    maxParallel: 2, maxAttempts: 12, workers: templates, selfHeal: { enabled: false }, ...input,
   };
   if (!['orca', 'codex', 'peer'].includes(config.mode)) throw new Error('mode 需要为 orca、codex 或 peer。');
   if (config.adaptiveRouting !== undefined && !['disabled', 'shadow', 'enabled'].includes(config.adaptiveRouting)) {
     throw new Error('adaptiveRouting 应为 disabled、shadow 或 enabled。');
   }
+  const auto = config.routingAutoRollback === undefined ? {} : config.routingAutoRollback;
+  if (!auto || typeof auto !== 'object' || Array.isArray(auto)) throw new Error('Invalid routingAutoRollback config.');
+  config.routingAutoRollback = { enabled: false, threshold: 3, ...auto };
+  const { enabled, threshold } = config.routingAutoRollback;
+  if (typeof enabled !== 'boolean' || !Number.isSafeInteger(threshold) || threshold < 1) {
+    throw new Error('routingAutoRollback requires a boolean enabled and a positive integer threshold.');
+  }
+  config.modelBudget = normalizeBudget(config.modelBudget);
   config.actionPolicy = normalizeActionPolicy(config.actionPolicy);
   for (const key of ['projectPath', 'dataDir']) {
     if (!nonBlank(config[key])) throw new Error(`请配置 ${key}。`);
@@ -288,6 +298,16 @@ export async function main(args = process.argv.slice(2)) {
       workers: store.routingFeedback() });
     else if (command === 'policy') {
       if (!words.length) return print(store.routingPolicy(config.adaptiveRouting));
+      if (words[0] === 'replay') {
+        if (words.length !== 3 || !/^\d+$/.test(words[1]) || !Number.isSafeInteger(Number(words[1]))) {
+          throw new Error('Usage: policy replay <revision> <report.json>');
+        }
+        const bytes = readFileSync(resolve(words[2]));
+        const result = inspectRoutingReplay(parseJson(bytes.toString('utf8')));
+        return print(store.recordRoutingReplay(config, Number(words[1]), {
+          ...result, hash: createHash('sha256').update(bytes).digest('hex'),
+        }));
+      }
       const [mode, revision, path] = words;
       if (!/^\d+$/.test(revision ?? '') || words.length !== (mode === 'enabled' ? 3 : 2)) {
         throw new Error('需要指定当前版本。启用时还需要已通过的回放结果文件。');
@@ -323,6 +343,12 @@ export async function main(args = process.argv.slice(2)) {
         throw new Error('用法：preview A-001 <工作区相对目录> [--port 0..65535]。');
       }
       const directory = await previewDirectory(task.worktreePath, words[1]);
+      const action = { type: 'local_preview', projectPath: config.projectPath, taskId: task.id,
+        taskVersion: task.version, directory };
+      const policy = evaluateActionPolicy(config.actionPolicy, action,
+        { ...action, origin: 'controller', loopbackOnly: true });
+      if (policy.mode) store.event(task.id, 'action_policy_evaluated', policy);
+      if (policy.decision === 'deny') throw new Error('Local preview denied by project action policy.');
       const previous = store.list().find((entry) => entry.preview?.directory === directory && entry.worktreeId === task.worktreeId &&
         (!port || entry.preview.port === port))?.preview;
       const live = previous && (await fetch(new URL(`/.orca-preview/${previous.token}`, previous.url),
@@ -339,13 +365,30 @@ export async function main(args = process.argv.slice(2)) {
     else if (command === 'handoff' || command === 'memory') print(apply(command, command === 'handoff' ? { id: id() } : undefined));
     else if (command === 'status') showStatus(words[0] && id(), display, values.json ? print : lines);
     else if (command === 'log') print(store.history(words[0] ? id() : null, 200));
+    else if (command === 'audit') {
+      const taskId = words[0] ? id() : null;
+      const rows = store.statement(`
+        SELECT seq, task_id AS taskId, at, payload FROM events
+        WHERE kind = 'mobile_audit' ${taskId ? 'AND task_id = ?' : ''}
+        ORDER BY seq DESC LIMIT 200
+      `).all(...(taskId ? [taskId] : []));
+      print(rows.map((row) => ({ seq: row.seq, taskId: row.taskId, at: row.at, ...JSON.parse(row.payload) })));
+    }
     else if (command === 'bind') {
       const taskId = id();
       store.bind(taskId, words[1]);
       print({ taskId, thread: words[1] });
     } else if (command === 'event') {
       if (!words[0]) throw new Error('请提供事件 JSON 的路径。');
-      print(store.signal(parseJson(readFileSync(resolve(words.join(' ')), 'utf8'))));
+      const event = parseJson(readFileSync(resolve(words.join(' ')), 'utf8'));
+      const receipt = store.signal(event);
+      if (receipt.inserted && event.source === 'local-ci' && event.status === 'failed' &&
+          config.selfHeal?.enabled === true) {
+        const controller = new Controller(config, store, null);
+        receipt.selfHeal = await controller.selfHealFailure({ kind: 'ci', profile: event.thread,
+          taskId: receipt.taskId, commit: event.commit, signalId: event.id, details: event.text });
+      }
+      print(receipt);
     } else if (command === 'console' || command === 'run') {
       const executor = command === 'run' ? await executorFor(config) : null;
       const input = createInterface({ input: process.stdin, output: process.stdout });

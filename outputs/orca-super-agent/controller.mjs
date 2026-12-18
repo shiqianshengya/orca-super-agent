@@ -1,3 +1,4 @@
+import { runSelfHeal } from './self-heal.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -5,7 +6,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { decide, hasVerification, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
-import { isQuotaError, providerFor } from './quota.mjs';
+import { budgetQuote, normalizeBudget, isQuotaError, providerFor } from './quota.mjs';
+import { evaluateActionPolicy } from './action-policy.mjs';
 import { effortFor, inferTaskPlan, parseTaskPlan } from './task-plan.mjs';
 import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } from './approvals.mjs';
 import { matchesWorkerReport, taskQuestion } from './worker-report.mjs';
@@ -321,12 +323,63 @@ export class Store {
     return entry ? { revision: entry.seq, ...entry.payload } : { revision: 0, mode: fallback };
   }
 
+  previousRoutingPolicy(current) {
+    if (!current.previous || current.previous === current.mode) return null;
+    const row = this.statement(
+      "SELECT seq, payload FROM events WHERE kind = 'routing_policy' AND task_id IS NULL AND seq < ? ORDER BY seq DESC LIMIT 1"
+    ).get(current.revision);
+    const previous = row ? { revision: row.seq, ...JSON.parse(row.payload) } : { revision: 0, mode: current.previous };
+    if (previous.mode !== current.previous) return null;
+    if (previous.mode === 'enabled' && !/^[a-f0-9]{64}$/.test(previous.evidence ?? '')) return null;
+    return previous;
+  }
+
+  recordRoutingReplay(config, revision, sample) {
+    return this.transaction(() => {
+      const policy = this.routingPolicy(config.adaptiveRouting);
+      const settings = config.routingAutoRollback;
+      const receipt = { policy, verdict: sample.verdict, recorded: false };
+      if (!settings?.enabled || policy.mode === 'disabled') return receipt;
+      if (policy.revision !== revision) throw new Error('Replay policy revision is stale.');
+      const recorded = this.event(null, 'routing_replay', { revision, ...sample },
+        `routing-replay:${revision}:${sample.hash}`);
+      if (!recorded) return receipt;
+      receipt.recorded = true;
+      if (sample.verdict === 'improved') return receipt;
+      const rows = this.statement(`
+        SELECT at, payload FROM events
+        WHERE task_id IS NULL AND kind = 'routing_replay' AND json_extract(payload, '$.revision') = ?
+        ORDER BY seq DESC LIMIT ?
+      `).all(revision, settings.threshold);
+      const samples = rows.map(({ at, payload }) => ({ at, ...JSON.parse(payload) }));
+      if (samples.length < settings.threshold || samples.some(({ verdict }) => verdict === 'improved')) return receipt;
+      // Follow the restored version's history so a second rollback cannot reactivate the failed version.
+      const restored = policy.autoRollback && this.statement(
+        "SELECT seq, payload FROM events WHERE kind = 'routing_policy' AND task_id IS NULL AND seq = ?"
+      ).get(policy.lineageRevision ?? policy.restoredRevision);
+      const source = policy.autoRollback
+        ? restored && { revision: restored.seq, ...JSON.parse(restored.payload) }
+        : policy;
+      const target = source && this.previousRoutingPolicy(source);
+      if (!target) return { ...receipt, reason: 'no-known-good-predecessor' };
+      this.event(null, 'routing_policy', {
+        mode: target.mode, previous: policy.mode, ...(target.evidence && { evidence: target.evidence }),
+        rollbackOf: revision, restoredRevision: target.revision, autoRollback: true,
+        lineageRevision: target.lineageRevision ?? target.revision,
+        samples: samples.reverse().map(({ hash, verdict, at }) => ({ hash, verdict, at })),
+      });
+      return { ...receipt, policy: this.routingPolicy(config.adaptiveRouting) };
+    });
+  }
+
   changeRoutingPolicy(fallback, revision, mode, evidence) {
     return this.transaction(() => {
       const current = this.routingPolicy(fallback);
       if (current.revision !== revision) throw new Error('路由策略已变化，请核对当前版本后再操作。');
       const rollback = mode === 'rollback';
-      const next = rollback ? current.previous : mode;
+      const target = rollback ? this.previousRoutingPolicy(current) : null;
+      const next = rollback ? target?.mode : mode;
+      if (rollback) evidence = target?.evidence;
       if (!['disabled', 'shadow', 'enabled'].includes(next)) throw new Error('没有可应用的路由策略。');
       if (!rollback && next === 'enabled' && !/^[a-f0-9]{64}$/.test(evidence ?? '')) {
         throw new Error('启用策略需要通过对照回放的证据指纹。');
@@ -800,6 +853,7 @@ function checkReportCommit(report, task, config) {
 export class Controller {
   constructor(config, store, executor) {
     this.config = config;
+    this.modelBudget = normalizeBudget(config.modelBudget);
     this.store = store;
     this.executor = executor;
     this.approvals = config.approvals && new Approvals(store, config);
@@ -808,6 +862,21 @@ export class Controller {
     this.bindingError = null;
     this.dispatching = new Map();
     this.observing = new Map();
+  }
+
+  async selfHealFailure(failure) {
+    if (this.config.selfHeal?.enabled !== true ||
+        !Object.hasOwn(this.config.selfHeal.profiles ?? {}, failure.profile)) return null;
+    let result;
+    try {
+      const { workspace, ...snapshot } = failure;
+      const commit = failure.kind === 'test' ? await verifiedCommit(this.config, workspace) : failure.commit;
+      result = await runSelfHeal(this.config, { ...snapshot, commit });
+    } catch (error) {
+      result = { status: 'blocked', reason: fact(error) };
+    }
+    if (result) this.store.event(failure.taskId ?? null, 'self_heal_result', result);
+    return result;
   }
 
   start() { this.store.acquire(this.owner); }
@@ -989,9 +1058,25 @@ export class Controller {
       const unavailable = new Set(claimed.failedWorkerIds ?? []);
       const workers = config.workers.filter((item) => !unavailable.has(item.id) && !store.quotaPaused(providerFor(item)));
       const args = { task: claimed, workers, history, evidence: claimed.evidence, feedback,
-        config: config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini') ? { ...config, router: null } : config,
+        config: this.modelBudget || (config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini')) ? { ...config, router: null } : config,
         workspaceNotes: notes.map(({ text }) => text) };
       decision = await decide(args);
+      if (this.modelBudget) {
+        let candidates = workers;
+        while (['dispatch', 'review'].includes(decision.action)) {
+          const candidate = candidates.find((item) => item.id === decision.workerId);
+          if (!candidate) break;
+          const { effort } = effortFor(candidate, claimed, decision, history);
+          const quote = budgetQuote(store, this.modelBudget, claimed.id, candidate, effort);
+          if (!quote.blocked) break;
+          store.event(task.id, 'budget_blocked', { ...quote, workerId: candidate.id, effort, version: claimed.version });
+          candidates = candidates.filter((item) => item.id !== candidate.id);
+          decision = await decide({ ...args, workers: candidates });
+          if (decision.action === 'needs_input') {
+            decision = { ...decision, reason: 'Model dispatch blocked by the daily or task budget.' };
+          }
+        }
+      }
       if (decision.quotaProvider) {
         const provider = decision.quotaProvider;
         this.pauseProvider(provider);
@@ -1020,6 +1105,13 @@ export class Controller {
         Object.assign(current, { state: 'queued', detail: '模型刚进入额度暂停，本任务会重新选择 Worker。' });
         return;
       }
+      const cost = worker && ['dispatch', 'review'].includes(decision.action)
+        ? budgetQuote(store, this.modelBudget, current.id, worker, worker.effort) : null;
+      if (cost?.blocked) {
+        store.event(task.id, 'budget_blocked', cost);
+        Object.assign(current, { state: 'queued', detail: 'Model budget changed during dispatch; routing will retry.' });
+        return;
+      }
       current.detail = decision.reason;
       if (decision.action === 'finish' && hasVerification(current.evidence, current)) {
         Object.assign(current, { state: 'completed', result: current.evidence });
@@ -1031,6 +1123,7 @@ export class Controller {
         current.detail = '任务已达到自动执行轮次上限，需要人工查看已有结果。';
       } else {
         current.attempt++;
+        if (cost) store.event(task.id, 'budget_reserved', { ...cost, attempt: current.attempt });
         peers = siblings(store, current).map(({ id, goal, state }) => ({ id, goal: goal.slice(0, 180), state }));
         Object.assign(current, { state: 'launching', phase: decision.phase,
           attemptsThisVersion: (current.attemptsThisVersion ?? 0) + 1, runVersion: current.version,
@@ -1059,15 +1152,26 @@ export class Controller {
       store.change(task.id, (current) => {
         Object.assign(current, { launchUncertain: uncertain, launchRequestId: uncertain ? error.requestId ?? null : null,
           detail });
-        if (quota) this.pauseProvider(providerFor(worker));
+        const provider = providerFor(worker);
+        if (quota) this.pauseProvider(provider);
+        const canRetryQuota = quota && !uncertain && this.quotaReassignmentAllowed(current, provider);
         if (current.state === 'cancel_pending' && !uncertain) current.state = 'cancelled';
         if (current.state !== 'launching') return;
-        current.state = uncertain ? 'attention' : quota || error.bindingRejected ? 'queued' : 'needs_input';
+        current.state = uncertain ? 'attention' : canRetryQuota || error.bindingRejected ? 'queued' : 'needs_input';
         const restoreAttempt = error.bindingRejected && current.version === next.runVersion;
         if (restoreAttempt) current.attemptsThisVersion = Math.max(0, current.attemptsThisVersion - 1);
-        if (restoreAttempt || (quota && !uncertain)) current.retryPhase = next.phase;
+        if (restoreAttempt || canRetryQuota) current.retryPhase = next.phase;
       }, 'launch_error', { error: detail, code: error.code, requestId: error.requestId, uncertain });
     }
+  }
+
+  quotaReassignmentAllowed(task, provider) {
+    const action = { type: 'quota_reassign', projectPath: this.config.projectPath, taskId: task.id,
+      taskVersion: task.version, worktreeId: task.worktreeId };
+    const policy = evaluateActionPolicy(this.config.actionPolicy, action,
+      { ...action, origin: 'controller', providerPaused: this.store.quotaPaused(provider) });
+    if (policy.mode) this.store.event(task.id, 'action_policy_evaluated', policy);
+    return policy.decision !== 'deny';
   }
 
   pauseProvider(provider) {
@@ -1112,6 +1216,7 @@ export class Controller {
     if (verification) await verification;
     const quota = observed.quota === true || report?.quota === true || isQuotaError(observed.detail) ||
       (report?.outcome !== 'success' && isQuotaError(report?.summary));
+    let healingCheck;
     await store.commitChange(task.id, (current) => {
       if (!current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
           current.runVersion !== task.runVersion || current.run.dispatchId !== task.run.dispatchId) return false;
@@ -1140,6 +1245,11 @@ export class Controller {
       current.run = null;
       current.stopAttempted = false;
       recordReport(store, current, report, task.run.dispatchId, { quota });
+      if (this.config.selfHeal?.enabled === true && current.version === task.runVersion &&
+          current.state !== 'cancel_pending' && !quota && !report?.collaboration && report?.outcome === 'failed') {
+        healingCheck = report.checks.find((check) => check.status === 'failed' && check.details &&
+          Object.hasOwn(this.config.selfHeal.testCriteria ?? {}, check.criterionId));
+      }
       if (current.state === 'cancel_pending') {
         current.state = 'cancelled';
         store.event(task.id, 'stop_confirmed', { observed: observed.state });
@@ -1149,8 +1259,14 @@ export class Controller {
           this.config.workers.some((worker) => worker.id !== task.workerId && worker.enabled !== false &&
             !(current.failedWorkerIds ?? []).includes(worker.id)))) {
         const provider = providerFor(this.config.workers.find((item) => item.id === task.workerId));
-        if (quota) this.pauseProvider(provider);
-        else current.failedWorkerIds = [...new Set([...(current.failedWorkerIds ?? []), task.workerId])];
+        if (quota) {
+          this.pauseProvider(provider);
+          if (!this.quotaReassignmentAllowed(current, provider)) {
+            current.state = 'needs_input';
+            current.detail = 'Quota reassignment denied by project action policy.';
+            return;
+          }
+        } else current.failedWorkerIds = [...new Set([...(current.failedWorkerIds ?? []), task.workerId])];
         if (current.version === task.runVersion) current.retryPhase = task.phase;
         current.state = 'queued';
         store.event(task.id, 'worker_reassign', { attempt: task.attempt, workerId: task.workerId,
@@ -1164,6 +1280,11 @@ export class Controller {
         store.event(task.id, 'report_missing', { attempt: task.attempt });
       }
     });
+    if (healingCheck) {
+      await this.selfHealFailure({ kind: 'test', profile: this.config.selfHeal.testCriteria[healingCheck.criterionId],
+        taskId: task.id, version: task.runVersion, attempt: task.attempt,
+        workspace: task.worktreePath, check: healingCheck });
+    }
   }
 
   async recoverLateReport(task) {

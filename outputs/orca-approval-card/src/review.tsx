@@ -8,7 +8,7 @@ type Item = {
   recoverable?: boolean; canMerge?: boolean; mergeRetry?: string; pausedAt?: string;
   question?: { id: string; text: string };
   workerReceipt?: { reportPath?: string; summary?: string };
-  card?: { id: string; status: string; kind: 'handoff' | 'merge'; target: string; source: string;
+  card?: { id: string; status: string; kind: string; target: string; source?: string;
     expected?: string; method?: string; description?: string };
 };
 type Tab = 'approvals' | 'reviews' | 'blocked';
@@ -194,6 +194,7 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
   const id = { id: item.id, version: item.version };
   const card = item.card;
   const merging = card?.kind === 'merge';
+  const manual = card && !merging && card.kind !== 'handoff';
   const current = read(draft);
   const form = current?.id === item.id ? current : null;
   const loaded = read(handoff);
@@ -207,14 +208,14 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
         <Row gap="sm" wrap><Badge>{item.id}</Badge><Text size="xs" muted>版本 {item.version}</Text></Row>
         {section === 'approvals' && card ? (
           <Stack gap="xs">
-            <Text weight="semibold">{merging ? '合入指定本地分支' : '创建本地交接分支'}</Text>
+            <Text weight="semibold">{manual ? `负责人执行 · ${card.kind}` : merging ? '合入指定本地分支' : '创建本地交接分支'}</Text>
             <Text size="sm">{card.target.replace('refs/heads/', '')}</Text>
-            <Text size="xs" muted>来源提交 {card.source}</Text>
+            {!manual ? <Text size="xs" muted>来源提交 {card.source}</Text> : null}
             {merging ? <Text size="xs" muted>目标当前提交 {card.expected}。{card.method === 'merge-commit' ? '将生成合并提交。' : card.method === 'already' ? '目标已包含来源提交。' : '将快进目标分支。'}</Text> : null}
             {card.description ? <Button variant="ghost" onPress={toggleDetails}>{isOpen ? '收起改动' : '看改动摘要'}</Button> : null}
             {card.description && isOpen ? card.description.split('\n').map((line, i) => <Text key={i} size="xs">{line}</Text>) : null}
             {card.status === 'pending' ? <Row gap="sm" wrap>
-              {action(merging ? '批准合并' : '批准创建', 'solid', () => act('decide', { id: card.id, decision: 'approve' }, '已批准，后台将执行一次。'))}
+              {action(manual ? '批准操作' : merging ? '批准合并' : '批准创建', 'solid', () => act('decide', { id: card.id, decision: 'approve' }, manual ? '已记录批准，请负责人执行。' : '已批准，后台将执行一次。'))}
               {action('拒绝', 'ghost', () => act('decide', { id: card.id, decision: 'reject' }, '已拒绝该操作。'))}
             </Row> : <Badge tone="accent">后台执行中</Badge>}
           </Stack>

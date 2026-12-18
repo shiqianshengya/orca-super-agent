@@ -10,6 +10,7 @@ import { taskQuestion } from './worker-report.mjs';
 const exec = promisify(execFile);
 const stamp = () => new Date().toISOString();
 const activeCards = ['pending', 'approved', 'applying'];
+const manualActions = ['deploy', 'destructive_write', 'credential_change', 'network_publish', 'github_repo_create'];
 const versionField = "json_extract(data, '$.version')";
 const parentField = "json_extract(data, '$.parentId')";
 const titlePrefix = "substr(json_extract(data, '$.goal'), 1, 180)";
@@ -202,6 +203,33 @@ export class Approvals {
     return { source, target: handoffRef(id, task.version), description };
   }
 
+  activeForTask(id, version) {
+    for (const kind of ['merge', 'handoff', ...manualActions]) {
+      const card = this.byTask(id, version, kind);
+      if (manualActions.includes(kind) ? card?.status === 'pending' : activeCards.includes(card?.status)) return card;
+    }
+    return null;
+  }
+
+  prepareManual(id, version, type, target) {
+    if (!manualActions.includes(type) || typeof target !== 'string' ||
+        !target.trim() || target.length > 240 || /[\x00-\x1f\x7f]/.test(target)) {
+      throw new Error('请提供受管操作及其目标。');
+    }
+    return this.store.transaction(() => {
+      const task = this.store.get(id);
+      if (task.version !== version || !['completed', 'needs_input'].includes(task.state) || this.store.pausedBy(task)) {
+        throw new Error('请核对任务版本、暂停状态和申请条件。');
+      }
+      if (this.byTask(id, version, type)) throw new Error('此版本已有同类审批，请更新任务后重新申请。');
+      const policy = evaluateActionPolicy(this.config.actionPolicy, { type });
+      this.store.event(id, 'action_policy_evaluated', policy);
+      return this.register(branchCard(task, type, {
+        target: target.trim(), status: policy.decision === 'deny' ? 'denied' : 'pending', policy,
+      }), task, '等待人工确认。批准后由负责人执行并记录结果。');
+    });
+  }
+
   prepareMerge(id, version, branch) { return this.#prepareBranch('merge', id, version, branch); }
   prepare(id, version) { return this.#prepareBranch('handoff', id, version); }
 
@@ -263,7 +291,12 @@ export class Approvals {
       card.status = decision === 'approve' ? 'approved' : 'rejected';
       card.decidedAt = stamp();
       this.put(card);
-      if (card.status === 'rejected') {
+      if (manualActions.includes(card.kind)) {
+        const detail = card.status === 'approved'
+          ? '已批准。请负责人核对目标后执行，并记录实际结果。'
+          : '操作已拒绝。';
+        this.store.put({ ...task, state: 'needs_input', detail });
+      } else if (card.status === 'rejected') {
         const detail = card.kind === 'merge'
           ? '本地合并已拒绝。可重新申请或修改任务要求。' : '本地交接操作已拒绝。可修改任务要求后继续。';
         this.store.put({ ...task, state: 'needs_input', detail });
@@ -420,9 +453,8 @@ export class Approvals {
     });
     const cards = new Map();
     for (const { id, version } of this.store.list({ states: ['awaiting_approval'] })) {
-      let card = this.byTask(id, version, 'merge');
-      if (!activeCards.includes(card?.status)) card = this.byTask(id, version, 'handoff');
-      if (activeCards.includes(card?.status)) cards.set(id, card);
+      const card = this.activeForTask(id, version);
+      if (card) cards.set(id, card);
     }
     // Only materialize the visible tasks. Preserve insertion order even across A-999.
     const ids = (sql) => JSON.parse(this.store.statement(`SELECT json_group_array(id) AS ids FROM (${sql})`).get().ids);

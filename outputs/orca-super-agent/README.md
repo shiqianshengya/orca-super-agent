@@ -126,3 +126,56 @@ Orca 主聊天可在 `submit_task` 的 `goal` 中提交一份计划。第一行�
 - 直接聊天取消等待既有回合结束。受监督模式另做了主动取消，Orca 返回停止确认。独立 Watchdog 实测在总控退出后拉起替代进程。
 - 补充验证了本机 Gemini 4 Hydrogen 以 Medium 作为 Orca Worker 运行，并返回隔离仓库的实际文件内容。调度和 Worker 使用各自独立的档位。
 - 调度实测把普通 Python 改动分给 Sol，把偶发导出问题分给 DeepSeek 先调查。Gemini 低档作为决策模型实际返回了调查方案。隔离页面的 CSS 任务由总控自动交给 Gemini Medium 修改，再由 Astra High 核对 diff、保留的 padding 和页面计算样式。
+
+### Model budget rollout
+
+Stop the controller and back up its project JSON and queue state. Restart the updated
+controller with the same projectPath and dataDir to keep tasks, worktrees, criteria and
+approval cards. Add this optional property to the existing project JSON:
+
+```json
+"modelBudget": { "dailyUnits": 120, "taskUnits": 30, "defaultUnits": 2,
+                 "workerUnits": { "sol-implement": 1 } }
+```
+
+The rates are estimated units per minute. The forecast uses the mean duration of up to
+20 matching worker reports with recorded launch times, rounded up to whole minutes, with
+a one-minute cold start. Quota and late reports are excluded. Historical durations seed the
+forecast. Reservations begin at activation and are retained even after failed launches.
+Daily usage rolls over at 00:00 UTC. Task usage includes revisions of the same task. Budget
+mode uses the local router. If no eligible worker fits, the task requests input. Resume
+budget-blocked tasks after adjusting limits or after UTC rollover. Provider quota errors
+continue to use the persisted cooldown controlled by quotaCooldownMs.
+
+Start actionPolicy in shadow and inspect action_policy_evaluated events. Switch to enforce
+for verified handoff, local preview and quota reassignment policy decisions. The explicit local preview command
+supplies user authorization, and enforce-mode deny blocks it. Merge still requires an owner
+decision. Sensitive actions reject allow rules. Existing explicit deny rules remain supported.
+Authorized file reads, ordinary edits, isolated tests, and fixes to failing tests use the existing task dispatch and assigned workspace. The policy applies to engine actions.
+
+For production deployment, important data deletion, credential or permission changes,
+external publication, and GitHub repository creation, an operator can register a
+version-bound request with the approvals API while the task is completed or awaiting input.
+
+```powershell
+node approval-panel-api.mjs project.json prepareManual '{"id":"A-001","version":1,"type":"deploy","target":"production service"}'
+```
+
+Use `deploy`, `destructive_write`, `credential_change`, `network_publish`, or
+`github_repo_create`. Enter a target label without credentials. Review the card on
+desktop or a paired phone. Approval records the decision and returns the task to
+awaiting input for the owner to execute and record the result.
+Update both desktop and mobile code while preserving the existing queue database.
+Before downgrading binaries, resolve outstanding manual-action cards using the current version.
+
+To roll back, restore actionPolicy.mode to shadow and restart. Pending automatic handoffs
+recheck the policy fingerprint. Remove modelBudget to disable enforcement. Keep the current
+queue database and worktrees so newer events and active bindings survive the rollback.
+
+### Adaptive routing rollback
+
+Set `"routingAutoRollback": {"enabled": true, "threshold": 3}` in the project config to opt in. The default is off with a threshold of three. Read the active revision with `node agent.mjs policy`, run a trusted local comparison against that revision, then submit the report with `node agent.mjs policy replay <revision> <report.json>`. Use the promotion report's `comparisons` format. An improved report resets the consecutive count. Repeated byte-identical reports count once per revision. Disabled routing does not consume reports.
+
+Consecutive non-improved results, including insufficient evidence from incomplete comparisons, can restore the preceding policy under a new revision. Use independently generated reports and record which revision was tested. The CLI relies on the submitter to identify that revision and does not generate or schedule replays. A missing eligible predecessor prevents automatic rollback. After a rollback, a further regression can only move further back through the restored policy's history. Guarded action approvals and active dispatches retain their existing decisions.
+
+Inspect `node agent.mjs log` for the original and restored revisions, sample SHA-256 hashes and ingestion timestamps. Set `routingAutoRollback.enabled` to `false` to stop automatic rollback. Run `node agent.mjs policy disabled <current-revision>` to turn off adaptive routing, or use `policy enabled <current-revision> <improved-report.json>` to re-enable it after review.

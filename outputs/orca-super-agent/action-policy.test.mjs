@@ -73,3 +73,23 @@ test('the audit fingerprint ignores rule order and changes when the effective se
   assert.equal(first.policyFingerprint, evaluateActionPolicy({ ...policy, rules: reversed }, action).policyFingerprint);
   assert.notEqual(first.policyFingerprint, evaluateActionPolicy({ ...policy, rules: { ...reversed, deploy: 'manual' } }, action).policyFingerprint);
 });
+
+test('sensitive operations require manual handling in enforce and after rollback', () => {
+  for (const type of ['merge', 'deploy', 'destructive_write', 'credential_change', 'network_publish', 'github_repo_create']) {
+    for (const mode of ['enforce', 'shadow']) {
+      const config = { ...policy, mode, rules: { [type]: 'manual' } };
+      assert.equal(evaluateActionPolicy(config, { ...scope, type }, trusted).decision, 'manual');
+      assert.throws(() => normalizeActionPolicy({ ...config, rules: { [type]: 'allow' } }));
+    }
+  }
+});
+
+test('quota reassignment allow requires the original worktree and a paused provider', () => {
+  const action = { ...scope, type: 'quota_reassign', worktreeId: 'worktree:original' };
+  const evidence = { ...trusted, worktreeId: action.worktreeId, providerPaused: true };
+  const enforce = { ...policy, rules: { quota_reassign: 'allow' } };
+  assert.equal(evaluateActionPolicy(enforce, action, evidence).decision, 'allow');
+  assert.equal(evaluateActionPolicy(enforce, action, { ...evidence, worktreeId: 'different' }).decision, 'manual');
+  assert.equal(evaluateActionPolicy(enforce, action, { ...evidence, providerPaused: false }).decision, 'manual');
+  assert.equal(evaluateActionPolicy({ ...enforce, mode: 'shadow' }, action, evidence).decision, 'manual');
+});

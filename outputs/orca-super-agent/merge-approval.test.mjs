@@ -7,6 +7,22 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Approvals } from './approvals.mjs';
 import { Store } from './controller.mjs';
+import { taskCommand } from './task-commands.mjs';
+
+test('enforce leaves a main-branch ref unchanged until explicit approval', async (t) => {
+  const f = fixture(t);
+  f.git(f.project, 'switch', '--detach');
+  const config = { projectPath: f.project, dataDir: f.data, approvals: true,
+    actionPolicy: { mode: 'enforce', version: 'test', rules: {} } };
+  const card = await taskCommand(f.store, config, 'prepareMerge', { id: f.task.id, version: 1, branch: 'main' });
+  assert.equal(card.status, 'pending');
+  const approvals = new Approvals(f.store, config);
+  await approvals.execute();
+  assert.equal(f.git(f.project, 'rev-parse', 'main'), f.base);
+  taskCommand(f.store, config, 'decide', { id: card.id, decision: 'approve' });
+  await approvals.execute();
+  assert.equal(f.git(f.project, 'rev-parse', 'main'), f.source);
+});
 
 function fixture(t, diverged = false, conflict = false) {
   const folder = mkdtempSync(join(tmpdir(), 'super-agent-merge-'));

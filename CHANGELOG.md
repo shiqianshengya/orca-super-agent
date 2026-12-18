@@ -1,5 +1,35 @@
 # 更新记录
 
+## 2.0.1-audit.1 · 公开预发布版
+
+- 桌面安装清单补齐自修复模块。UTC 日预算排除未来日期，任务总预算仍按任务累计。
+- 移动首页和任务分页按修订号复用结果，通知按变更增量同步。前台读取与推送分开确认，单台设备推送失败可重试。
+- 配对页支持选择角色。拦截跨设备接管订阅，换域名后撤销旧会话，同地址短暂重连保持登录。
+- 中继改用无响应体的实例探测，连接建立后连续三次探测失败才重连。详见 [复核记录](RECHECK.md)。
+
+## Adaptive routing rollback
+
+- Added an opt-in replay threshold with revision checks, rollback evidence and original fingerprint restoration. See the Super-agent README for operation and recovery.
+
+## Model dispatch budget and project action policy
+
+- Added optional UTC daily and per-task limits with historical forecasts and durable reservations.
+- Applied action policy to local preview and documented migration and rollback.
+- Added version-bound manual approval cards for sensitive operations in the desktop and paired mobile queues.
+
+## 移动端新增功能
+
+### 移动控制中心通知与操作审计
+
+- **通知中心与标准 Web Push**：支持任务完成、待审批、环境阻塞、额度不足四类事件。基于 Node 内置 `crypto` 与 `fetch` 自生成 VAPID 密钥实现 RFC 8291 Web Push（无第三方推送账号、不新增常驻后台进程），不满足 HTTPS / 权限 / PWA 前提时自动回退为前台可见提醒。服务端提供事件去重与已读标记且 `home` 接口向后兼容，前端提供未读角标、通知列表与推送开关。
+- **脱敏操作审计**：对配对、派工、审批/拒绝、答复、暂停/继续、返工、撤销设备七类操作记录审计事件，支持手机端「设备 → 操作审计记录」与 CLI `node agent.mjs audit [A-001]` 查询，严格过滤配对码、密钥与任务正文。
+
+
+### 移动端团队角色
+
+- 配对码绑定 owner 或 member，默认 owner。owner 可通过 API 管理设备角色并查询设备及成员用量。
+- 迁移时保留旧设备记录的 owner 语义，网关重启后重新配对。回滚时关闭移动入口并重启上一版本，只向可信人员重新发码。旧版本会忽略新增的用量表。详见 `mobile/README.md`。
+
 ## v2.0.0 · 2026-12-18
 
 ### 移动控制中心
@@ -86,3 +116,9 @@
 - 安装账号、项目队列、本机绑定和上游安装二进制由各自环境维护。
 
 后续条目按阶段记录实际合并与验证的功能。
+
+## 自我修复证据包
+
+- 增加默认关闭的 `selfHeal` 项目配置。按已配置测试失败或明确失败的本地 CI 事件，在独立 worktree 生成修复证据并记录待审卡。用法及适配器契约见 README。
+- 测试和适配器使用本地进程权限。低风险交维护者，高风险交负责人。合并及部署沿用现有审批。
+- 回滚时禁用 `selfHeal.enabled` 并重启控制器，按需保留本地证据。
