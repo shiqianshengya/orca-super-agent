@@ -16,16 +16,23 @@ export function normalizeBudget(budget) {
         !Number.isSafeInteger(value) || value <= 0)))) {
     throw new Error('modelBudget requires positive integer dailyUnits, taskUnits, defaultUnits and worker rates.');
   }
+  if ((budget.mode != null && !['shadow','enforce'].includes(budget.mode)) ||
+      (budget.rootUnits != null && (!Number.isSafeInteger(budget.rootUnits) || budget.rootUnits < 1)) ||
+      (budget.reviewPercent != null && (!Number.isInteger(budget.reviewPercent) || budget.reviewPercent < 0 || budget.reviewPercent >= 100)) ||
+      (budget.routerUnits != null && (!Number.isSafeInteger(budget.routerUnits) || budget.routerUnits < 1))) throw Error('Invalid budget limits');
   return budget;
 }
 
-export function budgetQuote(store, budget, taskId, worker, effort, date = new Date()) {
+export function budgetQuote(store, budget, taskId, worker, effort, date = new Date(), phase) {
   if (!budget) return null;
-  const { daily, task } = store.statement(`
-    SELECT COALESCE(SUM(CASE WHEN substr(at,1,10) = ? THEN json_extract(payload,'$.units') END), 0) AS daily,
-           COALESCE(SUM(CASE WHEN task_id = ? THEN json_extract(payload,'$.units') END), 0) AS task
-    FROM events WHERE kind = 'budget_reserved'
-  `).get(date.toISOString().slice(0, 10), taskId);
+  const rootId = taskId.split('.')[0];
+  const { daily, task, root } = store.statement(`
+    WITH charges AS (SELECT task_id,at,json_extract(payload,'$.units') AS units
+       FROM events WHERE kind='budget_reserved')
+    SELECT coalesce(sum(units) FILTER(WHERE substr(at,1,10)=?),0) daily,
+      coalesce(sum(units) FILTER(WHERE task_id=?),0) task,
+      coalesce(sum(units) FILTER(WHERE task_id=? OR task_id GLOB ?),0) root FROM charges
+  `).get(date.toISOString().slice(0,10),taskId,rootId,rootId+'.*');
   const rows = store.statement(`
     SELECT report.task_id, report.at, report.payload FROM events report
     WHERE kind = 'worker_report' AND json_extract(payload,'$.workerId') = ?
@@ -53,7 +60,18 @@ export function budgetQuote(store, budget, taskId, worker, effort, date = new Da
   const rate = budget.workerUnits && Object.hasOwn(budget.workerUnits, worker.id)
     ? budget.workerUnits[worker.id] : budget.defaultUnits;
   const projectedMinutes = minutes.length ? Math.ceil(minutes.reduce((sum, value) => sum + value, 0) / minutes.length) : 1;
-  const units = Math.min(Number.MAX_SAFE_INTEGER, projectedMinutes * rate);
-  return { units, samples: minutes.length, daily, task,
-    blocked: units > budget.dailyUnits - daily || units > budget.taskUnits - task };
+  const units = phase === 'router' ? budget.routerUnits : Math.min(Number.MAX_SAFE_INTEGER, projectedMinutes * rate);
+  const reserve = phase === 'verify' ? 0 : Math.ceil((budget.rootUnits ?? 0)*(budget.reviewPercent ?? 20)/100);
+  const wouldBlock = units > budget.dailyUnits-daily || units > budget.taskUnits-task ||
+    (budget.rootUnits != null && units > budget.rootUnits-root-reserve);
+  return { units, samples: minutes.length, daily, task, root, rootId, reserve, phase, wouldBlock,
+    blocked: budget.mode !== 'shadow' && wouldBlock };
+}
+
+export function providerUsage(usage) {
+  const values = {};
+  for (const name of ['inputTokens','outputTokens','cachedTokens','costMicros']) {
+    if (Number.isSafeInteger(usage?.[name]) && usage[name]>=0) values[name]=usage[name];
+  }
+  return Object.keys(values).length ? values : undefined;
 }

@@ -522,7 +522,9 @@ export class Orca {
     }
     const detail = stopped ? 'Orca 确认监督 Worker 已退出。'
       : quota && !['working', 'running', 'starting'].includes(activity) ? '模型额度不足。' : direct?.detail;
-    return { state, report, quota, sessionId, detail };
+    const usage = dispatch?.usage ?? worker?.usage;
+    const retryAfterMs = dispatch?.lastFailure?.retryAfterMs ?? worker?.lastError?.retryAfterMs;
+    return { state, report, quota, sessionId, detail, ...(usage && {usage}), ...(quota && retryAfterMs && {retryAfterMs}) };
   }
 
   async #completionReceipt(run, orcaTaskId) {
