@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Controller, Store } from './controller.mjs';
+import { budgetQuote } from './quota.mjs';
 import { decide } from './router.mjs';
 import { effortFor, parseTaskPlan } from './task-plan.mjs';
 
@@ -633,4 +634,89 @@ test('invalid cyclic plans are rejected and same-model deep effort rises only wi
     payload: { version: 1, outcome: 'failed', effort: 'high', files: ['test.js'] } }]).effort, 'max');
   assert.equal(effortFor(worker, task, {}, [{ kind: 'worker_report',
     payload: { version: 1, outcome: 'blocked', question: '环境离线' } }]).effort, 'high');
+});
+
+test('daily model budget reserves atomically across dispatches and survives restart', async (t) => {
+  const fixture = setup(t, { modelBudget: { dailyUnits: 2, taskUnits: 2, defaultUnits: 2 } });
+  const first = fixture.store.create('Implement the first requested change');
+  const second = fixture.store.create('Implement the second requested change');
+  await fixture.tick();
+  assert.equal(fixture.executor.launches.length, 1);
+  await fixture.tick();
+  assert.equal(fixture.executor.launches.length, 1);
+  assert.equal(fixture.store.get(second.id).state, 'needs_input');
+  assert.equal(fixture.store.history(first.id).find(({ kind }) => kind === 'budget_reserved').payload.units, 2);
+  fixture.restart();
+  const third = fixture.store.create('Implement the third requested change');
+  await fixture.tick();
+  assert.equal(fixture.store.get(third.id).state, 'needs_input');
+  assert.equal(fixture.executor.launches.length, 1);
+});
+
+test('task model budget blocks the next phase despite remaining daily budget', async (t) => {
+  const fixture = setup(t, { modelBudget: { dailyUnits: 100, taskUnits: 2, defaultUnits: 2 } });
+  const task = fixture.store.create('Implement the requested change');
+  await fixture.tick();
+  fixture.executor.finish(fixture.store.get(task.id).run);
+  await fixture.tick();
+  assert.equal(fixture.store.get(task.id).state, 'needs_input');
+  assert.equal(fixture.executor.launches.length, 1);
+});
+
+test('UTC daily budget is a single day, task budget spans all reservations after clock drift', (t) => {
+  const { store } = setup(t);
+  const budget = { dailyUnits: 20, taskUnits: 40, defaultUnits: 1 };
+  const rows = [];
+  for (const day of ['2024-02-28','2024-02-29','2024-03-01','2026-12-31','2027-01-01']) {
+    for (const id of ['A-001','A-002']) {
+      for (const time of ['00:00:00.000Z','23:59:59.999Z']) {
+        const at = day + 'T' + time;
+        const units = rows.length % 7 + 1;
+        rows.push({ id, at, units });
+        store.statement("INSERT INTO events(task_id, kind, at, payload) VALUES (?, 'budget_reserved', ?, ?)")
+          .run(id, at, JSON.stringify({ units }));
+      }
+    }
+  }
+  for (const { id, at } of rows) {
+    const quote = budgetQuote(store, budget, id, {id:'worker'}, 'low', new Date(at));
+    const sum = predicate => rows.filter(predicate).reduce((n, r) => n+r.units, 0);
+    const daily = sum(r=>r.at.slice(0,10)===at.slice(0,10));
+    const task = sum(r=>r.id===id);
+    assert.deepEqual([quote.daily,quote.task,quote.blocked], [daily,task,daily>=20 || task>=40]);
+  }
+});
+
+test('budget forecast learns duration from matching worker reports and ignores quota failures', (t) => {
+  const { store } = setup(t);
+  const task = store.create('Implement the requested change');
+  const worker = { id: 'implementation', model: 'example' };
+  const sample = (attempt, duration, quota) => {
+    const add = (kind, at, payload) => store.statement(
+      'INSERT INTO events (task_id, kind, at, payload) VALUES (?, ?, ?, ?)'
+    ).run(task.id, kind, at, JSON.stringify({ attempt, version: 1, ...payload }));
+    add('launched', '2026-12-17T00:00:00.000Z');
+    add('worker_report', duration, { workerId: worker.id, model: worker.model, effort: 'low', quota });
+  };
+  sample(1, '2026-12-17T00:03:00.000Z', false);
+  sample(2, '2026-12-17T00:59:00.000Z', true);
+  const budget = { dailyUnits: 6, taskUnits: 5, defaultUnits: 2 };
+  const quote = budgetQuote(store, budget, task.id, worker, 'low');
+  assert.equal(quote.samples, 1);
+  assert.equal(quote.units, 6);
+  assert.equal(quote.blocked, true);
+  assert.equal(budgetQuote(store, budget, task.id, worker, 'high').units, 2);
+});
+
+test('budget routes visual work to an affordable worker without changing its criteria', async (t) => {
+  const sol = { id: 'sol', agent: 'codex', effort: 'low', roles: ['implement'], capabilities: ['coding'] };
+  const gemini = { id: 'gemini', agent: 'antigravity', effort: 'medium', roles: ['implement'],
+    capabilities: ['visual', 'frontend'], priority: 4 };
+  const fixture = setup(t, { workers: [sol, gemini],
+    modelBudget: { dailyUnits: 2, taskUnits: 2, defaultUnits: 1, workerUnits: { gemini: 3 } } });
+  const task = fixture.store.create('Update frontend CSS and keep the screenshot consistent');
+  await fixture.tick();
+  assert.equal(fixture.store.get(task.id).workerId, 'sol');
+  assert.deepEqual(fixture.store.get(task.id).acceptance, task.acceptance);
+  assert.equal(fixture.store.history(task.id).find(({ kind }) => kind === 'budget_blocked').payload.workerId, 'gemini');
 });

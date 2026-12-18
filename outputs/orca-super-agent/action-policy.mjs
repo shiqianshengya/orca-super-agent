@@ -6,10 +6,12 @@ export const handoffRef = (id, version) => `refs/heads/super-agent/accepted/${id
 const versionPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 export const commitPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const decisions = new Set(['allow', 'deny', 'manual']);
-const guardedActions = ['merge', 'github_repo_create', 'deploy', 'network_publish', 'credential_change', 'destructive_write'];
+const guardedActions = ['merge', 'github_repo_create', 'deploy', 'network_publish', 'credential_change', 'destructive_write', 'self_heal_apply'];
 const requiredEvidence = new Map([
   ...guardedActions.map((type) => [type, null]),
   ['readonly_review', (_action, evidence) => evidence.workspaceReadOnly === true && evidence.verificationPassed === true],
+  ['quota_reassign', (action, evidence) => evidence.providerPaused === true &&
+    typeof action.worktreeId === 'string' && evidence.worktreeId === action.worktreeId],
   ['local_preview', (action, evidence) => evidence.loopbackOnly === true &&
     typeof action.directory === 'string' && Boolean(action.directory.trim()) && evidence.directory === action.directory],
   ['local_handoff', (action, evidence) => evidence.cleanWorkspace === true && evidence.verificationPassed === true &&

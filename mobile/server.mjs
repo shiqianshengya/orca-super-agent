@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs'
 import {brotliCompressSync,gzipSync} from 'node:zlib'
 import QRCode from 'qrcode'
 import {Problem} from './queue.mjs'
+import {sendWebPush} from './notify.mjs'
 
 const digest = s => createHash('sha256').update(s).digest()
 const lifetime = 7 * 86400
@@ -45,6 +46,7 @@ function send(res,status,object) {
   res.end(gzip?gzipSync(data,{level:3}):data)
 }
 function fail(message,status=403) { throw new Problem(message,status) }
+const marker=randomBytes(16).toString('hex')
 function handler(originFor,assets,api) {
   return createServer({maxHeaderSize:16384,requestTimeout:12000,headersTimeout:8000}, async (req,res)=>{
     const app=assets===files
@@ -61,6 +63,7 @@ function handler(originFor,assets,api) {
       if(origin.startsWith('https:')) res.setHeader('strict-transport-security','max-age=86400')
       const path=req.url.split('?')[0]
       if (['GET','HEAD'].includes(req.method) && assets.has(path)) {
+        if(req.method==='HEAD')res.setHeader('x-orca-center',marker)
         const asset=app && (path==='/' || path==='/index.html') && !req.headers.cookie ? first : assets.get(path)
         const {mime}=asset
         const accepts=req.headers['accept-encoding']||''
@@ -86,6 +89,7 @@ function handler(originFor,assets,api) {
       let data
       try {data=JSON.parse(Buffer.concat(chunks).toString('utf8'))} catch {fail('请求格式无效。',400)}
       if(!data || Array.isArray(data) || typeof data.op!=='string') fail('请求格式无效。',400)
+      if(originFor()!==origin)fail('入口已变更。',409)
       send(res,200,await api(data,req,res))
     } catch(e) {
       if(e instanceof Problem) send(res,e.status,{error:e.message})
@@ -94,16 +98,91 @@ function handler(originFor,assets,api) {
   })
 }
 
-export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,onStop=()=>{}}={}) {
-  let publicOrigin, adminOrigin, qr, secret, expires=0, attempts=0, closed=false
+export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,onStop=()=>{},fetchImpl=fetch,pushIntervalMs=15000}={}) {
+  let publicOrigin, pairedOrigin, adminOrigin, qr, secret, expires=0, attempts=0, closed=false, pushTimer=null
   const devices=new Map()
+  const cursors=new Map()
+  function revoke(key,d){
+    devices.delete(key)
+    for(const [url,c] of cursors)if(c.id===d.id)cursors.delete(url)
+    // A busy database must not leave a revoked session or an active push cursor.
+    try{queue.removePushSubscription?.({deviceId:d.id})}catch{}
+  }
+  let invitation
+  const roleOf = d => d.role ?? 'owner'
+  const identity = d => ({...d, role:roleOf(d), memberId:d.memberId ?? d.id})
+  const roster = () => [...devices.values()].map(identity)
+  function manage(q, source, issuer) {
+    if (q.op==='issue') {
+      if (!publicOrigin) fail('移动入口尚未启用。',409)
+      const role = q.role ?? 'owner'
+      if (!['owner','member'].includes(role)) fail('设备角色无效。',400)
+      const member = roster().find(d=>d.memberId===q.memberId)
+      if (q.memberId!==undefined && !member) fail('成员不存在。',404)
+      invitation={role,memberId:member?.memberId,issuer}
+      secret=String(randomInt(1_000_000_000_000)).padStart(12,'0')
+      expires=clock()+5*60000
+      attempts=0
+      return {code:secret,expires}
+    }
+    if (q.op==='members') return {devices:roster()}
+    if (q.op==='usage') return queue.usage()
+    const entry=[...devices].find(([,d])=>d.id===q.id)
+    if (!entry) {
+      if (q.op==='revoke' && source==='admin') return {ok:true}
+      fail('设备不存在。',404)
+    }
+    const [key,d]=entry
+    if (q.op==='set_role') {
+      if (!['owner','member'].includes(q.role)) fail('设备角色无效。',400)
+      d.role=q.role
+    } else {
+      revoke(key,d)
+      audit({action:'revoke',targetDeviceId:d.id,targetDeviceName:d.name,source})
+    }
+    return {ok:true}
+  }
   const name=localOnly?'orca-test':'__Host-orca-mobile'
   const cookie=(res,token,max)=>res.setHeader('set-cookie',name+'='+token+'; Path=/; SameSite=Strict; HttpOnly; Max-Age='+max+(localOnly?'':'; Secure'))
-  const purge=()=>{for(const [id,d] of devices)if(d.expires<=clock())devices.delete(id)}
+  const purge=()=>{for(const [id,d] of devices)if(d.expires<=clock())revoke(id,d)}
+  const audit=(entry)=>{try{queue.recordAudit?.(entry)}catch{}}
+  let pushing=false
+  async function dispatchPush(){
+    if(closed || pushing || !queue.syncNotifications)return {sent:0}
+    pushing=true
+    try { return await deliver() } finally { pushing=false }
+  }
+  async function deliver(){
+    purge()
+    queue.syncNotifications()
+    if(!cursors.size || !publicOrigin)return {sent:0}
+    let sent = 0
+    const vapid=queue.vapidKeys()
+    for(const sub of queue.pushSubscriptions()){
+      const c=cursors.get(sub.endpoint)
+      if(!c || c.id!==sub.deviceId || sub.origin!==publicOrigin)continue
+      for(const {seq,...note} of queue.noticesAfter(c.seq)){
+        if(closed || cursors.get(sub.endpoint)!==c || sub.origin!==publicOrigin || c.expires<=clock())break
+        const res=await sendWebPush(sub,note,vapid,fetchImpl)
+        if(closed || cursors.get(sub.endpoint)!==c)break
+        if(res.expired){
+          cursors.delete(sub.endpoint)
+          queue.removePushSubscription(sub)
+        }
+        if(!res.ok)break
+        c.seq=seq
+        sent++
+      }
+    }
+    return { sent }
+  }
   const mobile=handler(()=>publicOrigin,files,(q,req,res)=>{
     purge()
     if(q.op==='pair') {
       if(!secret || clock()>=expires || attempts>=6) fail('请在电脑配对页生成新配对码。',401)
+      if (invitation.issuer && (!devices.has(invitation.issuer) || roleOf(devices.get(invitation.issuer))!=='owner')) {
+        fail('配对码签发设备已失去 owner 权限。',401)
+      }
       const code=String(q.code??'').replace(/\s/g,'')
       if(!timingSafeEqual(digest(secret),digest(code))) {
         attempts++
@@ -113,17 +192,59 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
       const token=randomBytes(32).toString('base64url')
       const device={id:randomBytes(12).toString('hex'),name:/iPhone|iPad/.test(req.headers['user-agent'])?'iPhone / iPad':
         /Harmony|OpenHarmony|HUAWEI/i.test(req.headers['user-agent'])?'HarmonyOS':'移动浏览器',paired:clock(),expires:clock()+lifetime*1000}
+      device.role=invitation.role
+      device.memberId=invitation.memberId ?? device.id
+      invitation=undefined
       devices.set(digest(token).toString('hex'),device)
       cookie(res,token,lifetime)
+      audit({action:'pair',deviceId:device.id,deviceName:device.name,outcome:'success'})
       return {ok:true,home:queue.request({op:'home'})}
     }
     const value=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)
     const key=digest(value || '').toString('hex')
     const session=devices.get(key)
     if(!session) fail('请连接这台电脑。',401)
-    if(q.op==='logout') { devices.delete(key); cookie(res,'',0); return {ok:true} }
-    if(q.op==='session') return {name:session.name,paired:session.paired,expires:session.expires}
-    const result=queue.request(q)
+    if (['issue_pair','revoke','set_role','members','usage'].includes(q.op)) {
+      if (roleOf(session)!=='owner') fail('此操作需要 owner 权限。')
+      return manage(q.op==='issue_pair' ? {...q,op:'issue'} : q,'mobile',key)
+    }
+    if(q.op==='logout') {
+      revoke(key,session); cookie(res,'',0)
+      audit({action:'revoke',targetDeviceId:session.id,targetDeviceName:session.name,source:'mobile'})
+      return {ok:true}
+    }
+    if(q.op==='session') return identity(session)
+    if(q.op==='push_subscribe'){
+      const binding=cursors.get(q.subscription?.endpoint)
+      if(binding && binding.id!==session.id)fail('该推送订阅已绑定其他设备。',409)
+    }
+    const payload = (q.op==='push_subscribe' || q.op==='push_unsubscribe')
+      ? { ...q, deviceId: session.id, origin: publicOrigin }
+      : q
+    const result=queue.request(payload,session)
+    if(q.op==='push_subscribe'){
+      const url=q.subscription.endpoint
+      if(cursors.get(url)?.id!==session.id)cursors.set(url,{id:session.id,expires:session.expires,seq:queue.lastNotice()})
+    } else if(q.op==='push_unsubscribe'){
+      for(const [url,c] of cursors)if(c.id===session.id && (!q.endpoint||q.endpoint===url))cursors.delete(url)
+    }
+    // Telemetry failure must not lead to retrying a committed operation.
+    try { queue.recordUsage?.(session,q.op) } catch {}
+    if(['submit','answer','supplement','pause','unpause','rework','decide'].includes(q.op)) {
+      audit({
+        action: q.op,
+        taskId: q.op==='submit' ? result.id : q.id,
+        version: q.op==='submit' ? result.version : (result.version ?? q.version),
+        cardId: q.op==='decide'?q.cardId:undefined,
+        decision: q.op==='decide'?q.decision:undefined,
+        status: result.status,
+        questionId: q.op==='answer'?q.questionId:undefined,
+        scope: q.op==='rework'?q.scope:undefined,
+        childId: q.op==='rework'?q.childId:undefined,
+        deviceId: session.id,
+        deviceName: session.name,
+      })
+    }
     if(q.snapshot===true && ['submit','answer','rework','supplement','review','decide','pause','unpause'].includes(q.op)){
       // A committed operation must not turn into a retry if the read afterwards fails.
       const id=q.op==='submit' ? result.id : q.id
@@ -133,32 +254,43 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
   })
   const admin=handler(()=>adminOrigin,adminFiles,(q)=>{
     purge()
-    if(q.op==='issue') {
-      if(!publicOrigin) fail('正在建立连接，请稍后再试。',409)
-      secret=String(randomInt(1_000_000_000_000)).padStart(12,'0')
-      expires=clock()+5*60000
-      attempts=0
-    } else if(q.op==='revoke') {
-      for(const [key,d] of devices)if(q.id===d.id)devices.delete(key)
+    if (['issue','revoke','set_role'].includes(q.op)) {
+      manage(q,'admin')
+    } else if (['members','usage'].includes(q.op)) {
+      return manage(q,'admin')
     } else if(q.op==='stop') {
       devices.clear();secret=null
       setTimeout(onStop,100)
       return {stopped:true}
     } else if(q.op!=='status') fail('不支持的操作。',400)
-    return {url:publicOrigin,qr,code:secret && expires>clock() && attempts<6 ? secret : null,expires,devices:[...devices.values()]}
+    return {url:publicOrigin,qr,code:secret && expires>clock() && attempts<6 ? secret : null,inviteRole:invitation?.role,expires,devices:roster()}
   })
   // The local console and the tunnel have separate HTTP listeners and disjoint routes.
   const internal=await bind(mobile,0)
   try { adminOrigin=await bind(admin,adminPort) } catch(e) { mobile.close(); throw e }
   async function publish(origin) {
-    if(publicOrigin || !(localOnly ? origin===internal : /^https:\/\/[a-z0-9-]{8,63}\.app\.lhr\.life$/.test(origin))) throw Error('Invalid mobile origin')
+    if(!(localOnly ? origin===internal : /^https:\/\/[a-z0-9-]{8,63}\.app\.lhr\.life$/.test(origin))) throw Error('Invalid mobile origin')
     qr=await QRCode.toDataURL(origin,{width:296,margin:3,errorCorrectionLevel:'M'})
+    if(pairedOrigin!==origin){
+      secret=null;invitation=undefined
+      for(const [key,d] of devices)revoke(key,d)
+      pairedOrigin=origin
+    }
     publicOrigin=origin
   }
+  function unpublish(origin) {
+    if(origin && publicOrigin!==origin)return
+    publicOrigin=undefined;qr=undefined;secret=null;invitation=undefined
+  }
   if(localOnly) await publish(internal)
-  return {internal,adminOrigin,publish,close() {
+  if(pushIntervalMs > 0) {
+    pushTimer = setInterval(()=>{ dispatchPush().catch(()=>{}) }, pushIntervalMs)
+    pushTimer.unref()
+  }
+  return {internal,adminOrigin,marker,publish,unpublish,dispatchPush,close() {
     if(closed)return
     closed=true
+    if(pushTimer) clearInterval(pushTimer)
     devices.clear()
     for(const server of [admin,mobile]) { server.close(); server.closeAllConnections() }
     queue.close()

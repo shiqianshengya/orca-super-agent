@@ -2,6 +2,8 @@
 
 Orca 的本地多 Agent 协作扩展。主聊天把工作登记到项目队列，Worker 按依赖执行，验收卡管理证据、返工和审批，Watchdog 负责恢复总控。
 
+[下载 2.0.1-audit.1 桌面与手机配套预发布版](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v2.0.1-audit.1) · [安装方法与验证范围](RECHECK.md)。下方 v2.0.0 链接保留供旧版本使用。
+
 ## v2.0.0 · 移动控制中心
 
 [下载 Windows 手机配套包](https://github.com/shiqianshengya/orca-super-agent/releases/download/v2.0.0/Orca-Mobile-2.0.0-Windows.zip) · [验收记录](docs/releases/v2.0.0/Orca-Mobile-2.0.0-Acceptance.md) · [发布文件和校验值](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v2.0.0)
@@ -36,3 +38,35 @@ node --no-warnings --test $tests.FullName
 ```powershell
 node --no-warnings distribution/bench-queue.mjs
 ```
+
+## 自我修复证据包
+
+在可信本地项目配置中添加以下对象。开关默认关闭。
+
+```json
+{
+  "selfHeal": {
+    "enabled": true,
+    "adapter": "./local-heal-adapter.mjs",
+    "repair": { "family": "repair-family" },
+    "review": { "family": "review-family" },
+    "testCriteria": { "C1": "unit" },
+    "profiles": {
+      "unit": {
+        "test": "tests/known.test.mjs",
+        "regression": ["tests/known.test.mjs", "tests/rest.test.mjs"],
+        "sourcePaths": ["src/implementation.mjs"],
+        "risk": "high"
+      }
+    }
+  }
+}
+```
+
+将回归清单配置为项目完整套件，并仅把确实对应测试运行的失败验收项映射到 `testCriteria`。任务失败需要当前轮次的报告及独立任务工作区的干净提交。本地 CI 使用既有 `event <json>` 入口，事件需要 `source: "local-ci"`、`status: "failed"`、完整 `commit`、唯一 `id`、`thread`（配置中的 profile 名）与 `text`。同一个已接收事件不会重复发起修复。
+
+适配器路径相对配置文件。项目负责人提供两个不同模型家族的适配逻辑。模块导出 `repair({ workspace, failure, baseline, model })` 并返回统一格式 Git 补丁，导出 `review({ failure, baseline, patch, patchHash, model })` 并返回 `{ approved, details }`。适配器是与控制器同权限运行的可信代码，Git worktree 只隔离文件状态。模型家族由适配器配置声明。夹具使用两个本地替身验证协议。
+
+每轮在仓库的 `work/self-heal-*` 保存失败现场、可执行参数数组、补丁、复核、回归、审批和经验记录。测试补丁限制在显式许可的现有源文件内。审批卡绑定原始提交与补丁 SHA-256。低风险由维护者复核，高风险由负责人复核。文件审批卡需负责人手动处理，现有合并和部署流程继续使用各自的审批链路。运行前确认可信提交、回归测试和适配器，测试输出会保存在本地证据包中。
+
+回滚时将 `selfHeal.enabled` 设为 `false` 并重启控制器。按需保留已有证据。若结果记录包含 `cleanupRequired`，核对路径后使用 `git worktree remove` 清理对应隔离目录。已人工应用的修复应走项目正常回滚流程。

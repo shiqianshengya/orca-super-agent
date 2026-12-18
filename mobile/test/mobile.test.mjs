@@ -109,6 +109,30 @@ test('acceptance from one phone is final for a second device with a stale form',
   assert.deepEqual(group.childIds.map(id=>f.store.get(id).version),[1,1,1])
 })
 
+test('a dropped relay tunnel republishes a new origin without restarting the pairing port',async t=>{
+  const f=await fixture(t),key=await f.pair()
+  const {internal,adminOrigin}=f.service
+  const issueStatus=async()=>(await fetch(adminOrigin+'/api',{method:'POST',headers:{'content-type':'application/json',
+    'x-orca-client':'mobile-2',origin:adminOrigin},body:JSON.stringify({op:'issue'})})).status
+  assert.equal((await f.admin('status')).url,internal)
+  // Republishing while an origin is already set used to throw; a reconnect needs it to succeed.
+  await f.service.publish(internal)
+  assert.equal((await f.admin('status')).url,internal)
+  await f.service.unpublish(internal)
+  assert.equal((await f.admin('status')).url,undefined)
+  assert.equal((await f.admin('status')).qr,undefined)
+  assert.equal(await issueStatus(),409)
+  await f.service.publish(internal)
+  assert.equal((await f.admin('status')).url,internal)
+  assert.ok((await f.admin('status')).qr)
+  assert.equal(await issueStatus(),200)
+  assert.equal((await f.api({op:'home'},key)).status,200)
+  // The local admin listener is untouched by the tunnel reconnect.
+  assert.equal(f.service.adminOrigin,adminOrigin)
+  await assert.rejects(()=>f.service.publish('https://abcdefgh12.app.lhr.life'),/Invalid mobile origin/)
+  await assert.rejects(()=>f.service.publish(internal+'/x'),/Invalid mobile origin/)
+})
+
 test('a mobile approval advances an isolated Git branch once, branch drift invalidates the decision',async t=>{
   const f=await fixture(t)
   const key=await f.pair()

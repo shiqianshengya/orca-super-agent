@@ -8,7 +8,7 @@ import { Approvals } from '../../outputs/orca-super-agent/approvals.mjs'
 import { connectQueue } from '../queue.mjs'
 import { gateway } from '../server.mjs'
 
-export async function fixture(t){
+export async function fixture(t, gatewayOptions = {}){
   const root=mkdtempSync(join(tmpdir(),'orca-phone-'))
   const engine=join(root,'orca-super-agent')
   cpSync(fileURLToPath(new URL('../../outputs/orca-super-agent/',import.meta.url)),engine,{recursive:true,filter:p=>!p.endsWith('.test.mjs')})
@@ -36,7 +36,7 @@ export async function fixture(t){
   worker.start()
   let now=Date.now()
   const queue=await connectQueue(root)
-  const service=await gateway(queue,{localOnly:true,clock:()=>now})
+  const service=await gateway(queue,{localOnly:true,clock:()=>now,...gatewayOptions})
   t.after(()=>{service.close();worker.close();store.close();rmSync(root,{recursive:true,force:true})})
   const post=async (origin,body,cookie='',extra={})=>{
     const r=await fetch(origin+'/api',{method:'POST',headers:{'content-type':'application/json','x-orca-client':'mobile-2',origin,cookie,...extra},body:JSON.stringify(body)})

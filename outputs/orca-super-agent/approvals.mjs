@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { approvalTaskId, commitPattern as sha, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
 import { hasVerification } from './router.mjs';
@@ -10,6 +10,7 @@ import { taskQuestion } from './worker-report.mjs';
 const exec = promisify(execFile);
 const stamp = () => new Date().toISOString();
 const activeCards = ['pending', 'approved', 'applying'];
+const manualActions = ['deploy', 'destructive_write', 'credential_change', 'network_publish', 'github_repo_create'];
 const versionField = "json_extract(data, '$.version')";
 const parentField = "json_extract(data, '$.parentId')";
 const titlePrefix = "substr(json_extract(data, '$.goal'), 1, 180)";
@@ -168,13 +169,15 @@ export class Approvals {
   }
 
   register(card, task, detail) {
+    card.operationId = createHash('sha256').update(JSON.stringify([this.config.projectPath, task.id, task.version,
+      card.kind, card.source, card.target, card.expected, task.acceptance])).digest('hex');
     this.put(card);
     if (card.status === 'denied') return card;
     const { id: approvalId, source, target, expected, version } = card;
     const ready = card.status === 'applied';
     if (card.kind === 'merge') task.blockedMergeTarget = null;
     this.store.put({ ...task, state: ready ? 'completed' : 'awaiting_approval', detail },
-      ready ? 'approval_not_needed' : 'approval_requested', { approvalId, source, target, expected, version });
+      ready ? 'approval_not_needed' : 'approval_requested', { approvalId, operationId: card.operationId, source, target, expected, version });
     return card;
   }
 
@@ -200,6 +203,33 @@ export class Approvals {
     const source = await verifiedCommit(this.config, task.worktreePath, '交接工作区有未提交改动，需先在该工作区准备一个干净的交接提交。');
     const description = (await git(task.worktreePath, 'show', '--format=%s', '--stat', '--stat-width=88', source, '--')).slice(0, 1600);
     return { source, target: handoffRef(id, task.version), description };
+  }
+
+  activeForTask(id, version) {
+    for (const kind of ['merge', 'handoff', ...manualActions]) {
+      const card = this.byTask(id, version, kind);
+      if (manualActions.includes(kind) ? card?.status === 'pending' : activeCards.includes(card?.status)) return card;
+    }
+    return null;
+  }
+
+  prepareManual(id, version, type, target) {
+    if (!manualActions.includes(type) || typeof target !== 'string' ||
+        !target.trim() || target.length > 240 || /[\x00-\x1f\x7f]/.test(target)) {
+      throw new Error('请提供受管操作及其目标。');
+    }
+    return this.store.transaction(() => {
+      const task = this.store.get(id);
+      if (task.version !== version || !['completed', 'needs_input'].includes(task.state) || this.store.pausedBy(task)) {
+        throw new Error('请核对任务版本、暂停状态和申请条件。');
+      }
+      if (this.byTask(id, version, type)) throw new Error('此版本已有同类审批，请更新任务后重新申请。');
+      const policy = evaluateActionPolicy(this.config.actionPolicy, { type });
+      this.store.event(id, 'action_policy_evaluated', policy);
+      return this.register(branchCard(task, type, {
+        target: target.trim(), status: policy.decision === 'deny' ? 'denied' : 'pending', policy,
+      }), task, '等待人工确认。批准后由负责人执行并记录结果。');
+    });
   }
 
   prepareMerge(id, version, branch) { return this.#prepareBranch('merge', id, version, branch); }
@@ -263,12 +293,17 @@ export class Approvals {
       card.status = decision === 'approve' ? 'approved' : 'rejected';
       card.decidedAt = stamp();
       this.put(card);
-      if (card.status === 'rejected') {
+      if (manualActions.includes(card.kind)) {
+        const detail = card.status === 'approved'
+          ? '已批准。请负责人核对目标后执行，并记录实际结果。'
+          : '操作已拒绝。';
+        this.store.put({ ...task, state: 'needs_input', detail });
+      } else if (card.status === 'rejected') {
         const detail = card.kind === 'merge'
           ? '本地合并已拒绝。可重新申请或修改任务要求。' : '本地交接操作已拒绝。可修改任务要求后继续。';
         this.store.put({ ...task, state: 'needs_input', detail });
       }
-      this.store.event(task.id, 'approval_decided', { approvalId: card.id, decision });
+      this.store.event(task.id, 'approval_decided', { approvalId: card.id, operationId: card.operationId, decision });
       return card;
     });
   }
@@ -365,7 +400,7 @@ export class Approvals {
         const latest = this.store.get(card.taskId);
         const stale = failure && /旧批准无效|重新复核/.test(failure);
         this.put({ ...settled, status: failure ? (stale ? 'stale' : 'blocked') : 'applied', finishedAt: stamp(), failure });
-        this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, target: card.target, resultHead: settled.resultHead });
+        this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, operationId: card.operationId, target: card.target, resultHead: settled.resultHead });
         if (!awaitsApproval(latest, card.version)) return;
         const detail = failure ?? (isMerge
           ? `本地分支 ${card.target.slice(11)} 已包含批准的提交。`
@@ -420,9 +455,8 @@ export class Approvals {
     });
     const cards = new Map();
     for (const { id, version } of this.store.list({ states: ['awaiting_approval'] })) {
-      let card = this.byTask(id, version, 'merge');
-      if (!activeCards.includes(card?.status)) card = this.byTask(id, version, 'handoff');
-      if (activeCards.includes(card?.status)) cards.set(id, card);
+      const card = this.activeForTask(id, version);
+      if (card) cards.set(id, card);
     }
     // Only materialize the visible tasks. Preserve insertion order even across A-999.
     const ids = (sql) => JSON.parse(this.store.statement(`SELECT json_group_array(id) AS ids FROM (${sql})`).get().ids);

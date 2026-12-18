@@ -456,6 +456,14 @@ export function summarizeRoutingReplay(comparisons) {
   return { ...counts, verdict };
 }
 
+export function inspectRoutingReplay(report) {
+  if (!Array.isArray(report?.comparisons) || !report.comparisons.length) {
+    throw new Error('Replay requires a non-empty comparisons array.');
+  }
+  const { verdict } = summarizeRoutingReplay(report.comparisons);
+  return { verdict };
+}
+
 export async function decide({ task, workers = [], history = [], evidence = null, config = {}, workspaceNotes = [], feedback = {} }) {
   const context = decisionContext({ task, workers, history, evidence, feedback, adaptive: config.adaptiveRouting })
   const fallback = localDecision(task, context)
