@@ -1,6 +1,8 @@
 export function dependencyProposal(report) {
   const value = report.collaboration;
   if (typeof report.question === 'string' && report.question.trim()) return null;
+  if (report.outcome === 'blocked' && typeof value?.criterionId === 'string' && /^C[1-6]$/.test(value.criterionId) &&
+      typeof value.reason === 'string' && value.reason.trim()) return {criterionId:value.criterionId, reason:value.reason.trim().slice(0,500)};
   if (report.outcome !== 'blocked' || !value || typeof value.taskId !== 'string' ||
       !/^A-\d+\.\d+$/i.test(value.taskId) || typeof value.reason !== 'string' || !value.reason.trim()) return null;
   return { taskId: value.taskId.toUpperCase(), reason: value.reason.trim().slice(0, 500) };
@@ -21,7 +23,33 @@ export function dependents(children, roots) {
 }
 
 // The controller calls this within the transaction that saves the current Worker report.
-export function applyDependency(store, task, proposal) {
+export function applyDependency(store, task, proposal, settings) {
+  const parent = task.parentId && store.get(task.parentId);
+  const revisions = parent?.replans ?? 0;
+  const reject = detail => {
+    task.state = 'needs_input';
+    task.detail = detail;
+    store.event(task.id,'dependency_rejected',{...proposal,rejection:detail});
+  };
+  if (settings?.enabled && revisions >= 2) return reject('自动调整已达两轮，请核对阻塞原因。');
+  if (proposal.criterionId) {
+    const check = task.acceptance?.find(item => item.id === proposal.criterionId);
+    if (!settings?.enabled || !parent || parent.cancelRequested || !check || task.assists ||
+        parent.childIds.length >= 6 || parent.childIds.some(id => {
+          const child = store.get(id);
+          return child.assists === task.id && child.criterion === check.id;
+        })) return reject('无法在原范围内增加只读协作任务。');
+    const id = parent.id + '.' + (parent.childIds.length + 1);
+    if (store.find(id)) return reject('子任务编号已占用。');
+    // No free-form Worker text becomes authority or an executable instruction.
+    store.insertTask('只读取证，核对原条件 ' + check.text, true, {id,group:{
+      assists:task.id, criterion:check.id, parentId:parent.id, constraints:task.constraints,
+      intensity:task.intensity, acceptance:[check], dependencies:[...task.dependencies]
+    }});
+    parent.childIds.push(id);
+    store.put(parent,'team_extended',{id,source:task.id,criterion:check.id});
+    proposal = {...proposal,taskId:id};
+  }
   const peers = siblings(store, task);
   const target = peers.find((child) => child.id === proposal.taskId);
   let rejection;
@@ -33,6 +61,10 @@ export function applyDependency(store, task, proposal) {
     task.state = 'needs_input';
     task.detail = `协作请求未通过。${rejection}`;
   } else {
+    if (parent && settings?.enabled) {
+      parent.replans = revisions + 1;
+      store.put(parent,'team_replanned',{revision:parent.replans,task:task.id,dependency:target.id});
+    }
     task.dependencies = [...(task.dependencies ?? []), target.id];
     task.retryPhase = task.phase;
     task.state = 'queued';
