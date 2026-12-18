@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { approvalTaskId, commitPattern as sha, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
@@ -10,7 +10,7 @@ import { taskQuestion } from './worker-report.mjs';
 const exec = promisify(execFile);
 const stamp = () => new Date().toISOString();
 const activeCards = ['pending', 'approved', 'applying'];
-const manualActions = ['deploy', 'destructive_write', 'credential_change', 'network_publish', 'github_repo_create'];
+const manualActions = ['self_heal_apply', 'deploy', 'destructive_write', 'credential_change', 'network_publish', 'github_repo_create'];
 const versionField = "json_extract(data, '$.version')";
 const parentField = "json_extract(data, '$.parentId')";
 const titlePrefix = "substr(json_extract(data, '$.goal'), 1, 180)";
@@ -214,7 +214,7 @@ export class Approvals {
   }
 
   prepareManual(id, version, type, target) {
-    if (!manualActions.includes(type) || typeof target !== 'string' ||
+    if (type === 'self_heal_apply' || !manualActions.includes(type) || typeof target !== 'string' ||
         !target.trim() || target.length > 240 || /[\x00-\x1f\x7f]/.test(target)) {
       throw new Error('请提供受管操作及其目标。');
     }
@@ -290,6 +290,11 @@ export class Approvals {
       if (task.version !== card.version) throw new Error('任务已有新版本，旧审批已失效。');
       if (card.status !== 'pending') return card;
       if (task.state !== 'awaiting_approval') throw new Error('任务已离开待审批状态。');
+      if (decision === 'approve' && card.kind === 'self_heal_apply') {
+        if (createHash('sha256').update(readFileSync(join(card.directory,'repair.patch'))).digest('hex') !== card.patchHash) {
+          throw Error('补丁已变更，必须重新复核。');
+        }
+      }
       card.status = decision === 'approve' ? 'approved' : 'rejected';
       card.decidedAt = stamp();
       this.put(card);

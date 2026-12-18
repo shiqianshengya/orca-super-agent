@@ -84,3 +84,51 @@ test('automatic planning applies actual seat limit while keeping independent gro
   c.start(); await c.tick(); c.close();
   assert.deepEqual(calls.sort(),['A-001','A-002']);
 });
+
+import { experienceKey, recallRepair } from './self-heal.mjs';
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { Approvals } from './approvals.mjs';
+
+test('generated property catches old behavior, checks repair, rejects unrelated incidents and changed patches',async t=>{
+  const store=fixture(t);
+  const root=mkdtempSync(join(tmpdir(),'oracle-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=NUL','-c','commit.gpgsign=false',...args],
+    {cwd:root,encoding:'utf8'}).trim();
+  git('init','-q');
+  const write=(name,body)=>writeFileSync(join(root,name),body);
+  write('inc.mjs','export const inc=x=>x;\n');
+  write('inc.test.mjs',"import assert from 'node:assert/strict';import {inc} from './inc.mjs';assert.equal(inc(1),2);");
+  git('add','.');
+  git('-c','user.name=Fixture','-c','user.email=f@example.invalid','commit','-qm','baseline');
+  const commit=git('rev-parse','HEAD');
+  mkdirSync(join(root,'work'));
+  const patch=['diff --git a/inc.mjs b/inc.mjs','--- a/inc.mjs','+++ b/inc.mjs','@@ -1 +1 @@',
+    '-export const inc=x=>x;','+export const inc=x=>x+1;',''].join('\n');
+  write('work/adapter.mjs','export const repair=()=>'+JSON.stringify(patch)+';export const review=()=>({approved:true,details:"inspected"})');
+  const profile={revision:1,test:'inc.test.mjs',sourcePaths:['inc.mjs'],regression:['inc.test.mjs'],risk:'high',
+    property:{module:'inc.mjs',export:'inc',cases:[10,-1,0,1].map(x=>({args:[x],expected:x+1}))}};
+  const config={projectPath:root,approvals:true,selfHeal:{enabled:true,adapter:'work/adapter.mjs',
+    repair:{family:'a'},review:{family:'b'},profiles:{p:profile}}};
+  const c=new Controller(config,store,null);
+  const failure={kind:'ci',profile:'p',commit};
+  const result=await c.selfHealFailure(failure);
+  assert.equal(result.status,'pending',result.reason);
+  assert.equal(JSON.parse(readFileSync(join(result.directory,'property-after.json'))).code,0);
+  const key=experienceKey(profile,failure);
+  assert.ok(recallRepair(store,key,commit));
+  for(const changed of [{revision:2},{test:'other.mjs'},{sourcePaths:['other.mjs']}])
+    assert.equal(recallRepair(store,experienceKey({...profile,...changed},failure),commit),null);
+  assert.equal((await c.selfHealFailure(failure)).reused,true);
+  assert.equal(readFileSync(join(root,'inc.mjs'),'utf8').trim(),'export const inc=x=>x;');
+  const task=store.create('repair');
+  const a=new Approvals(store,config);
+  const card=a.register({id:'patch',taskId:task.id,version:1,kind:'self_heal_apply',status:'pending',
+    directory:result.directory,patchHash:result.patchHash},task,'review');
+  assert.equal(a.snapshot().approvals[0].card.id,card.id);
+  writeFileSync(join(result.directory,'repair.patch'),'changed');
+  assert.throws(()=>a.decide(card.id,'approve'),/补丁/);
+  assert.equal(a.decide(card.id,'reject').status,'rejected');
+});
