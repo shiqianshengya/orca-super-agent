@@ -1,4 +1,4 @@
-import { runSelfHeal } from './self-heal.mjs';
+import { runSelfHeal, experienceKey, recallRepair } from './self-heal.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -84,6 +84,7 @@ function revise(task, instruction, requiresGitHub) {
   task.version++;
   if (typeof requiresGitHub === 'boolean') task.requiresGitHub = requiresGitHub;
   task.instructions.push({ version: task.version, text: instruction });
+  delete task.healing;
   task.evidence = null;
   task.result = null;
   task.workerReceipt = null;
@@ -881,14 +882,33 @@ export class Controller {
     if (this.config.selfHeal?.enabled !== true ||
         !Object.hasOwn(this.config.selfHeal.profiles ?? {}, failure.profile)) return null;
     let result;
+    const key = experienceKey(this.config.selfHeal.profiles[failure.profile],failure);
     try {
       const { workspace, ...snapshot } = failure;
       const commit = failure.kind === 'test' ? await verifiedCommit(this.config, workspace) : failure.commit;
-      result = await runSelfHeal(this.config, { ...snapshot, commit });
+      const prior = recallRepair(this.store,key,commit);
+      result = await runSelfHeal(this.config, { ...snapshot, commit, prior });
     } catch (error) {
       result = { status: 'blocked', reason: fact(error) };
     }
-    if (result) this.store.event(failure.taskId ?? null, 'self_heal_result', result);
+    if (result) this.store.transaction(() => {
+      this.store.event(failure.taskId ?? null, 'self_heal_result', {...result,key});
+      if (!failure.taskId || failure.kind !== 'test') return;
+      const task = this.store.get(failure.taskId);
+      if (!sameVersion(task,failure.version,'needs_input') || task.attempt !== failure.attempt || !task.healing) return;
+      delete task.healing;
+      if (this.approvals && !this.store.pausedBy(task) && result.status === 'pending' &&
+          !this.approvals.byTask(task.id,task.version,'self_heal_apply')) {
+        this.approvals.register({kind:'self_heal_apply', id:randomUUID(), taskId:task.id, version:task.version,
+          createdAt:now(),status:'pending', target:'候选补丁 '+result.patchHash, source:result.base,
+          patchHash:result.patchHash, directory:result.directory, risk:result.risk,
+          description:'已隔离复现、独立复核和回归。仅批准该指纹，须由负责人核对并应用。'},
+          task,'修复候选等待审批。');
+      } else {
+        task.detail = '隔离修复结果需核对。' + (result.reason ?? result.status);
+        this.store.put(task);
+      }
+    });
     return result;
   }
 
@@ -1301,7 +1321,12 @@ export class Controller {
       if (this.config.selfHeal?.enabled === true && current.version === task.runVersion &&
           current.state !== 'cancel_pending' && !quota && !report?.collaboration && report?.outcome === 'failed') {
         healingCheck = report.checks.find((check) => check.status === 'failed' && check.details &&
-          Object.hasOwn(this.config.selfHeal.testCriteria ?? {}, check.criterionId));
+          Object.hasOwn(this.config.selfHeal.testCriteria ?? {}, check.criterionId) &&
+          Object.hasOwn(this.config.selfHeal.profiles ?? {},this.config.selfHeal.testCriteria[check.criterionId]));
+      }
+      if (healingCheck) {
+        Object.assign(current,{state:'needs_input',healing:true,detail:'已保存失败现场，正在隔离复现。'});
+        return;
       }
       if (current.state === 'cancel_pending') {
         current.state = 'cancelled';

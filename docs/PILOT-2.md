@@ -11,3 +11,9 @@
 调度者、手机和 CLI 可提交“分别检查 a.js 的错误处理；核对 b.css 的窄屏布局”。独立只读子句逐字作为验收项，含先后关系、外部操作或重复文件时留给原流程。复杂目标仍可使用 SUPER_AGENT_PLAN。
 
 可选 teamPlanning 设置 {"enabled":true,"estimateMs":{"low":60000,"medium":120000,"high":240000},"overheadMs":10000}。同组最多两席，按待执行工作量与开销调整；无独立写入范围的多写任务串行。blocked 回执可提出 collaboration 的 criterionId 和 reason，控制器只从既有条件派生只读取证任务。最多两次改图、六个子任务，旧证据不删除。不会中断已在执行的 Worker。
+
+## 3　隔离修复
+
+运行 node distribution/repair-history.mjs 在完整仓库对照 d0dbe5e 与当前实现，逐条验证 10 个历史反例。沿用 selfHeal 的受信本地适配器与 sourcePaths，项目负责人可在 profile 添加 revision 和 property。例如 {"module":"inc.mjs","export":"inc","cases":[{"args":[1],"expected":2},{"args":[0],"expected":1}]}。从声明域生成逐例断言，按输入长度保存首个反例，要求修前失败、修后全过。经验限定同项目、运行时、版本和提交，30 天失效，复用时重新验证。任务绑定的失败进入正式审批，独立 CI 事件仍输出本地候选。审批不自动应用补丁。
+
+隔离为 Git 工作树和子进程，非系统级沙箱。仅用于已信任的代码、无生产凭据和受控网络的测试机。适配器及测试日志留在本机。
