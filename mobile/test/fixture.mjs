@@ -8,12 +8,12 @@ import { Approvals } from '../../outputs/orca-super-agent/approvals.mjs'
 import { connectQueue } from '../queue.mjs'
 import { gateway } from '../server.mjs'
 
-export async function fixture(t, gatewayOptions = {}){
+export async function fixture(t, gatewayOptions = {}, approvalGuard){
   const root=mkdtempSync(join(tmpdir(),'orca-phone-'))
   const engine=join(root,'orca-super-agent')
   cpSync(fileURLToPath(new URL('../../outputs/orca-super-agent/',import.meta.url)),engine,{recursive:true,filter:p=>!p.endsWith('.test.mjs')})
   const config={mode:'orca',projectPath:join(root,'Ocean'),dataDir:join(root,'state'),maxParallel:2,maxAttempts:8,staleMs:60000,
-    approvals:true,workers:[{id:'sol',agent:'fixture',roles:['any'],effort:'low'},{id:'deepseek',agent:'fixture',roles:['verify','investigate']}]}
+    approvals:true,approvalGuard,workers:[{id:'sol',agent:'fixture',roles:['any'],effort:'low'},{id:'deepseek',agent:'fixture',roles:['verify','investigate']}]}
   mkdirSync(config.projectPath)
   const file=join(root,'project.json'),target=join(root,'queue-target.txt')
   writeFileSync(file,JSON.stringify(config))

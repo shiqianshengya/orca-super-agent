@@ -288,6 +288,7 @@ export async function main(args = process.argv.slice(2)) {
     const lines = (tasks) => tasks.forEach(line);
     if (Object.hasOwn(taskVerbs, command)) return action(command, id(), words.slice(1), display);
     if (command === 'new') display(apply('submit', { text: words.join(' '), requestId: values['request-id'] }));
+    else if (command === 'execution') print(apply('recordExecution',{id:words[0],status:words[1],evidenceHash:words[2]}));
     else if (command === 'site') {
       const result = ['capabilities', 'export', 'receive'].includes(words[0])
         ? (await import('./site-handoff.mjs')).siteHandoff(store, config, words)

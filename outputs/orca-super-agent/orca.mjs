@@ -363,7 +363,9 @@ export class Orca {
     const script = fileURLToPath(new URL('./preview.mjs', import.meta.url));
     const quote = windows ? (value) => `'${value.replaceAll("'", "''")}'`
       : (value) => `'${value.replaceAll("'", "'\\''")}'`;
-    const command = `${windows ? '& ' : ''}${[process.execPath, script, directory, String(port), token].map(quote).join(' ')}`;
+    const ttl = this.config.previewTtlMs;
+    if (ttl != null && (!Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 7*86400000)) throw Error('预览有效期无效。');
+    const command = `${windows ? '& ' : ''}${[process.execPath, script, directory, String(port), token, ...(ttl ? [String(ttl)] : [])].map(quote).join(' ')}`;
     const terminal = await this.#createPersistentTerminal(worktreeSelector(worktreeId), 'Super-agent preview', '--command', command,
       ...(windows ? ['--shell', 'powershell.exe'] : []));
     if (!terminal) throw fault('orca_preview_unconfirmed', 'Orca 未返回预览终端句柄。', { uncertain: true });

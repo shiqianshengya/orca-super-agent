@@ -9,6 +9,11 @@ import { taskQuestion } from './worker-report.mjs';
 
 const exec = promisify(execFile);
 const stamp = () => new Date().toISOString();
+const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const approvalScope = (config,task,card) => fingerprint([config.projectPath,task.id,task.version,task.acceptance,task.constraints,
+  task.worktreeId,task.worktreePath,card.kind,card.source,card.target,card.expected,card.tree,card.method,card.patchHash,
+  card.workspace,card.expiresAt,card.confirmTarget,card.backup,card.description,config.approvalGuard,
+  evaluateActionPolicy(config.actionPolicy,{type:card.kind}).policyFingerprint]);
 const activeCards = ['pending', 'approved', 'applying'];
 const manualActions = ['self_heal_apply', 'deploy', 'destructive_write', 'credential_change', 'network_publish', 'github_repo_create'];
 const versionField = "json_extract(data, '$.version')";
@@ -171,6 +176,13 @@ export class Approvals {
   register(card, task, detail) {
     card.operationId = createHash('sha256').update(JSON.stringify([this.config.projectPath, task.id, task.version,
       card.kind, card.source, card.target, card.expected, task.acceptance])).digest('hex');
+    if (this.config.approvalGuard?.enabled) {
+      const ttl = this.config.approvalGuard.ttlMs ?? 86400000;
+      if (!Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 7*86400000) throw Error('审批有效期无效。');
+      card.expiresAt = Date.now()+ttl;
+      card.confirmTarget = card.kind === 'destructive_write';
+      card.scope = approvalScope(this.config,task,card);
+    }
     this.put(card);
     if (card.status === 'denied') return card;
     const { id: approvalId, source, target, expected, version } = card;
@@ -213,7 +225,13 @@ export class Approvals {
     return null;
   }
 
-  prepareManual(id, version, type, target) {
+  prepareManual(id, version, type, target, {backup,description} = {}) {
+    const guarded = this.config.approvalGuard?.enabled;
+    if (guarded && type === 'destructive_write' &&
+        (!/^[a-f0-9]{64}$/.test(backup ?? '') || typeof description !== 'string' || !description.trim())) {
+      throw Error('需要影响清单及可恢复备份的 SHA-256。');
+    }
+    if (description != null && (typeof description !== 'string' || description.length > 1600)) throw Error('操作摘要过长。');
     if (type === 'self_heal_apply' || !manualActions.includes(type) || typeof target !== 'string' ||
         !target.trim() || target.length > 240 || /[\x00-\x1f\x7f]/.test(target)) {
       throw new Error('请提供受管操作及其目标。');
@@ -227,7 +245,7 @@ export class Approvals {
       const policy = evaluateActionPolicy(this.config.actionPolicy, { type });
       this.store.event(id, 'action_policy_evaluated', policy);
       return this.register(branchCard(task, type, {
-        target: target.trim(), status: policy.decision === 'deny' ? 'denied' : 'pending', policy,
+        target: target.trim(), description, backup, previousState: task.state, status: policy.decision === 'deny' ? 'denied' : 'pending', policy,
       }), task, '等待人工确认。批准后由负责人执行并记录结果。');
     });
   }
@@ -282,7 +300,37 @@ export class Approvals {
     });
   }
 
-  decide(id, decision) {
+  assertScope(card, task) {
+    if (card.scope || this.config.approvalGuard?.enabled) {
+      if (this.store.pausedBy(task) || task.version !== card.version || !(card.expiresAt > Date.now()) ||
+          card.scope !== approvalScope(this.config,task,card) ||
+          evaluateActionPolicy(this.config.actionPolicy,{type:card.kind}).decision === 'deny') {
+        throw Error('审批已过期、策略或目标已变化，旧批准无效。');
+      }
+    }
+  }
+
+  recordExecution(id, status, evidenceHash) {
+    if (!['applied','failed','unknown'].includes(status) || !/^[a-f0-9]{64}$/.test(evidenceHash ?? '')) throw Error('需要结果和证据 SHA-256。');
+    return this.store.transaction(()=>{
+      const card=this.get(id), task=this.store.get(card.taskId);
+      if (!manualActions.includes(card.kind) || task.version !== card.version || card.status !== 'approved') throw Error('无对应批准。');
+      if (card.execution && card.execution.status !== 'unknown') {
+        if (card.execution.status === status && card.execution.evidenceHash === evidenceHash) return card.execution;
+        throw Error('操作已登记终态。');
+      }
+      if (task.state !== 'needs_input') throw Error('任务状态已变化。');
+      card.execution={operationId:card.operationId,status,evidenceHash,at:stamp()};
+      this.put(card);
+      const verified = status === 'applied' && card.previousState === 'completed' && currentResult(task,card.version);
+      this.store.put({...task,state:verified?'completed':'needs_input',detail:status === 'unknown'
+        ? '操作结果待对账，请勿重复执行。' : '负责人已登记操作结果 '+status+'。原验收要求保留。'},
+        'manual_execution_recorded',card.execution);
+      return card.execution;
+    });
+  }
+
+  decide(id, decision, {confirmation} = {}) {
     if (!['approve', 'reject'].includes(decision)) throw new Error('未知审批决定。');
     return this.store.transaction(() => {
       const card = this.get(id);
@@ -290,6 +338,10 @@ export class Approvals {
       if (task.version !== card.version) throw new Error('任务已有新版本，旧审批已失效。');
       if (card.status !== 'pending') return card;
       if (task.state !== 'awaiting_approval') throw new Error('任务已离开待审批状态。');
+      if (decision === 'approve') {
+        this.assertScope(card, task);
+        if (card.confirmTarget && confirmation !== card.target) throw Error('请再次输入完整操作目标。');
+      }
       if (decision === 'approve' && card.kind === 'self_heal_apply') {
         if (createHash('sha256').update(readFileSync(join(card.directory,'repair.patch'))).digest('hex') !== card.patchHash) {
           throw Error('补丁已变更，必须重新复核。');
@@ -353,6 +405,7 @@ export class Approvals {
       }
       await this.#requireSource(card, staleSource);
       // Force a fixed expected head, even if another process moved the branch after preflight.
+      this.assertScope(card,this.store.get(card.taskId));
       await git(project, 'update-ref', '--no-deref', card.target, card.resultHead, card.expected);
       return card;
     } finally { await this.#cleanMergeWorktree(card, 'cleanup'); }
@@ -370,6 +423,7 @@ export class Approvals {
       throw new Error('项目规则已变化或拒绝当前交接，旧批准无效。');
     }
     if (!awaitsApproval(this.store.get(card.taskId), task.version)) throw new Error('任务版本已变化。');
+    this.assertScope(card,this.store.get(card.taskId));
     await git(project, 'update-ref', '--no-deref', card.target, card.source, '0'.repeat(card.source.length));
   }
 
@@ -388,7 +442,15 @@ export class Approvals {
         throw new Error('审批记录的 Git 操作超出范围。');
       }
       let settled = { ...card, status: 'applying' };
-      this.put(settled);
+      if (!this.store.transaction(() => {
+        const latest = this.get(card.id);
+        if (!['approved','applying'].includes(latest.status) || latest.resultHead !== card.resultHead ||
+            !awaitsApproval(this.store.get(card.taskId),card.version)) return false;
+        if (latest.status === 'approved') this.store.event(card.taskId,'approval_claimed',
+          {approvalId:card.id,operationId:card.operationId},'approval-claim:'+card.id);
+        this.put(settled);
+        return true;
+      })) continue;
       let failure;
       try {
         if (isMerge) settled = await this.applyMerge(settled);
@@ -403,6 +465,7 @@ export class Approvals {
       }
       this.store.transaction(() => {
         const latest = this.store.get(card.taskId);
+        if (this.get(card.id).status !== 'applying') return;
         const stale = failure && /旧批准无效|重新复核/.test(failure);
         this.put({ ...settled, status: failure ? (stale ? 'stale' : 'blocked') : 'applied', finishedAt: stamp(), failure });
         this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, operationId: card.operationId, target: card.target, resultHead: settled.resultHead });

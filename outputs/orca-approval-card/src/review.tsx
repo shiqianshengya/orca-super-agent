@@ -9,7 +9,7 @@ type Item = {
   question?: { id: string; text: string };
   workerReceipt?: { reportPath?: string; summary?: string };
   card?: { id: string; status: string; kind: string; target: string; source?: string;
-    expected?: string; method?: string; description?: string };
+    expected?: string; method?: string; description?: string; confirmTarget?: boolean; backup?: string; expiresAt?: number };
 };
 type Tab = 'approvals' | 'reviews' | 'blocked';
 type Selection = { section?: Tab; page: number; query: string };
@@ -31,6 +31,7 @@ const busy = atom(false);
 const opened = atom('');
 const handoff = atom<{ key: string; data?: Handoff; error?: string } | null>(null);
 const draft = atom<Draft | null>(null);
+const confirmation = atom({id:'',text:''});
 const targetBranch = atom('');
 const showAccepted = atom(false);
 let pendingRefresh: Promise<void> | undefined;
@@ -214,8 +215,14 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
             {merging ? <Text size="xs" muted>目标当前提交 {card.expected}。{card.method === 'merge-commit' ? '将生成合并提交。' : card.method === 'already' ? '目标已包含来源提交。' : '将快进目标分支。'}</Text> : null}
             {card.description ? <Button variant="ghost" onPress={toggleDetails}>{isOpen ? '收起改动' : '看改动摘要'}</Button> : null}
             {card.description && isOpen ? card.description.split('\n').map((line, i) => <Text key={i} size="xs">{line}</Text>) : null}
+            {card.expiresAt ? <Text size="xs">有效至 {new Date(card.expiresAt).toLocaleString()}</Text> : null}
+            {card.confirmTarget ? <Stack gap="xs">
+              <Text size="xs">备份 SHA-256 {card.backup}</Text>
+              <Input label="再次输入完整操作目标" value={read(confirmation).id === card.id ? read(confirmation).text : ''}
+                onChange={(text) => set(confirmation,{id:card.id,text})} />
+            </Stack> : null}
             {card.status === 'pending' ? <Row gap="sm" wrap>
-              {action(manual ? '批准操作' : merging ? '批准合并' : '批准创建', 'solid', () => act('decide', { id: card.id, decision: 'approve' }, manual ? '已记录批准，请负责人执行。' : '已批准，后台将执行一次。'))}
+              {action(manual ? '批准操作' : merging ? '批准合并' : '批准创建', 'solid', () => act('decide', { id: card.id, decision: 'approve', confirmation:read(confirmation).id === card.id ? read(confirmation).text : '' }, manual ? '已记录批准，请负责人执行。' : '已批准，后台将执行一次。'))}
               {action('拒绝', 'ghost', () => act('decide', { id: card.id, decision: 'reject' }, '已拒绝该操作。'))}
             </Row> : <Badge tone="accent">后台执行中</Badge>}
           </Stack>
