@@ -17,3 +17,7 @@
 运行 node distribution/repair-history.mjs 在完整仓库对照 d0dbe5e 与当前实现，逐条验证 10 个历史反例。沿用 selfHeal 的受信本地适配器与 sourcePaths，项目负责人可在 profile 添加 revision 和 property。例如 {"module":"inc.mjs","export":"inc","cases":[{"args":[1],"expected":2},{"args":[0],"expected":1}]}。从声明域生成逐例断言，按输入长度保存首个反例，要求修前失败、修后全过。经验限定同项目、运行时、版本和提交，30 天失效，复用时重新验证。任务绑定的失败进入正式审批，独立 CI 事件仍输出本地候选。审批不自动应用补丁。
 
 隔离为 Git 工作树和子进程，非系统级沙箱。仅用于已信任的代码、无生产凭据和受控网络的测试机。适配器及测试日志留在本机。
+
+## 4　模型预算
+
+modelBudget 示例 {"mode":"shadow","dailyUnits":200,"rootUnits":40,"taskUnits":20,"reviewPercent":20,"defaultUnits":1,"routerUnits":1}。原有配置未指定 mode 时仍执行限额；shadow 只记账。UTC 日、总任务、子任务共用同一事务账本，rootUnits 开启时默认为复核预留 20%。每次尝试按预测内部单位保守预留，包括失败和重试。仅配置 routerUnits 才在预算模式保留额外 Router，按每次路由机会预留一次，回退不重复请求。它与供应商账单分开，dispatch_usage 只记录执行器确实给出的数值。额度恢复时间优先取执行器的 retryAfterMs。顶层 independentReview 为 true 时，复核缺跨家族证据就暂停。

@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { decide, hasVerification, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
-import { budgetQuote, normalizeBudget, isQuotaError, providerFor } from './quota.mjs';
+import { budgetQuote, normalizeBudget, isQuotaError, providerFor, providerUsage } from './quota.mjs';
 import { evaluateActionPolicy } from './action-policy.mjs';
 import { effortFor, independentChecks, inferTaskPlan, parseTaskPlan, teamSize } from './task-plan.mjs';
 import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } from './approvals.mjs';
@@ -1107,32 +1107,47 @@ export class Controller {
     try {
       const unavailable = new Set(claimed.failedWorkerIds ?? []);
       const workers = config.workers.filter((item) => !unavailable.has(item.id) && !store.quotaPaused(providerFor(item)));
+      let router = config.router;
+      if (router?.provider === 'gemini-cli' && store.quotaPaused('gemini')) router = null;
+      if (router && this.modelBudget) {
+        if (!this.modelBudget.routerUnits) router = null;
+        else if (!claimed.retryPhase && !store.transaction(() => {
+          const quote = budgetQuote(store,this.modelBudget,claimed.id,{id:'router'},null,new Date(),'router');
+          if (quote.blocked) return false;
+          store.event(claimed.id,'budget_reserved',{...quote,workerId:'router',version:claimed.version});
+          return true;
+        })) router=null;
+      }
       const args = { task: claimed, workers, history, evidence: claimed.evidence, feedback,
-        config: this.modelBudget || (config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini')) ? { ...config, router: null } : config,
+        config: { ...config, router },
         workspaceNotes: notes.map(({ text }) => text) };
       decision = await decide(args);
+      let candidates = workers;
+      if (decision.quotaProvider) {
+        const provider=decision.quotaProvider;
+        this.pauseProvider(provider);
+        store.event(task.id,'router_quota',{provider});
+        candidates=workers.filter(item=>providerFor(item)!==provider);
+        decision=await decide({...args,workers:candidates,config:{...config,router:null}});
+      }
       if (this.modelBudget) {
-        let candidates = workers;
         while (['dispatch', 'review'].includes(decision.action)) {
           const candidate = candidates.find((item) => item.id === decision.workerId);
           if (!candidate) break;
           const { effort } = effortFor(candidate, claimed, decision, history);
-          const quote = budgetQuote(store, this.modelBudget, claimed.id, candidate, effort);
+          const quote = budgetQuote(store, this.modelBudget, claimed.id, candidate, effort, new Date(), decision.phase);
           if (!quote.blocked) break;
           store.event(task.id, 'budget_blocked', { ...quote, workerId: candidate.id, effort, version: claimed.version });
           candidates = candidates.filter((item) => item.id !== candidate.id);
-          decision = await decide({ ...args, workers: candidates });
+          decision = await decide({ ...args, workers: candidates, config:{...config,router:null} });
           if (decision.action === 'needs_input') {
             decision = { ...decision, reason: 'Model dispatch blocked by the daily or task budget.' };
           }
         }
       }
-      if (decision.quotaProvider) {
-        const provider = decision.quotaProvider;
-        this.pauseProvider(provider);
-        store.event(task.id, 'router_quota', { provider });
-        decision = await decide({ ...args, workers: workers.filter((item) => providerFor(item) !== provider),
-          config: { ...config, router: null } });
+      if (config.independentReview === true && decision.action === 'review' &&
+          decision.routing.candidates.find(item => item.id === decision.workerId)?.independence !== 'different-family') {
+        decision = {action:'needs_input', reason:'缺少已确认的跨模型家族复核者，保留原证据。'};
       }
     } catch (error) {
       blockRouting(fact(error), 'router_error');
@@ -1156,7 +1171,7 @@ export class Controller {
         return;
       }
       const cost = worker && ['dispatch', 'review'].includes(decision.action)
-        ? budgetQuote(store, this.modelBudget, current.id, worker, worker.effort) : null;
+        ? budgetQuote(store, this.modelBudget, current.id, worker, worker.effort, new Date(), decision.phase) : null;
       if (cost?.blocked) {
         store.event(task.id, 'budget_blocked', cost);
         Object.assign(current, { state: 'queued', detail: 'Model budget changed during dispatch; routing will retry.' });
@@ -1183,7 +1198,7 @@ export class Controller {
           throw new Error('派工轮次已登记，需要核查原回执。');
         }
         current.intent = intent;
-        if (cost) store.event(task.id, 'budget_reserved', { ...cost, attempt: current.attempt });
+        if (cost) store.event(task.id, 'budget_reserved', { ...cost, dispatchKey, workerId:worker.id, effort:worker.effort, attempt: current.attempt });
         peers = siblings(store, current).map(({ id, goal, state }) => ({ id, goal: goal.slice(0, 180), state }));
         Object.assign(current, { state: 'launching', phase: decision.phase,
           attemptsThisVersion: (current.attemptsThisVersion ?? 0) + 1, runVersion: current.version,
@@ -1216,7 +1231,7 @@ export class Controller {
         Object.assign(current, { launchUncertain: uncertain, launchRequestId: uncertain ? error.requestId ?? null : null,
           detail });
         const provider = providerFor(worker);
-        if (quota) this.pauseProvider(provider);
+        if (quota) this.pauseProvider(provider,error.retryAfterMs);
         const canRetryQuota = quota && !uncertain && this.quotaReassignmentAllowed(current, provider);
         if (current.state === 'cancel_pending' && !uncertain) current.state = 'cancelled';
         if (current.state !== 'launching') return;
@@ -1237,8 +1252,10 @@ export class Controller {
     return policy.decision !== 'deny';
   }
 
-  pauseProvider(provider) {
-    this.store.pauseQuota(provider, Date.now() + (this.config.quotaCooldownMs ?? 3600000));
+  pauseProvider(provider, retryAfterMs) {
+    const delay = Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 1000 && retryAfterMs <= 7*86400000
+      ? retryAfterMs : (this.config.quotaCooldownMs ?? 3600000);
+    this.store.pauseQuota(provider, Date.now() + delay);
   }
 
   async observe(task) {
@@ -1314,7 +1331,7 @@ export class Controller {
       current.stopAttempted = false;
       if (current.intent) {
         const { dispatchKey, startedAt, operationId } = current.intent;
-        store.event(task.id, 'dispatch_usage', { dispatchKey, operationId, elapsedMs: Math.max(0, Date.now() - startedAt),
+        store.event(task.id, 'dispatch_usage', { dispatchKey, operationId, usage:providerUsage(observed.usage), elapsedMs: Math.max(0, Date.now() - startedAt),
           outcome: quota ? 'quota' : report?.outcome ?? 'unconfirmed' }, 'usage:' + dispatchKey);
       }
       recordReport(store, current, report, task.run.dispatchId, { quota });
@@ -1338,7 +1355,7 @@ export class Controller {
             !(current.failedWorkerIds ?? []).includes(worker.id)))) {
         const provider = providerFor(this.config.workers.find((item) => item.id === task.workerId));
         if (quota) {
-          this.pauseProvider(provider);
+          this.pauseProvider(provider,observed.retryAfterMs);
           if (!this.quotaReassignmentAllowed(current, provider)) {
             current.state = 'needs_input';
             current.detail = 'Quota reassignment denied by project action policy.';

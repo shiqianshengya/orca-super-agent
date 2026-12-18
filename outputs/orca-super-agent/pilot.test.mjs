@@ -132,3 +132,47 @@ test('generated property catches old behavior, checks repair, rejects unrelated 
   assert.throws(()=>a.decide(card.id,'approve'),/补丁/);
   assert.equal(a.decide(card.id,'reject').status,'rejected');
 });
+
+import { budgetQuote, normalizeBudget, providerUsage } from './quota.mjs';
+
+test('root budget is atomic across siblings, holds review reserve, and supports shadow routing',async t=>{
+  const store=fixture(t);
+  const modelBudget={dailyUnits:20,taskUnits:10,rootUnits:5,defaultUnits:3,workerUnits:{verify:1}};
+  const parent=store.create('分别检查 a.js；核对 b.css');
+  const launches=[];
+  const c=new Controller({...base,modelBudget},store,{async launch({task}){
+    launches.push(task.id);return {sessionId:task.id};
+  }});
+  c.start(); await c.tick(); c.close();
+  assert.equal(launches.length,1);
+  const quote=(phase,budget=modelBudget)=>budgetQuote(store,budget,parent.childIds[1],{id:'verify'},'low',new Date(),phase);
+  assert.equal(quote('verify').root,3);
+  store.event(parent.childIds[0],'budget_reserved',{units:1});
+  assert.equal(quote('verify').blocked,false);
+  assert.equal(quote('implement').blocked,true);
+  const shadow=quote('implement',{...modelBudget,mode:'shadow'});
+  assert.ok(shadow.wouldBlock && !shadow.blocked);
+  assert.throws(()=>normalizeBudget({...modelBudget,reviewPercent:100}));
+  assert.deepEqual(providerUsage({inputTokens:3,outputTokens:-1,text:'private'}),{inputTokens:3});
+  const before=Date.now();
+  c.pauseProvider('gemini',2000);
+  const until=store.statement("SELECT until_ms FROM quota_pauses WHERE provider='gemini'").get().until_ms;
+  assert.ok(until>=before+2000 && until<=Date.now()+2000);
+  assert.equal(store.quotaPaused('a'),false);
+});
+
+test('paid router is optional, reserved once, decisions retain original criteria',async t=>{
+  const fetch=t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({
+    action:'dispatch',phase:'investigate',workerId:'b',reason:'qualified'})}}]})));
+  for (const routerUnits of [undefined,1]){
+    const store=fixture(t);
+    const task=store.create('检查接口');
+    const c=new Controller({...base,router:{endpoint:'http://127.0.0.1:9999/v1/chat/completions',model:'fixture'},
+      modelBudget:{dailyUnits:10,taskUnits:10,routerUnits,defaultUnits:1}},store,{async launch(){return {sessionId:'id'};}});
+    c.start(); await c.tick(); c.close();
+    assert.equal(fetch.mock.callCount(),routerUnits??0);
+    assert.equal(store.get(task.id).acceptance,task.acceptance);
+    assert.equal(store.history(task.id,5,'budget_reserved').length,routerUnits?2:1);
+    assert.equal(store.history(task.id,1,'decision')[0].payload.source,routerUnits?'model':'local');
+  }
+});
