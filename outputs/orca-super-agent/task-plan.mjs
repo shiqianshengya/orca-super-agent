@@ -80,3 +80,32 @@ export function effortFor(worker, task, decision, history) {
     reason: { hard: '已有可定位的失败证据且任务难度较高', complex: '任务较复杂或已有失败证据', routine: '常规任务或先做低成本调查' }[level],
   };
 }
+
+// A narrow grammar keeps the original clauses as acceptance. No guessed writes or budgets.
+export function independentChecks(input) {
+  const match = /^(?:请)?(?:分别|并行)(?:只读)?[：:\s]*(.+)$/us.exec(input.trim());
+  if (!match || /然后|再根据|之后|先|依赖|仅限|不得|禁止|不要|修改|删除|写入|凭据|密钥|部署|上传|下载|执行|安装|提交|https?:|ssh|github|token/i.test(input)) return null;
+  const parts = match[1].split(/[；;\n]/u).map(x => x.trim());
+  if (parts.length < 2 || parts.length > 6 || parts.some(x => x.length > 450 ||
+      !/^(核对|验证|检查|审查|查验|比对|分析)/.test(x))) return null;
+  const paths = parts.map(part => part.match(/[\w./-]+\.[a-z0-9]+/gi)?.map(x => x.toLowerCase()) ?? []);
+  if (paths.some(list => list.length !== 1) || new Set(paths.flat()).size !== parts.length) return null;
+  return normalizeTaskPlan({goal:input, constraints:'只读核对指定文件，不修改源文件。', tasks: parts.map((goal,i) =>
+    ({key:'check-'+i,readOnly:true,goal,acceptance:[goal],intensity:'low',dependsOn:[]}))});
+}
+
+// Estimate savings on a two-seat schedule; sharing a write target forces serial execution.
+export function teamSize(jobs, overheadMs) {
+  if (!Number.isFinite(overheadMs) || overheadMs < 0 || jobs.length < 2 ||
+      jobs.some(job => !Number.isFinite(job.durationMs) || job.durationMs <= 0)) return 1;
+  const slots = [0,0], writes = new Set();
+  for (const job of [...jobs].sort((a,b) => b.durationMs-a.durationMs)) {
+    for (const path of job.writes ?? []) {
+      const key = path.replaceAll('\\','/').toLowerCase();
+      if (writes.has(key)) return 1;
+      writes.add(key);
+    }
+    slots[slots[0] <= slots[1] ? 0 : 1] += job.durationMs;
+  }
+  return Math.min(...slots) > overheadMs ? 2 : 1;
+}

@@ -8,7 +8,7 @@ import { decide, hasVerification, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
 import { budgetQuote, normalizeBudget, isQuotaError, providerFor } from './quota.mjs';
 import { evaluateActionPolicy } from './action-policy.mjs';
-import { effortFor, inferTaskPlan, parseTaskPlan } from './task-plan.mjs';
+import { effortFor, independentChecks, inferTaskPlan, parseTaskPlan, teamSize } from './task-plan.mjs';
 import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } from './approvals.mjs';
 import { matchesWorkerReport, taskQuestion } from './worker-report.mjs';
 import { handoffFor, projectNotes } from './handoff.mjs';
@@ -441,7 +441,7 @@ export class Store {
 
   create(goal, options = {}) {
     if (!goal.trim() || goal.length > 12000) throw new Error('任务描述应为 1 到 12000 个字符。');
-    const plan = planFor(goal);
+    const plan = planFor(goal) ?? (!options.requiresGitHub && goal.length <= 5000 ? independentChecks(goal) : null);
     if (plan && options.requiresGitHub) throw new Error('GitHub 建仓请作为独立任务提交。');
     const { requestId, requiresGitHub } = options;
     if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9:_-]{8,100}$/.test(requestId))) {
@@ -795,6 +795,7 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
     ] : []),
     ...(peers.length ? [
       '若确实缺少同组某个任务的成果，报告可使用 outcome=blocked 和 collaboration={taskId,reason}，由总控检查并登记前置关系。',
+      ...(config.teamPlanning?.enabled ? ['需要补充独立只读证据时，blocked 报告可提议 collaboration={criterionId,reason}；只能引用本任务一条已有验收条件。'] : []),
       JSON.stringify(peers).slice(0, 1800),
     ] : []),
     ...(task.githubRepo ? [`已确认的 GitHub 任务仓库：${task.githubRepo.url}。如果仅要求建仓，可以核实其 URL 并报告，无需改文件。`] : []),
@@ -958,14 +959,31 @@ export class Controller {
       if (active || task.launchUncertain) occupied.add(workspaceOf(task));
     }
     const launches = [];
+    const teams = new Map();
+    const teamLoad = new Map();
+    for (const task of current) if (task.parentId && task.state !== 'report_pending') {
+      teamLoad.set(task.parentId, (teamLoad.get(task.parentId) ?? 0) + 1);
+    }
     for (const task of slots > 0 ? store.queued() : []) {
       if (task.launchUncertain || task.childIds || task.pausedAt) continue;
       const parent = find(task.parentId);
       if (parent?.cancelRequested || parent?.pausedAt ||
           task.dependencies?.some((id) => find(id)?.state !== 'completed')) continue;
+      if (parent && config.teamPlanning?.enabled) {
+        if (!teams.has(parent.id)) {
+          const jobs = parent.childIds.map(find).filter(job => !endStates.includes(job.state) && !job.pausedAt &&
+            !job.dependencies.some(dep => find(dep)?.state !== 'completed'));
+          teams.set(parent.id,teamSize(jobs.map(job => ({
+            durationMs: config.teamPlanning.estimateMs?.[job.intensity] ?? 60000,
+            writes: job.readOnly ? [] : [workspaceOf(job) || 'shared']
+          })),config.teamPlanning.overheadMs ?? 10000));
+        }
+        if ((teamLoad.get(parent.id) ?? 0) >= teams.get(parent.id)) continue;
+      }
       const workspace = workspaceOf(task);
       if (workspace && occupied.has(workspace)) continue;
       if (workspace) occupied.add(workspace);
+      if (parent) teamLoad.set(parent.id,(teamLoad.get(parent.id) ?? 0)+1);
       launches.push(task);
       if (launches.length >= slots) break;
     }
@@ -1289,7 +1307,7 @@ export class Controller {
         current.state = 'cancelled';
         store.event(task.id, 'stop_confirmed', { observed: observed.state });
       } else if (report?.collaboration && !quota && current.version === task.runVersion) {
-        applyDependency(store, current, report.collaboration);
+        applyDependency(store, current, report.collaboration, this.config.teamPlanning);
       } else if (quota || (!report && current.version === task.runVersion &&
           this.config.workers.some((worker) => worker.id !== task.workerId && worker.enabled !== false &&
             !(current.failedWorkerIds ?? []).includes(worker.id)))) {
@@ -1338,7 +1356,7 @@ export class Controller {
         current.detail = '原 Worker 的迟到报告已接回，按现有结果继续。';
         delete current.lateReport;
         recordReport(this.store, current, report, run.dispatchId, { late: true });
-        if (report.collaboration) applyDependency(this.store, current, report.collaboration);
+        if (report.collaboration) applyDependency(this.store, current, report.collaboration, this.config.teamPlanning);
       } else if (expired) delete current.lateReport;
       else current.lateReport.checkAfter = Date.now() + lateReportRetryMs;
     });
