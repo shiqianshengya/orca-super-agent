@@ -27,3 +27,14 @@ modelBudget 示例 {"mode":"shadow","dailyUnits":200,"rootUnits":40,"taskUnits":
 配置 approvalGuard 为 {"enabled":true,"ttlMs":86400000}，使新审批绑定工作区、内容、策略、目标和到期时间。启用前先处理历史待批卡。敏感删除的 prepareManual 需要 description 影响清单与 backup 备份 SHA-256，负责人必须再输入完整目标。备份可恢复性由负责人核对，卡片不执行删除。合并和交接继续通过本地 Git 比较目标后原子更新。previewTtlMs 可设置 1000 到 604800000，限新启动的本地预览。
 
 部署、外发、权限等由负责人在可信环境执行。使用 node agent.mjs execution <卡片ID> <unknown|failed|applied> <证据SHA-256> --config <配置文件> 记录实际结果。unknown 先对账，终态不可覆盖。该记录不替代原任务验收。生产请使用可信手机入口，避免临时中继。
+
+## 6　只读计算节点
+
+用已授权、预先同步的副本做文件清单和行数核验。桌面项目 computeNodes 和节点独立 JSON 分别配置 id、keyFile（本地 Ed25519 私钥路径）、trusted（对端 id 到公钥 PEM）和 profiles。每项 profile 包含本地绝对 directory、files 相对路径列表、baseline 基线提交标识和可选 nodes 白名单、minCpu、minMemoryMiB。节点另设 coordinator 与 backlog。各站点自行核实基线及未提交修改，程序核实指定文件字节，绝不复制整个工作区。
+
+1. 计算端 node agent.mjs compute heartbeat --config <节点配置> --json。协调端 node agent.mjs node heartbeat <心跳文件> --config <项目配置>。每 30 秒内更新。
+2. 协调端 node agent.mjs node lease <排队只读任务ID> <profile> --config <项目配置> --json。按白名单、能力、空闲和负载选择节点。一次签发一个限时包，默认 60 秒。
+3. 目标端 node agent.mjs compute run <租约文件> --config <节点配置> --json。协调端 node agent.mjs node receive <结果文件> --config <项目配置>。
+4. 用可信通道传输上述 UTF-8 JSON，签名提供完整性，不提供保密性。过期后可签发新代次或由本地队列继续。结果仅供复核，不能直接通过验收。
+
+试点不共享 SQLite，不接受任意命令，不发生产操作，不控制实体设备。已在同机隔离进程中断联、重启和换代，跨物理网络未验。

@@ -199,6 +199,7 @@ export async function main(args = process.argv.slice(2)) {
   if (!command || command === 'help' || values.help) { console.log(help); return; }
   const configPath = resolve(values.config ?? process.env.ORCA_SUPER_AGENT_CONFIG ?? join(dirname(entryPath), 'config.json'));
   const print = (value) => console.log(JSON.stringify(value, null, values.json ? 0 : 2));
+  if (command === 'compute') return print((await import('./nodes.mjs')).computeNode(parseJson(readFileSync(configPath,'utf8')),words));
   if (command === 'init') {
     if (!words[0]) throw new Error('请提供本地 Git 项目的绝对路径。');
     const projectPath = await git({ projectPath: resolve(words.join(' ')) }, 'rev-parse', '--show-toplevel');
@@ -288,6 +289,7 @@ export async function main(args = process.argv.slice(2)) {
     const lines = (tasks) => tasks.forEach(line);
     if (Object.hasOwn(taskVerbs, command)) return action(command, id(), words.slice(1), display);
     if (command === 'new') display(apply('submit', { text: words.join(' '), requestId: values['request-id'] }));
+    else if (command === 'node') print((await import('./nodes.mjs')).coordinate(store,config.computeNodes,words));
     else if (command === 'execution') print(apply('recordExecution',{id:words[0],status:words[1],evidenceHash:words[2]}));
     else if (command === 'site') {
       const result = ['capabilities', 'export', 'receive'].includes(words[0])
