@@ -85,6 +85,8 @@ function revise(task, instruction, requiresGitHub) {
   if (typeof requiresGitHub === 'boolean') task.requiresGitHub = requiresGitHub;
   task.instructions.push({ version: task.version, text: instruction });
   delete task.healing;
+  delete task.nodeLease;
+  delete task.nodeProof;
   task.evidence = null;
   task.result = null;
   task.workerReceipt = null;
@@ -787,6 +789,7 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
   return [
     `你是本地项目任务 ${task.id} 的 Worker。任务版本 ${task.version}，执行轮次 ${task.attempt}。`,
     `用户目标：${task.goal.slice(0, 8000)}`,
+    ...(task.nodeProof?.version===task.version ? ['远端只读清单，须独立核验，不能替代验收。',JSON.stringify(task.nodeProof)] : []),
     ...(handoff.sourceHandoff ? ['本任务含另一现场的来源指纹，请按本地证据复核。', JSON.stringify(handoff.sourceHandoff)] : []),
     ...(task.constraints ? [`总任务共同约束：${task.constraints}`] : []),
     ...(task.acceptance ? [`固定验收条件（复核时每项均填写对应 criterionId 和实际证据）：\n${task.acceptance.map(({ id, text }) => `${id} ${text}`).join('\n')}`] : []),
@@ -985,7 +988,7 @@ export class Controller {
       teamLoad.set(task.parentId, (teamLoad.get(task.parentId) ?? 0) + 1);
     }
     for (const task of slots > 0 ? store.queued() : []) {
-      if (task.launchUncertain || task.childIds || task.pausedAt) continue;
+      if (task.nodeLease?.until > Date.now() || task.launchUncertain || task.childIds || task.pausedAt) continue;
       const parent = find(task.parentId);
       if (parent?.cancelRequested || parent?.pausedAt ||
           task.dependencies?.some((id) => find(id)?.state !== 'completed')) continue;
@@ -1056,8 +1059,12 @@ export class Controller {
     const { store } = this;
     const config = { ...this.config, adaptiveRouting: policy.mode };
     const claimed = store.change(task.id, (current) => {
-      if (current.state !== 'queued' || current.launchUncertain || current.run || current.version !== task.version || store.pausedBy(current) ||
+      if (current.nodeLease?.until > Date.now() || current.state !== 'queued' || current.launchUncertain || current.run || current.version !== task.version || store.pausedBy(current) ||
           current.dependencies?.some((id) => store.get(id).state !== 'completed')) return false;
+      if (current.nodeLease) {
+        store.event(current.id,'node_expired',{epoch:current.nodeLease.epoch});
+        delete current.nodeLease;
+      }
       if (current.workspaceFrom && !current.worktreeId) {
         const { worktreeId, worktreePath } = store.get(current.workspaceFrom);
         Object.assign(current, worktreeId ? { worktreeId, worktreePath, state: 'routing' }
