@@ -12,7 +12,7 @@ const counted = new Set('home board tasks detail handoff notifications audit sub
 const requireThat = (ok, message = '请求参数无效，请刷新后重试。') => { if (!ok) throw new Problem(message) }
 const cut = (text, n = 480) => typeof text === 'string' ? text.slice(0, n) : ''
 const stamp = card => createHash('sha256').update(JSON.stringify([card.id, card.taskId, card.kind,
-  card.version, card.source, card.target, card.expected, card.method, card.tree])).digest('hex')
+  card.version, card.source, card.target, card.expected, card.method, card.tree,card.scope,card.expiresAt,card.confirmTarget,card.backup])).digest('hex')
 const idOk = id => typeof id === 'string' && /^A-\d{3,12}(?:\.\d{1,3})?$/.test(id)
 const textOf = (value, max) => {
   requireThat(typeof value === 'string' && value.trim() && value.length <= max, '请填写内容并检查字数。')
@@ -127,7 +127,7 @@ export async function connectQueue(root) {
       checks:prior?.checks?.map(({name,status,details,criterionId}) => ({name,status,details:cut(details,1200),criterionId})),
       files:prior?.files?.slice(0,30).map(x=>cut(x,320)), lastInstruction:cut(t.instructions?.at(-1)?.text,1200),
       card:c && {id:c.id, status:c.status, kind:c.kind, source:c.source, target:c.target, expected:c.expected,
-        description:cut(c.description,1600), fingerprint:stamp(c)},
+        description:cut(c.description,1600),confirmTarget:c.confirmTarget,backup:c.backup,expiresAt:c.expiresAt,fingerprint:stamp(c)},
       children:children ? t.childIds?.map(id=>summary(get(id))) : undefined }
   }
   function vapidKeys() {
@@ -376,7 +376,7 @@ export async function connectQueue(root) {
         if (role==='member' && (ownerActions.has(c.kind) || q.decision==='approve')) {
           throw new Problem('此审批需要 owner 权限。',403)
         }
-        const result=command('decide',{id:c.id,decision:q.decision})
+        const result=command('decide',{id:c.id,decision:q.decision,confirmation:q.confirmation})
         requireThat(result.status===(q.decision==='approve'?'approved':'rejected'),'另一设备已先处理这张卡。')
         return {...base,status:result.status}
       }

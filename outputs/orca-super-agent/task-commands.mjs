@@ -28,11 +28,12 @@ export function taskCommand(store, config, operation, input = {}) {
   const approvals = new Approvals(store, config);
   switch (operation) {
     case 'listApprovals': return approvals.snapshot(input);
-    case 'decide': return approvals.decide(id, input.decision);
+    case 'decide': return approvals.decide(id, input.decision, input);
+    case 'recordExecution': return approvals.recordExecution(id,input.status,input.evidenceHash);
     case 'review':
     case 'prepare': return approvals[operation](id, version);
     case 'prepareMerge': return approvals.prepareMerge(id, version, input.branch);
-    case 'prepareManual': return approvals.prepareManual(id, version, input.type, input.target);
+    case 'prepareManual': return approvals.prepareManual(id, version, input.type, input.target, input);
     case 'rework': return store.rework(id, version, text, { childId: input.childId, all: input.all,
       isAccepted: (taskId, taskVersion) => Boolean(approvals.byTask(taskId, taskVersion, 'review')) });
     default: throw new Error('未知任务操作。');

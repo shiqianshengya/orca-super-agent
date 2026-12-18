@@ -69,9 +69,10 @@ export async function startStaticPreview(root, port, token) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [root, port, token] = process.argv.slice(2);
+  const [root, port, token, ttl] = process.argv.slice(2);
   try {
     const server = await startStaticPreview(root, Number(port), token);
+    if (ttl) setTimeout(()=>{ server.close(); server.closeAllConnections(); },Number(ttl)).unref();
     console.log(`ORCA_PREVIEW ${token} http://127.0.0.1:${server.address().port}/`);
   } catch (error) {
     console.error(`ORCA_PREVIEW_ERROR ${token} ${error.code ?? error.message}`);

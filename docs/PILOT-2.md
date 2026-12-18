@@ -21,3 +21,9 @@
 ## 4　模型预算
 
 modelBudget 示例 {"mode":"shadow","dailyUnits":200,"rootUnits":40,"taskUnits":20,"reviewPercent":20,"defaultUnits":1,"routerUnits":1}。原有配置未指定 mode 时仍执行限额；shadow 只记账。UTC 日、总任务、子任务共用同一事务账本，rootUnits 开启时默认为复核预留 20%。每次尝试按预测内部单位保守预留，包括失败和重试。仅配置 routerUnits 才在预算模式保留额外 Router，按每次路由机会预留一次，回退不重复请求。它与供应商账单分开，dispatch_usage 只记录执行器确实给出的数值。额度恢复时间优先取执行器的 retryAfterMs。顶层 independentReview 为 true 时，复核缺跨家族证据就暂停。
+
+## 5　审批
+
+配置 approvalGuard 为 {"enabled":true,"ttlMs":86400000}，使新审批绑定工作区、内容、策略、目标和到期时间。启用前先处理历史待批卡。敏感删除的 prepareManual 需要 description 影响清单与 backup 备份 SHA-256，负责人必须再输入完整目标。备份可恢复性由负责人核对，卡片不执行删除。合并和交接继续通过本地 Git 比较目标后原子更新。previewTtlMs 可设置 1000 到 604800000，限新启动的本地预览。
+
+部署、外发、权限等由负责人在可信环境执行。使用 node agent.mjs execution <卡片ID> <unknown|failed|applied> <证据SHA-256> --config <配置文件> 记录实际结果。unknown 先对账，终态不可覆盖。该记录不替代原任务验收。生产请使用可信手机入口，避免临时中继。

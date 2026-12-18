@@ -232,7 +232,7 @@ function go(next,id=null,snapshot){
 const labels={approve:'批准执行',reject:'拒绝审批',pause:'暂停派工',unpause:'继续派工',answer:'回答问题',supplement:'补充要求',review:'通过验收',rework:'指定返工',all:'全部返工',logout:'断开设备'}
 function openForm(verb){
   const t=view
-  const words={approve:t.card?.source?'批准仅对本卡的提交和目标有效，电脑总控将继续核验并执行。':'批准仅对本卡的操作与目标有效，由负责人核对并执行。',reject:'拒绝后该操作不会执行。',review:'确认已核对交付内容及全部验收条件？',
+  const words={approve:['handoff','merge'].includes(t.card?.kind)?'批准仅对本卡的提交和目标有效，电脑总控将继续核验并执行。':'批准仅对本卡的操作与目标有效，由负责人核对并执行。',reject:'拒绝后该操作不会执行。',review:'确认已核对交付内容及全部验收条件？',
     all:'本组全部子任务将按原依赖重新执行，保留原工作区与验收条件。',rework:'只重开选中任务和依赖它的后续任务。',answer:t.question?.text,
     supplement:'新增一版任务要求，原工作区和验收条件继续保留。',pause:'暂停后续派工，正在执行的轮次会继续保存回执。',unpause:'恢复后仍须满足所有前置依赖。',logout:'退出后需要在电脑上重新配对。'}
   const needText=['answer','supplement','all','rework'].includes(verb)
@@ -241,6 +241,8 @@ function openForm(verb){
   ${t.id?'<b>'+html(t.id)+' · v'+html(t.version)+'</b>':''}
   <p class="wrap">${html(words[verb])}</p>
   ${verb==='approve'?'<div class="callout wrap">'+(t.card.source?html(t.card.source)+' → ':'')+html(t.card.target)+'</div>':''}
+  ${verb==='approve'&&t.card.expiresAt?'<p>有效至 '+html(new Date(t.card.expiresAt).toLocaleString())+'</p>':''}
+  ${verb==='approve'&&t.card.confirmTarget?'<p class="wrap">备份 SHA-256 '+html(t.card.backup)+'</p><label>再次输入完整操作目标<input name="confirmation" required autocomplete="off"></label>':''}
   ${verb==='rework'&&t.children?'<label>选择子任务<select name="childId" required><option value="">请选择</option>'+t.children.map(c=>'<option value="'+c.id+'">'+c.id+' · '+html(c.goal)+'</option>').join('')+'</select></label>':''}
   ${needText?'<label>'+(['all','rework'].includes(verb)?'返工原因':'补充内容')+'<textarea name="text" required rows="4" maxlength="1200"></textarea></label>':''}
   <div class="error" role="alert"></div><button class="primary fill">确认${labels[verb]}</button></form>`
@@ -358,7 +360,7 @@ document.addEventListener('submit',async event=>{
       const args={id:t.id,version:t.version}
       if(field('text')!=null){args.text=field('text');if(!args.text.trim())throw Error('请填写具体内容。')}
       let op=verb
-      if(['reject','approve'].includes(verb))Object.assign(args,{cardId:t.card.id,fingerprint:t.card.fingerprint,decision:verb}),op='decide'
+      if(['reject','approve'].includes(verb))Object.assign(args,{cardId:t.card.id,fingerprint:t.card.fingerprint,decision:verb,confirmation:field('confirmation')}),op='decide'
       if(verb==='answer')args.questionId=t.question.id
       if(['pause','unpause'].includes(verb))args.pausedAt=t.pausedAt
       if(['all','rework'].includes(verb)){args.scope=verb==='all'?'all':'one';args.childId=field('childId');op='rework'}
@@ -366,7 +368,7 @@ document.addEventListener('submit',async event=>{
       sheet.close()
       handoff=null
       await refresh(false,result.detail)
-      notify(verb==='approve'?(t.card.source?'批准已登记，等待总控执行':'批准已登记，请负责人执行'):labels[verb]+'已提交')
+      notify(verb==='approve'?(['handoff','merge'].includes(t.card.kind)?'批准已登记，等待总控执行':'批准已登记，请负责人执行'):labels[verb]+'已提交')
     }
   }catch(e){error.textContent=e.message}
   finally{busy=false;send.disabled=false;send.innerHTML=label}
