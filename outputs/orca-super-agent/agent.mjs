@@ -11,6 +11,7 @@ import { taskCommand } from './task-commands.mjs';
 import { taskQuestion } from './worker-report.mjs';
 import { decide, summarizeRoutingReplay, inspectRoutingReplay } from './router.mjs';
 import { normalizeBudget, providerFor } from './quota.mjs';
+import { cohort, promote, signals } from './study.mjs';
 import { previewDirectory } from './preview.mjs';
 import { evaluateActionPolicy, normalizeActionPolicy } from './action-policy.mjs';
 
@@ -27,8 +28,13 @@ const help = `本地 Orca Super-agent
   node agent.mjs doctor                   核对项目、执行器和启动配置
   node agent.mjs plan "任务目标"          预览自动调度，不启动 Worker
   node agent.mjs insights                查看本项目各阶段 Worker 的历史证据统计
+  node agent.mjs ledger A-001             核对最近 40 轮派工意图、回执及耗用
   node agent.mjs site <动作>              现场状态、人工接管、能力发现或签名交接
   node agent.mjs policy                  查看当前路由策略版本
+  node agent.mjs policy pilot <版本> <签名对照.json>    小范围启用候选选人策略
+  node agent.mjs execution <卡ID> <状态> <证据SHA256>   登记实际执行结果
+  node agent.mjs node <heartbeat|lease|receive>         协调只读计算
+  node agent.mjs compute <heartbeat|run>                只读节点，无需队列
   node agent.mjs policy replay <版本> <回放结果.json>
   node agent.mjs policy <模式|rollback> <版本> [回放结果.json]
                                          变更后续派工所用策略
@@ -297,10 +303,15 @@ export async function main(args = process.argv.slice(2)) {
         : (await import('./site-observations.mjs')).siteCommand(store, config.siteObservations, words);
       print(result);
     }
+    else if (command === 'ledger') print(store.audit(id()));
     else if (command === 'insights') print({ adaptiveRouting: store.routingPolicy(config.adaptiveRouting).mode,
-      workers: store.routingFeedback() });
+      workers: store.routingFeedback(), study:signals(store) });
     else if (command === 'policy') {
       if (!words.length) return print(store.routingPolicy(config.adaptiveRouting));
+      if (words[0] === 'pilot' && words.length===3) {
+        return print(await promote(store,config,Number(words[1]),parseJson(readFileSync(words[2],'utf8'))));
+      }
+      if (config.routingTrial?.publicKey && words[0]==='enabled') throw Error('Use a signed pilot instead of global promotion');
       if (words[0] === 'replay') {
         if (words.length !== 3 || !/^\d+$/.test(words[1]) || !Number.isSafeInteger(Number(words[1]))) {
           throw new Error('Usage: policy replay <revision> <report.json>');
@@ -328,8 +339,9 @@ export async function main(args = process.argv.slice(2)) {
     }
     else if (command === 'plan') {
       const workers = config.workers.filter((worker) => !store.quotaPaused(providerFor(worker)));
-      const adaptiveRouting = store.routingPolicy(config.adaptiveRouting).mode;
-      const feedback = adaptiveRouting === 'disabled' ? undefined : store.routingFeedback();
+      const policy = store.routingPolicy(config.adaptiveRouting);
+      const adaptiveRouting = cohort({id:'PREVIEW'},config,policy);
+      const feedback = adaptiveRouting === 'disabled' ? undefined : policy.pilot?.feedback ?? store.routingFeedback();
       const local = values.local || (config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini'));
       const decision = await decide({ task: { id: 'PREVIEW', version: 1, goal: planGoal, instructions: [] },
         workers, feedback, config: { ...config, adaptiveRouting, ...(local && { router: null }) } });
