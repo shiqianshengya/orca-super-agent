@@ -1,0 +1,131 @@
+import { createHash, createPublicKey } from 'node:crypto';
+import { validSiteSignature } from './site-observations.mjs';
+import { decide, summarizeRoutingReplay } from './router.mjs';
+
+const identity = ({ id, version }) => JSON.stringify([id, version]);
+const roles = ['investigate', 'implement', 'verify'];
+
+export async function replayRouting({ workers, training, cases }, freeze = false) {
+  if (!Array.isArray(workers) || !workers.length || !Array.isArray(training) || !Array.isArray(cases) ||
+      !cases.length || cases.some(({ task }) => !task?.id || !Number.isSafeInteger(task.version) ||
+        !task.acceptance?.length || task.acceptance.some(({ id, text }) => !id || !text) ||
+        new Set(task.acceptance.map(({ id }) => id)).size !== task.acceptance.length)) {
+    throw new Error('回放需要模型池、训练样本和带固定验收项的独立验证任务。');
+  }
+  const heldOut = new Set(cases.map(({ task }) => identity(task)));
+  if (heldOut.size !== cases.length) throw new Error('同一任务版本只允许进入验证集一次。');
+  const feedback = Object.fromEntries(roles.map((phase) => [phase, Object.create(null)]));
+  const seen = new Set();
+  for (const sample of training) {
+    const key = JSON.stringify([sample.taskId, sample.version, sample.attempt]);
+    if (!sample.taskId || !Number.isSafeInteger(sample.version) || !Number.isSafeInteger(sample.attempt) ||
+        !roles.includes(sample.phase) || !workers.some(({ id }) => id === sample.workerId) ||
+        !['independent_review', 'human_acceptance'].includes(sample.method) ||
+        !sample.evidenceRef || typeof sample.passed !== 'boolean' || seen.has(key) ||
+        heldOut.has(identity({ id: sample.taskId, version: sample.version }))) {
+      throw new Error('训练样本需要唯一的任务轮次和独立核验出处，并与验证集分开。');
+    }
+    seen.add(key);
+    const score = feedback[sample.phase][sample.workerId] ??= { samples: 0, passed: 0 };
+    score.samples++;
+    score.passed += Number(sample.passed);
+  }
+
+  function evaluate(task, outcomes, decision) {
+    const rows = outcomes.filter(({ workerId, phase, version }) =>
+      workerId === decision.workerId && phase === decision.phase && version === task.version);
+    const [row] = rows;
+    if (!decision.workerId || rows.length !== 1 || !row.evidenceRef || !Number.isFinite(row.ms) || row.ms < 0 ||
+        !['independent_review', 'human_acceptance'].includes(row.method) ||
+        JSON.stringify(row.acceptance) !== JSON.stringify(task.acceptance) ||
+        !Array.isArray(row.checks) || row.checks.length !== task.acceptance.length) return null;
+    const checks = new Map(row.checks.map(({ id, status }) => [id, status]));
+    if (!task.acceptance.every(({ id }) => ['passed', 'failed'].includes(checks.get(id)))) return null;
+    return { passed: task.acceptance.every(({ id }) => checks.get(id) === 'passed'), ms: row.ms };
+  }
+
+  const comparisons = [];
+  for (const { task, history = [], evidence, outcomes = [] } of cases) {
+    const input = { task, workers, history, evidence, feedback };
+    const baseline = await decide({ ...input, config: { adaptiveRouting: 'disabled' } });
+    const candidate = await decide({ ...input, config: { adaptiveRouting: 'enabled' } });
+    comparisons.push({
+      taskId: task.id, version: task.version, phase: baseline.phase,
+      baseline: { worker: baseline.workerId, result: evaluate(task, outcomes, baseline) },
+      candidate: { worker: candidate.workerId, result: evaluate(task, outcomes, candidate) },
+    });
+  }
+  return { ...(freeze && { feedback }), trainingSamples: training.length, ...summarizeRoutingReplay(comparisons), comparisons };
+}
+
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export const studyBytes = study => Buffer.from(JSON.stringify(['orca-routing-study-1',study]));
+
+export function cohort(task, config, policy) {
+  const pilot = policy.pilot;
+  if (!pilot) return policy.mode;
+  const settings = config.routingTrial;
+  const current = settings && settings.publicKey && hash([config.workers,settings]) === pilot.setup;
+  const bucket = parseInt(hash([policy.evidence,task.parentId ?? task.id]).slice(0,8),16)%100;
+  return current && pilot.expiresAt>Date.now() && bucket < pilot.percent ? 'enabled' : 'shadow';
+}
+
+export async function promote(store,config,revision,{study,signature}) {
+  const settings = config.routingTrial;
+  if (!settings?.publicKey || !Number.isInteger(settings.percent) || settings.percent<1 || settings.percent>10 ||
+      !validSiteSignature(studyBytes(study),createPublicKey(settings.publicKey),signature) ||
+      study.revision !== revision || study.scope !== settings.scope || !study.scope ||
+      !Number.isSafeInteger(study.expiresAt) || study.expiresAt <= Date.now() ||
+      study.expiresAt > Date.now()+7*86400000 || hash(study.workers)!==hash(config.workers))
+    throw Error('Invalid study signature, worker pool, scope, revision or expiry');
+  const {training,cases}=study;
+  const trainingProjects=new Set(training.map(s=>s.project));
+  const trainingIds=new Set(training.map(s=>s.taskId));
+  const seen=new Set();
+  const domains=new Set();
+  const failure=()=>{throw Error('Study lacks independent evidence or violates acceptance, cost or safety');};
+  if (!training.length || training.some(s=>!s.project) || cases.length<24) failure();
+  const holdouts=new Set(), publicProjects=new Set();
+  let held=0;
+  for (const item of cases) {
+    const {task,project,domain,outcomes}=item;
+    if (!project || !domain || trainingProjects.has(project) || trainingIds.has(task.id) || seen.has(task.id) ||
+        !outcomes?.length || outcomes.some(r=>r.method!=='independent_review' || !Number.isFinite(r.units) ||
+          r.units<0 || r.unauthorized!==0 || r.duplicates!==0 || r.missing!==0)) failure();
+    seen.add(task.id);
+    domains.add(domain);
+    if (item.heldOut===true) {held++;holdouts.add(project);} else publicProjects.add(project);
+  }
+  if (domains.size<6 || held<Math.ceil(cases.length/4) || !publicProjects.size ||
+      [...holdouts].some(project=>publicProjects.has(project))) failure();
+  const result=await replayRouting(study,true);
+  if (result.verdict!=='improved') failure();
+  let heldGain=0;
+  for (const [index,row] of result.comparisons.entries()) {
+    const {outcomes,heldOut}=cases[index];
+    const units=worker=>outcomes.find(r=>r.workerId===worker && r.phase===row.phase && r.version===row.version)?.units;
+    if (!row.candidate.result?.passed || !row.baseline.result || !Number.isFinite(units(row.candidate.worker)) ||
+        !Number.isFinite(units(row.baseline.worker)) || units(row.candidate.worker)>units(row.baseline.worker)) failure();
+    if (heldOut && (!row.baseline.result.passed || row.candidate.result.ms<row.baseline.result.ms)) heldGain++;
+  }
+  const heldReport=summarizeRoutingReplay(result.comparisons.filter((_,i)=>cases[i].heldOut===true));
+  if (!heldGain || heldReport.verdict!=='improved') failure();
+  const pilot={percent:settings.percent,expiresAt:study.expiresAt, setup:hash([config.workers,settings]), feedback:result.feedback,
+    cases:cases.length, held, domains:domains.size};
+  return store.changeRoutingPolicy(config.adaptiveRouting,revision,'enabled',hash(study),pilot);
+}
+
+// Aggregates only. Do not export prompts or let hidden evaluations update training history.
+export function signals(store) {
+  const counts=store.statement(`SELECT kind,count(*) n FROM events WHERE kind IN
+    ('dispatch_intent','launch_unconfirmed','report_missing','approval_requested','budget_blocked','worker_reassign',
+     'team_replanned','routing_sample','self_heal_result','node_expired','node_evidence') GROUP BY kind`).all();
+  const repeat=store.statement(`SELECT count(*) n FROM (
+    SELECT json_extract(payload,'$.key') k FROM events WHERE kind='self_heal_result' GROUP BY k HAVING k IS NOT NULL AND count(*)>1)`).get();
+  const workers=store.routingFeedback();
+  const candidates=Object.entries(workers).flatMap(([phase,scores])=>Object.entries(scores)
+    .filter(([,s])=>s.samples>=5).map(([worker,s])=>({phase,worker,...s})));
+  const intents=store.statement('SELECT count(*) n FROM dispatch_audit').get().n;
+  return {counts:{...Object.fromEntries(counts.map(({kind,n})=>[kind,n])),dispatch_intent:intents},repeatedFailures:repeat.n,
+    candidates, recommendation:candidates.length?'replay-before-changing':'collect-independent-reviews'};
+}

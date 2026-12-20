@@ -1,4 +1,5 @@
 import { runSelfHeal, experienceKey, recallRepair } from './self-heal.mjs';
+import { cohort } from './study.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -159,6 +160,10 @@ export class Store {
         thread TEXT PRIMARY KEY, payload TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS quota_pauses (provider TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS dispatch_audit (
+        task_id TEXT NOT NULL, version INTEGER NOT NULL, attempt INTEGER NOT NULL,
+        intent TEXT NOT NULL, receipt TEXT, usage TEXT, PRIMARY KEY(task_id,version,attempt)
+      );
       CREATE TABLE IF NOT EXISTS coordinator_recovery (run_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     `);
     if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dirty_task_groups'").get()) {
@@ -311,7 +316,36 @@ export class Store {
       .run(id, kind, now(), JSON.stringify(payload), dedupe).changes;
   }
 
+  // Keep legacy event sequence numbers stable across upgrades and rollbacks.
+  audit(id, limit = 40) {
+    return this.statement('SELECT rowid AS seq,* FROM dispatch_audit WHERE task_id=? ORDER BY rowid DESC LIMIT ?')
+      .all(id,limit).reverse().map(({seq,intent,receipt,usage}) => ({
+        seq,intent:JSON.parse(intent),receipt:JSON.parse(receipt),usage:JSON.parse(usage)
+      }));
+  }
+
+  linkReceipt(task,run) {
+    const {dispatchId,sessionId,worktreeId,worktreePath}=run;
+    this.statement('UPDATE dispatch_audit SET receipt=? WHERE task_id=? AND version=? AND attempt=? AND receipt IS NULL')
+      .run(JSON.stringify({dispatchId,sessionId,worktreeId,worktreePath}),task.id,task.runVersion,task.attempt);
+  }
+
+  settleDispatch(task,outcome,usage) {
+    const at=Date.now();
+    this.statement(`UPDATE dispatch_audit SET usage=json_object('operationId',json_extract(intent,'$.operationId'),
+      'dispatchKey',json_extract(intent,'$.dispatchKey'),'finishedAt',?,'outcome',?,
+      'elapsedMs',max(0,?-json_extract(intent,'$.startedAt')),'usage',json(?))
+      WHERE task_id=? AND version=? AND attempt=? AND usage IS NULL`)
+      .run(at,outcome,at,JSON.stringify(providerUsage(usage) ?? null),task.id,task.runVersion,task.attempt);
+  }
+
   history(id, limit = 40, kind) {
+    if (kind === 'dispatch_intent' || kind === 'dispatch_usage') {
+      return this.audit(id,limit).flatMap(({seq,intent,usage}) => {
+        const payload=kind==='dispatch_intent'?intent:usage;
+        return payload ? [{seq,kind,payload,at:new Date(payload.startedAt??payload.finishedAt).toISOString()}] : [];
+      });
+    }
     const rows = this.statement(`
       SELECT * FROM (SELECT seq, kind, at, payload FROM events WHERE task_id IS ?
       ${kind ? 'AND kind = ?' : ''}
@@ -344,7 +378,7 @@ export class Store {
       "SELECT seq, payload FROM events WHERE kind = 'routing_policy' AND task_id IS NULL AND seq < ? ORDER BY seq DESC LIMIT 1"
     ).get(current.revision);
     const previous = row ? { revision: row.seq, ...JSON.parse(row.payload) } : { revision: 0, mode: current.previous };
-    if (previous.mode !== current.previous) return null;
+    if (previous.mode !== current.previous || previous.pilot) return null;
     if (previous.mode === 'enabled' && !/^[a-f0-9]{64}$/.test(previous.evidence ?? '')) return null;
     return previous;
   }
@@ -354,20 +388,21 @@ export class Store {
       const policy = this.routingPolicy(config.adaptiveRouting);
       const settings = config.routingAutoRollback;
       const receipt = { policy, verdict: sample.verdict, recorded: false };
-      if (!settings?.enabled || policy.mode === 'disabled') return receipt;
+      if ((!settings?.enabled && !policy.pilot) || policy.mode === 'disabled') return receipt;
       if (policy.revision !== revision) throw new Error('Replay policy revision is stale.');
       const recorded = this.event(null, 'routing_replay', { revision, ...sample },
         `routing-replay:${revision}:${sample.hash}`);
       if (!recorded) return receipt;
       receipt.recorded = true;
       if (sample.verdict === 'improved') return receipt;
+      const threshold = policy.pilot && sample.verdict==='regressed' ? 1 : (settings?.threshold ?? 3);
       const rows = this.statement(`
         SELECT at, payload FROM events
         WHERE task_id IS NULL AND kind = 'routing_replay' AND json_extract(payload, '$.revision') = ?
         ORDER BY seq DESC LIMIT ?
-      `).all(revision, settings.threshold);
+      `).all(revision, threshold);
       const samples = rows.map(({ at, payload }) => ({ at, ...JSON.parse(payload) }));
-      if (samples.length < settings.threshold || samples.some(({ verdict }) => verdict === 'improved')) return receipt;
+      if (samples.length < threshold || samples.some(({ verdict }) => verdict === 'improved')) return receipt;
       // Follow the restored version's history so a second rollback cannot reactivate the failed version.
       const restored = policy.autoRollback && this.statement(
         "SELECT seq, payload FROM events WHERE kind = 'routing_policy' AND task_id IS NULL AND seq = ?"
@@ -387,10 +422,11 @@ export class Store {
     });
   }
 
-  changeRoutingPolicy(fallback, revision, mode, evidence) {
+  changeRoutingPolicy(fallback, revision, mode, evidence, pilot) {
     return this.transaction(() => {
       const current = this.routingPolicy(fallback);
       if (current.revision !== revision) throw new Error('路由策略已变化，请核对当前版本后再操作。');
+      if (pilot && (current.mode !== 'shadow' || mode!=='enabled')) throw Error('Pilot requires shadow baseline');
       const rollback = mode === 'rollback';
       const target = rollback ? this.previousRoutingPolicy(current) : null;
       const next = rollback ? target?.mode : mode;
@@ -401,7 +437,7 @@ export class Store {
       }
       if (next === current.mode) return current;
       this.event(null, 'routing_policy', { mode: next, previous: current.mode,
-        ...(evidence && { evidence }), ...(rollback && { rollbackOf: current.revision }) });
+        ...(pilot && {pilot}), ...(evidence && { evidence }), ...(rollback && { rollbackOf: current.revision }) });
       return this.routingPolicy(fallback);
     });
   }
@@ -1043,6 +1079,7 @@ export class Controller {
       store.change(task.id, (current) => {
         if (!eligible(current)) return false;
         attachRun(current, run, true);
+        store.linkReceipt(current,run);
         current.launchUncertain = false;
         if (current.state === 'attention') current.state = 'running';
       }, 'launch_recovered', { run });
@@ -1057,7 +1094,8 @@ export class Controller {
 
   async route(task, feedback = {}, policy = this.store.routingPolicy(this.config.adaptiveRouting)) {
     const { store } = this;
-    const config = { ...this.config, adaptiveRouting: policy.mode };
+    const config = { ...this.config, adaptiveRouting: cohort(task,this.config,policy) };
+    if (policy.pilot) feedback = policy.pilot.feedback;
     const claimed = store.change(task.id, (current) => {
       if (current.nodeLease?.until > Date.now() || current.state !== 'queued' || current.launchUncertain || current.run || current.version !== task.version || store.pausedBy(current) ||
           current.dependencies?.some((id) => store.get(id).state !== 'completed')) return false;
@@ -1109,6 +1147,13 @@ export class Controller {
     }
     const history = store.history(task.id);
     const sample = reviewSample(claimed, claimed.evidence, history, config.workers);
+    if (policy.pilot && sample && !sample.passed) {
+      const producer = store.history(task.id,config.maxAttempts,'dispatch_intent')
+        .find(({payload})=>payload.attempt===sample.producerAttempt)?.payload;
+      if (producer?.pilotRevision===policy.revision && store.routingPolicy(config.adaptiveRouting).revision===policy.revision) {
+        store.recordRoutingReplay(this.config,policy.revision,{verdict:'regressed',hash:digest([task.id,task.version,sample])});
+      }
+    }
     const notes = projectNotes(store);
     let decision;
     try {
@@ -1163,7 +1208,7 @@ export class Controller {
     const selected = config.workers.find((item) => item.enabled !== false && item.id === decision.workerId);
     const reasoning = selected ? effortFor(selected, claimed, decision, history) : null;
     const worker = selected ? { ...selected, effort: reasoning.effort } : null;
-    let peers;
+    let peers, intent;
     const next = await store.commitChange(task.id, (current) => {
       if (current.state !== 'routing') return false;
       if (current.version !== claimed.version || store.pausedBy(current) ||
@@ -1198,13 +1243,14 @@ export class Controller {
         const criteriaHash = digest([current.goal, current.constraints, current.acceptance, current.instructions]);
         const operationId = digest([config.projectPath, current.id, current.version, decision.phase, criteriaHash]);
         const dispatchKey = digest([operationId, current.attempt]);
-        const intent = { operationId, dispatchKey, criteriaHash, version: current.version, attempt: current.attempt,
+        intent = { operationId, dispatchKey, criteriaHash,
+          ...(policy.pilot && config.adaptiveRouting==='enabled' && {pilotRevision:policy.revision}), version: current.version, attempt: current.attempt,
           phase: decision.phase, workerId: worker.id, effort: worker.effort, worktreeId: current.worktreeId,
           worktreePath: current.worktreePath, startedAt: Date.now() };
-        if (!store.event(current.id, 'dispatch_intent', intent, 'dispatch:' + dispatchKey)) {
+        if (!store.statement('INSERT OR IGNORE INTO dispatch_audit(task_id,version,attempt,intent) VALUES (?,?,?,?)')
+            .run(current.id,current.version,current.attempt,JSON.stringify(intent)).changes) {
           throw new Error('派工轮次已登记，需要核查原回执。');
         }
-        current.intent = intent;
         if (cost) store.event(task.id, 'budget_reserved', { ...cost, dispatchKey, workerId:worker.id, effort:worker.effort, attempt: current.attempt });
         peers = siblings(store, current).map(({ id, goal, state }) => ({ id, goal: goal.slice(0, 180), state }));
         Object.assign(current, { state: 'launching', phase: decision.phase,
@@ -1221,20 +1267,22 @@ export class Controller {
           worktree: precedent.worktreePath, preview: precedent.preview?.url,
           files: (precedent.result?.files ?? []).slice(0, 12) };
       });
-      const run = await this.executor.launch({ task: next, worker, attempt: next.attempt,
+      const run = await this.executor.launch({ task: {...next,intent}, worker, attempt: next.attempt,
         prompt: makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, peers, config) });
       await store.commitChange(task.id, (current) => {
         if (!['launching', 'cancel_pending'].includes(current.state) || current.launchToken !== next.launchToken ||
-            current.run || current.intent?.dispatchKey !== next.intent.dispatchKey) return false;
+            current.run || current.attempt !== intent.attempt || current.runVersion !== intent.version) return false;
         attachRun(current, run);
+        store.linkReceipt(current,run);
         if (current.state === 'launching') current.state = 'running';
-      }, 'launched', { run, version: next.runVersion, attempt: next.attempt, dispatchKey: next.intent.dispatchKey });
+      }, 'launched', { run, version: next.runVersion, attempt: next.attempt });
     } catch (error) {
       const detail = fact(error);
       const uncertain = error.uncertain !== false;
       const quota = isQuotaError(detail) || isQuotaError(error.code);
       store.change(task.id, (current) => {
         if (current.launchToken !== next.launchToken || current.run) return false;
+        if (!uncertain) store.settleDispatch(current,quota?'quota':'launch_rejected');
         Object.assign(current, { launchUncertain: uncertain, launchRequestId: uncertain ? error.requestId ?? null : null,
           detail });
         const provider = providerFor(worker);
@@ -1316,16 +1364,20 @@ export class Controller {
           current.version === task.runVersion && current.state !== 'cancel_pending') {
         const sameReceipt = current.state === 'report_pending' && current.workerReceipt?.attempt === task.attempt;
         const receivedAt = sameReceipt ? current.workerReceipt.receivedAt : now();
+        if (observed.completion && sameReceipt) delete current.workerReceipt.unconfirmed;
         current.workerReceipt = { ...current.workerReceipt, ...observed.completion,
+          ...(!observed.completion && !sameReceipt && {unconfirmed:true}),
           version: task.runVersion, attempt: task.attempt, receivedAt };
         if (!sameReceipt) store.event(task.id, 'worker_completion_received', current.workerReceipt);
         if (Date.now() - Date.parse(receivedAt) < completionReportGraceMs) {
           current.state = 'report_pending';
-          current.detail = 'Orca 已确认原 Worker 完成，正在等待同一轮的结构化报告。';
+          current.detail = current.workerReceipt.unconfirmed ? '原派工已停止，正在核对完成状态和原报告。'
+            : 'Orca 已确认原 Worker 完成，正在等待同一轮的结构化报告。';
         } else {
           current.run = null;
           current.state = 'needs_input';
-          current.detail = 'Orca 已确认原 Worker 完成，回执已保存。请核对原报告和验收证据。';
+          current.detail = current.workerReceipt.unconfirmed ? '完成状态未确认，请核对原派工和验收证据。'
+            : 'Orca 已确认原 Worker 完成，回执已保存。请核对原报告和验收证据。';
           if (task.run.kind === 'supervised' && task.run.dispatchId) {
             current.lateReport = { run: task.run, checkAfter: Date.now() + lateReportRetryMs,
               until: Date.now() + lateReportWindowMs };
@@ -1336,11 +1388,7 @@ export class Controller {
       }
       current.run = null;
       current.stopAttempted = false;
-      if (current.intent) {
-        const { dispatchKey, startedAt, operationId } = current.intent;
-        store.event(task.id, 'dispatch_usage', { dispatchKey, operationId, usage:providerUsage(observed.usage), elapsedMs: Math.max(0, Date.now() - startedAt),
-          outcome: quota ? 'quota' : report?.outcome ?? 'unconfirmed' }, 'usage:' + dispatchKey);
-      }
+      store.settleDispatch(current,quota ? 'quota' : report?.outcome ?? 'unconfirmed',observed.usage);
       recordReport(store, current, report, task.run.dispatchId, { quota });
       if (this.config.selfHeal?.enabled === true && current.version === task.runVersion &&
           current.state !== 'cancel_pending' && !quota && !report?.collaboration && report?.outcome === 'failed') {
@@ -1404,6 +1452,7 @@ export class Controller {
         current.retryPhase = null;
         current.detail = '原 Worker 的迟到报告已接回，按现有结果继续。';
         delete current.lateReport;
+        this.store.settleDispatch(current,report.outcome,observed.usage);
         recordReport(this.store, current, report, run.dispatchId, { late: true });
         if (report.collaboration) applyDependency(this.store, current, report.collaboration, this.config.teamPlanning);
       } else if (expired) delete current.lateReport;

@@ -176,3 +176,28 @@ test('paid router is optional, reserved once, decisions retain original criteria
     assert.equal(store.history(task.id,1,'decision')[0].payload.source,routerUnits?'model':'local');
   }
 });
+
+test('an old client sees its original event stream while receipts and usage survive reopen',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'ledger-'));
+  let store=new Store(dir);
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+  const {id}=store.create('核对输入');
+  const c=new Controller(base,store,{
+    async launch(){return {dispatchId:'first',worktreeId:'original'};},
+    async inspect(){return {state:'idle',usage:{inputTokens:27,privateText:'exclude'},
+      report:{taskId:id,version:1,attempt:1,outcome:'blocked',summary:'test',question:'which?' }};}
+  });
+  c.start();await c.tick();await c.observe(store.get(id));c.close();store.close();
+  store=new Store(dir);
+  const task=store.get(id);
+  store.settleDispatch(task,'failed',{inputTokens:1000});
+  const [{intent,receipt,usage}]=store.audit(id);
+  assert.equal(receipt.dispatchId,'first');
+  assert.equal(receipt.worktreeId,'original');
+  assert.equal(usage.dispatchKey,intent.dispatchKey);
+  assert.deepEqual(usage.usage,{inputTokens:27});
+  assert.equal(usage.outcome,'blocked');
+  assert.equal(store.history(id).some(e=>e.kind==='dispatch_intent'||e.kind==='dispatch_usage'),false);
+  assert.equal(task.intent,undefined);
+  assert.equal(store.history(id,1,'dispatch_usage')[0].payload.dispatchKey,intent.dispatchKey);
+});

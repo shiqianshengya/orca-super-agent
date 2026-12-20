@@ -1,5 +1,7 @@
 # Orca Super-agent
 
+[2.1.0-pilot.1 主线源码与七阶段试点说明](docs/PILOT-2.md) · 加入派工对账、有限组队、故障复现与审批、总预算、双确认、只读节点、签名策略试点。下方旧版下载不包含这些新功能。
+
 Orca 的本地多 Agent 协作扩展。主聊天把工作登记到项目队列，Worker 按依赖执行，验收卡管理证据、返工和审批，Watchdog 负责恢复总控。
 
 [下载 2.0.1-audit.1 桌面与手机配套预发布版](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v2.0.1-audit.1) · [安装方法与验证范围](RECHECK.md)。下方 v2.0.0 链接保留供旧版本使用。
