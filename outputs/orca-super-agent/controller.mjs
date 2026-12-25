@@ -5,7 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { decide, hasVerification, reviewSample } from './router.mjs';
+import { decide, hasVerification, nextQuotaRetry, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
 import { budgetQuote, normalizeBudget, isQuotaError, providerFor, providerUsage } from './quota.mjs';
 import { evaluateActionPolicy } from './action-policy.mjs';
@@ -93,6 +93,7 @@ function revise(task, instruction, requiresGitHub) {
   task.workerReceipt = null;
   delete task.answers;
   delete task.lateReport;
+  delete task.quotaRetryAt;
   task.attemptsThisVersion = 0;
   task.retryPhase = null;
   task.failedWorkerIds = [];
@@ -808,9 +809,10 @@ export class Store {
     this.statement('INSERT INTO quota_pauses VALUES (?, ?) ON CONFLICT(provider) DO UPDATE SET until_ms = MAX(until_ms, excluded.until_ms)')
       .run(provider, until);
   }
-  quotaPaused(provider) {
-    return (this.statement('SELECT until_ms FROM quota_pauses WHERE provider = ?').get(provider ?? '')?.until_ms ?? 0) > Date.now();
+  quotaUntil(provider) {
+    return this.statement('SELECT until_ms FROM quota_pauses WHERE provider = ?').get(provider ?? '')?.until_ms ?? 0;
   }
+  quotaPaused(provider) { return this.quotaUntil(provider) > Date.now(); }
   release(owner) { this.statement('DELETE FROM controller WHERE owner = ?').run(owner); }
   close() { this.db.close(); }
 }
@@ -1024,13 +1026,13 @@ export class Controller {
       teamLoad.set(task.parentId, (teamLoad.get(task.parentId) ?? 0) + 1);
     }
     for (const task of slots > 0 ? store.queued() : []) {
-      if (task.nodeLease?.until > Date.now() || task.launchUncertain || task.childIds || task.pausedAt) continue;
+      if (task.quotaRetryAt > Date.now() || task.nodeLease?.until > Date.now() || task.launchUncertain || task.childIds || task.pausedAt) continue;
       const parent = find(task.parentId);
       if (parent?.cancelRequested || parent?.pausedAt ||
           task.dependencies?.some((id) => find(id)?.state !== 'completed')) continue;
       if (parent && config.teamPlanning?.enabled) {
         if (!teams.has(parent.id)) {
-          const jobs = parent.childIds.map(find).filter(job => !endStates.includes(job.state) && !job.pausedAt &&
+          const jobs = parent.childIds.map(find).filter(job => !endStates.includes(job.state) && !job.pausedAt && !(job.quotaRetryAt > Date.now()) &&
             !job.dependencies.some(dep => find(dep)?.state !== 'completed'));
           teams.set(parent.id,teamSize(jobs.map(job => ({
             durationMs: config.teamPlanning.estimateMs?.[job.intensity] ?? 60000,
@@ -1229,6 +1231,18 @@ export class Controller {
         Object.assign(current, { state: 'queued', detail: 'Model budget changed during dispatch; routing will retry.' });
         return;
       }
+      delete current.quotaRetryAt;
+      if (!worker && current.retryPhase && decision.action === 'needs_input' &&
+          decision.phase === current.retryPhase && (current.attemptsThisVersion ?? 0) < config.maxAttempts) {
+        const until = nextQuotaRetry(current, config, history, w => store.quotaUntil(providerFor(w)));
+        if (until > Date.now()) {
+          current.state = 'queued';
+          current.quotaRetryAt = until;
+          current.detail = '符合本阶段要求的模型都在冷却，将于 ' + new Date(until).toLocaleString() + ' 自动重试。';
+          store.event(current.id, 'quota_wait', { until, version: current.version, phase: current.retryPhase });
+          return;
+        }
+      }
       current.detail = decision.reason;
       if (decision.action === 'finish' && hasVerification(current.evidence, current)) {
         Object.assign(current, { state: 'completed', result: current.evidence });
@@ -1307,10 +1321,45 @@ export class Controller {
     return policy.decision !== 'deny';
   }
 
-  pauseProvider(provider, retryAfterMs) {
+  pauseProvider(provider, retryAfterMs, retryAt) {
+    if (Number.isSafeInteger(retryAt) && retryAt > Date.now() && retryAt - Date.now() <= 7 * 86400000) {
+      return this.store.pauseQuota(provider, retryAt);
+    }
     const delay = Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 1000 && retryAfterMs <= 7*86400000
       ? retryAfterMs : (this.config.quotaCooldownMs ?? 3600000);
     this.store.pauseQuota(provider, Date.now() + delay);
+  }
+
+  async stopLimitedWorker(task, observed) {
+    const { id, run } = task;
+    if (run.kind !== 'supervised' || !run.dispatchId || observed.dispatchId !== run.dispatchId ||
+        !observed.sessionId || (run.sessionId && observed.sessionId !== run.sessionId) ||
+        observed.report || observed.completion || observed.quota !== true) return false;
+    const at = Date.now();
+    const claimed = this.store.change(id, current => {
+      if (!['running', 'report_pending'].includes(current.state) || current.version !== task.runVersion ||
+          current.runVersion !== task.runVersion || current.attempt !== task.attempt || current.launchToken !== task.launchToken ||
+          current.run?.dispatchId !== run.dispatchId || current.run.sessionId !== run.sessionId || this.store.pausedBy(current) ||
+          (current.state === 'report_pending' && !current.workerReceipt?.unconfirmed) ||
+          (current.run.quotaStop && at - current.run.quotaStop.at < 45000)) return false;
+      const provider = providerFor(this.config.workers.find(worker => worker.id === current.workerId));
+      if (!provider) return false;
+      this.pauseProvider(provider, observed.retryAfterMs, observed.retryAt);
+      if (!this.quotaReassignmentAllowed(current, provider)) return false;
+      current.run.quotaStop = { at, retryAt: observed.retryAt };
+      current.detail = '模型额度不足，正在确认原 Worker 停止自动续跑。';
+      current.state = 'running';
+    }, 'quota_stop_requested', { dispatchId: run.dispatchId, attempt: task.attempt, retryAt: observed.retryAt });
+    if (!claimed) return false;
+    // Stop outside the transaction. A lost reply leaves the original dispatch pinned for recovery.
+    const receipt = await this.executor.stop(run, { quotaSession: observed.sessionId }).catch(() => null);
+    if (receipt?.confirmed === true) return true;
+    this.store.change(id, current => {
+      if (current.run?.dispatchId !== run.dispatchId || current.run.quotaStop?.at !== at || current.state !== 'running') return false;
+      if (receipt?.changed) delete current.run.quotaStop;
+      current.detail = receipt?.changed ? '原会话状态已变化，继续跟踪原派工。' : '模型额度不足，原 Worker 停止回执待核对，已保留原派工。';
+    }, 'quota_stop_unconfirmed', { dispatchId: run.dispatchId, attempt: task.attempt });
+    return false;
   }
 
   async observe(task) {
@@ -1333,6 +1382,12 @@ export class Controller {
     let observed;
     try { observed = await executor.inspect(task.run); }
     catch (error) { observed = { state: 'unknown', detail: fact(error) }; }
+    if (observed?.quotaStop) {
+      if (!await this.stopLimitedWorker(task, observed)) return;
+      observed = { ...observed, state: 'exited', quotaStopped: true };
+    }
+    if (observed?.quotaStopped && (observed.dispatchId !== task.run.dispatchId ||
+        (observed.sessionId && task.run.sessionId && observed.sessionId !== task.run.sessionId))) return;
     const stopped = ['idle', 'exited'].includes(observed.state);
     if (!stopped) {
       if (observed.sessionId && !task.run.sessionId) {
@@ -1349,6 +1404,7 @@ export class Controller {
     const report = normalizeReport(observed.report, task);
     const verification = checkReportCommit(report, task, this.config);
     if (verification) await verification;
+    const rejected = observed.providerRejected === true && !report && !observed.completion;
     const quota = observed.quota === true || report?.quota === true || isQuotaError(observed.detail) ||
       (report?.outcome !== 'success' && isQuotaError(report?.summary));
     let healingCheck;
@@ -1359,8 +1415,11 @@ export class Controller {
         current.detail = '完成回执属于其他派工，等待原回执。';
         return;
       }
-      if ((observed.completion || current.state === 'report_pending' ||
-          (!quota && task.run.kind === 'supervised' && task.run.dispatchId)) && !report &&
+      if (current.run?.quotaStop && !observed.quotaStopped && !report && current.state !== 'cancel_pending') return false;
+      if (rejected && (current.run.sessionId !== task.run.sessionId || current.launchToken !== task.launchToken)) return false;
+      const confirmedReceipt = current.state === 'report_pending' && !current.workerReceipt?.unconfirmed;
+      if ((observed.completion || confirmedReceipt || rejected || (!quota && (current.state === 'report_pending' ||
+          (task.run.kind === 'supervised' && task.run.dispatchId)))) && !report &&
           current.version === task.runVersion && current.state !== 'cancel_pending') {
         const sameReceipt = current.state === 'report_pending' && current.workerReceipt?.attempt === task.attempt;
         const receivedAt = sameReceipt ? current.workerReceipt.receivedAt : now();
@@ -1368,15 +1427,19 @@ export class Controller {
         current.workerReceipt = { ...current.workerReceipt, ...observed.completion,
           ...(!observed.completion && !sameReceipt && {unconfirmed:true}),
           version: task.runVersion, attempt: task.attempt, receivedAt };
+        if (!current.workerReceipt.unconfirmed || (!sameReceipt && !rejected)) delete current.workerReceipt.providerRejected;
+        else if (rejected) current.workerReceipt.providerRejected = true;
         if (!sameReceipt) store.event(task.id, 'worker_completion_received', current.workerReceipt);
         if (Date.now() - Date.parse(receivedAt) < completionReportGraceMs) {
           current.state = 'report_pending';
-          current.detail = current.workerReceipt.unconfirmed ? '原派工已停止，正在核对完成状态和原报告。'
+          current.detail = current.workerReceipt.providerRejected ? '模型服务拒绝了本轮请求，正在核对原报告。'
+            : current.workerReceipt.unconfirmed ? '原派工已停止，正在核对完成状态和原报告。'
             : 'Orca 已确认原 Worker 完成，正在等待同一轮的结构化报告。';
         } else {
           current.run = null;
           current.state = 'needs_input';
-          current.detail = current.workerReceipt.unconfirmed ? '完成状态未确认，请核对原派工和验收证据。'
+          current.detail = current.workerReceipt.providerRejected ? '模型服务拒绝了本轮请求。请检查原会话最近的输入和工具返回内容，再补充要求。'
+            : current.workerReceipt.unconfirmed ? '完成状态未确认，请核对原派工和验收证据。'
             : 'Orca 已确认原 Worker 完成，回执已保存。请核对原报告和验收证据。';
           if (task.run.kind === 'supervised' && task.run.dispatchId) {
             current.lateReport = { run: task.run, checkAfter: Date.now() + lateReportRetryMs,
@@ -1410,7 +1473,8 @@ export class Controller {
             !(current.failedWorkerIds ?? []).includes(worker.id)))) {
         const provider = providerFor(this.config.workers.find((item) => item.id === task.workerId));
         if (quota) {
-          this.pauseProvider(provider,observed.retryAfterMs);
+          if (current.workerReceipt?.unconfirmed && current.workerReceipt.attempt === task.attempt) delete current.workerReceipt;
+          if (!observed.quotaStopped || !store.quotaPaused(provider)) this.pauseProvider(provider, observed.retryAfterMs, observed.retryAt);
           if (!this.quotaReassignmentAllowed(current, provider)) {
             current.state = 'needs_input';
             current.detail = 'Quota reassignment denied by project action policy.';
@@ -1447,6 +1511,12 @@ export class Controller {
     this.store.change(task.id, (current) => {
       if (!sameVersion(current, run.version, 'needs_input') || current.attempt !== run.attempt ||
           current.lateReport?.run.dispatchId !== run.dispatchId) return false;
+        if (observed?.quotaStop && current.workerReceipt?.unconfirmed && observed.dispatchId === current.lateReport.run.dispatchId) {
+          current.run = current.lateReport.run;
+          current.state = 'running';
+          delete current.lateReport;
+          return;
+        }
       if (report) {
         current.state = 'queued';
         current.retryPhase = null;

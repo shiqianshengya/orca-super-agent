@@ -101,3 +101,30 @@
 (check-sat) ; expect sat
 (get-value (delivered ack retryDelivered))
 (pop)
+
+; P65. Matched chat id and final error entry after the running/receipt guards.
+; The provider quotes the rejected string, so it can contain a quota phrase.
+; The last two guards express the alternative paths through the same function.
+(declare-const p65BoundChat Bool)
+(declare-const p65Idle Bool)
+(declare-const p65FullError Bool)
+(declare-const p65ContentPrefix Bool)
+(declare-const p65QuotedQuota Bool)
+(declare-const p65Succeeded Bool)
+(declare-const p65Report Bool)
+(define-fun p65Eligible () Bool
+  (and p65BoundChat p65Idle p65FullError (not p65Succeeded) (not p65Report)))
+(define-fun p65Rejection () Bool (and p65Eligible p65ContentPrefix))
+(define-fun p65OldQuota () Bool (and p65Eligible p65QuotedQuota))
+(define-fun p65Reassign () Bool (and (not p65Rejection) p65OldQuota))
+(push)
+(assert (and p65Rejection p65OldQuota))
+(check-sat) ; expect sat
+(get-value (p65ContentPrefix p65QuotedQuota p65OldQuota p65Reassign))
+(pop)
+(push)
+; Exactly one route wins for an eligible final error matching one or both kinds.
+(assert (distinct (xor p65Rejection p65Reassign)
+  (and p65Eligible (or p65ContentPrefix p65QuotedQuota))))
+(check-sat) ; expect unsat
+(pop)

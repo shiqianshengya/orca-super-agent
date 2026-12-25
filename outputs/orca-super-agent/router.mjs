@@ -250,6 +250,14 @@ function decisionContext({ task, workers, history, evidence, feedback, adaptive 
     reportText, uncertain, failed, rank }
 }
 
+// Reuse the normal eligibility filters. An available candidate means some other gate blocked dispatch.
+export function nextQuotaRetry(task, config, history, until) {
+  const workers = config.workers.filter(worker => !task.failedWorkerIds?.includes(worker.id))
+  const context = decisionContext({ task, workers, history, evidence: task.evidence, feedback: {}, adaptive: config.adaptiveRouting })
+  const { ranked } = context.rank(task.retryPhase)
+  return ranked.length ? Math.min(...ranked.map(({ worker }) => until(worker))) : 0
+}
+
 function needsInput(phase, reason, instructions = '') {
   return { action: 'needs_input', phase, workerId: null, reason, instructions }
 }
