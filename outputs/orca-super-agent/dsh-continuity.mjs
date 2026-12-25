@@ -63,6 +63,10 @@ function projectInbox(session, meter, state) {
     if (event.type === 'assistant/message') {
       for (const block of event.data.message.content) if (inboxCommand(block)) calls.add(block.id);
     }
+    if (event.type === 'tool/result' && state.binding && event.surfaceOp === 'append') {
+      state.tools++;
+      if (event.data.message.isError) state.errors++;
+    }
     if (event.type !== 'tool/result' || !calls.delete(event.data.message.toolCallId)) continue;
     const original = session.deriveEventMessage(event);
     if (!original) continue;
@@ -99,6 +103,11 @@ function dispatchMarker(messages) {
   }
 }
 
+export function outputBudget(effort, slot, ceiling = 393216) {
+  const initial = effort === 'max' ? 131072 : effort === 'high' ? 65536 : 32768;
+  return Math.min(ceiling, 393216, slot === 2 ? 393216 : initial * (slot + 1));
+}
+
 function activeWorker(db, config, binding, cwd) {
   const read = id => JSON.parse(db.prepare('SELECT data FROM tasks WHERE id=?').get(id)?.data ?? 'null');
   const task = read(binding.id);
@@ -117,6 +126,20 @@ function activeWorker(db, config, binding, cwd) {
   if (worker) return { task, worker };
 }
 
+function workerEffort(files, binding, cwd) {
+  for (const file of files) {
+    let db;
+    try {
+      const config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      db = new DatabaseSync(resolve(dirname(file), config.dataDir, 'tasks.sqlite'), { readOnly: true });
+      const active = activeWorker(db, config, binding, cwd);
+      if (active) return active.task.run.effectiveEffort ?? active.task.effort ?? 'low';
+    } catch {
+      // An unavailable project must never affect a different ACP session.
+    } finally { db?.close(); }
+  }
+}
+
 // The dispatch and its budget share a transaction. Persist the DSH inbox before
 // committing the reservation. A restored inbox can finish a torn transaction,
 // but only a single pre-step can claim the model request.
@@ -127,30 +150,50 @@ async function continuation(file, ctx, agent, source, signal, reply, restoredId)
   const db = new DatabaseSync(database);
   try {
     db.exec('PRAGMA busy_timeout=300; BEGIN IMMEDIATE');
-    const { binding, turn, step } = source;
+    const { binding, turn, step, slot = 1, checkpoint } = source;
+    if (!Number.isInteger(slot) || slot < 1 || slot > 3) return false;
     const active = activeWorker(db, config, binding, agent.session.header.cwd);
     if (!active || signal.aborted) return false;
     const { task, worker } = active;
+    if (signal.aborted || (restoredId && source.sessionId && source.sessionId !== agent.session.id)) return false;
     if (reply && parseWorkerReport(reply, task.run)) return false;
-    const dedupe = `continuation:${task.launchToken}:1`;
+    const base = `continuation:${task.launchToken}:`;
+    const dedupe = base + slot;
+    if (slot > 1) {
+      const previous = db.prepare('SELECT payload FROM events WHERE dedupe=?').get(base + (slot - 1) + ':started');
+      if (!previous) return false;
+      const priorStep = JSON.parse(previous.payload);
+      if (priorStep.turn > turn || (priorStep.turn === turn && priorStep.step >= step)) return false;
+    }
     const prior = db.prepare('SELECT payload FROM events WHERE dedupe=?').get(dedupe);
     const messageId = restoredId ?? randomUUID();
     const event = db.prepare('INSERT INTO events(task_id,kind,at,payload,dedupe) VALUES(?,?,?,?,?) ON CONFLICT(dedupe) DO NOTHING');
     const at = new Date().toISOString();
-    const fact = { version: task.version, attempt: task.attempt, phase: task.phase, workerId: worker.id, turn, step, messageId };
+    const fact = { version: task.version, attempt: task.attempt, phase: task.phase, workerId: worker.id, turn, step, slot, messageId, checkpoint };
     const add = (kind, key, payload = fact) => event.run(task.id, kind, at, JSON.stringify(payload), key).changes;
+    const stop = reason => {
+      add('worker_output_limit', base + 'stop', { ...fact, reason });
+      db.exec('COMMIT');
+      return false;
+    };
+    if (slot === 3) return stop('exhausted');
+    if (db.prepare('SELECT 1 FROM events WHERE dedupe=?').get(base + 'stop')) return false;
     if (prior) {
       if (!restoredId || JSON.parse(prior.payload).messageId !== restoredId) return false;
     } else {
       const quote = budgetQuote({ statement: sql => db.prepare(sql) }, normalizeBudget(config.modelBudget),
         task.id, worker, task.effort, new Date(), task.phase);
-      if (quote?.blocked || !add('worker_continuation', dedupe)) return false;
+      if (quote?.blocked) return stop('budget');
+      if (!add('worker_continuation', dedupe)) return false;
       if (quote) add('budget_reserved', dedupe + ':budget', { ...quote, ...fact });
     }
     if (restoredId) {
       if (!add('worker_continuation_started', dedupe + ':started')) return false;
     } else {
-      const text = `任务 ${task.id} v${task.version} 第 ${task.attempt} 轮达到输出限制。沿用本轮与原工作区，先核对已有成果和验收证据。只完成缺项，禁止重复执行已做的操作。请简洁收尾，按原格式提交 SUPER_AGENT_REPORT。证据不足时如实报告 blocked。`;
+      const plan = slot === 2
+        ? '连续截断，重新规划。只选一个未完成的验收项核查，优先整理已有证据。其余缺项逐条登记，不得降低验收标准。'
+        : '核对已有成果和验收证据，只完成缺项。';
+      const text = `任务 ${task.id} v${task.version} 第 ${task.attempt} 轮达到输出限制。沿用本轮与原工作区。断点在步骤 ${step}，收到 ${checkpoint.tools} 个工具结果，其中 ${checkpoint.errors} 个报错。${plan}禁止重复执行已做的操作。请简洁收尾，按原格式提交 SUPER_AGENT_REPORT。证据不足时如实报告 blocked。`;
       agent.inject({ id: messageId, role: 'user', source, content: [{ type: 'text', text }] });
       await ctx.sessions.flush(agent.session);
     }
@@ -185,16 +228,49 @@ export function apply(ctx, config = {}) {
     if (state.turn !== turn) {
       state.turn = turn;
       state.binding = dispatchMarker(messages);
+      state.slot = state.tools = state.errors = 0;
+      state.effort = state.ceiling = state.lastBudget = undefined;
+    } else if (messages.some(message => message.source?.kind === 'user')) {
+      state.binding = undefined;
     }
     const pending = messages.find(message => message.source?.kind === name);
     if (pending) {
+      const steering = messages.filter(message => message.source?.kind === 'user');
+      if (steering.some(message => message.content.length !== 1 || !/^(?:继续|continue)$/i.test(message.content[0].text?.trim()))) {
+        // A human takeover wins. Keep the actual user message in this step.
+        state.binding = undefined;
+        projectInbox(agent.session, ctx.tokenMeter, state);
+        const decision = await next();
+        if (decision.kind !== 'enter') return decision;
+        return { ...decision, messages: decision.messages.filter(message => message.source?.kind !== name) };
+      }
       if (!pending.id || !await admit(agent, pending.source, signal, '', pending.id)) return { kind: 'reject' };
       state.binding = pending.source.binding;
+      state.slot = pending.source.slot ?? 1;
+      state.lastBudget = pending.source.checkpoint?.output;
+      state.ceiling = pending.source.checkpoint?.ceiling;
+      state.tools = pending.source.checkpoint?.tools ?? 0;
+      state.errors = pending.source.checkpoint?.errors ?? 0;
     }
     states.set(agent, state);
     projectInbox(agent.session, ctx.tokenMeter, state);
     return next();
   }, true);
+  ctx.on('agent/request', async ({ agent, turn }, next) => {
+    const request = await next();
+    const state = states.get(agent);
+    if (!state?.binding || state.turn !== turn || request.provider !== 'deepseek-official' ||
+        request.model !== 'deepseek-v4.1-flash') return request;
+    state.effort ??= workerEffort(config.projects ?? [], state.binding, agent.session.header.cwd);
+    if (!state.effort) return request;
+    // The loop carries the last override in its header. A newly supplied lower
+    // operator limit still takes precedence over all escalation steps.
+    if (request.maxTokens !== state.lastBudget && Number.isSafeInteger(request.maxTokens)) {
+      state.ceiling = Math.min(state.ceiling ?? 393216, request.maxTokens);
+    }
+    state.lastBudget = outputBudget(state.effort, state.slot, state.ceiling);
+    return { ...request, maxTokens: state.lastBudget };
+  });
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
     const state = states.get(agent);
     if (!state?.binding || state.turn !== turn || signal.aborted || !agent.session.header.cwd) return;
@@ -204,6 +280,8 @@ export function apply(ctx, config = {}) {
         last.data.stream?.at(-1)?.chunk?.reason?.kind !== 'max-tokens' ||
         last.data.message.content.some(part => part.type === 'tool-call')) return;
     const reply = last.data.message.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
-    await admit(agent, { kind: name, binding: state.binding, turn, step: last.data.step }, signal, reply);
+    const checkpoint = { tools: state.tools, errors: state.errors, output: state.lastBudget ?? null, ceiling: state.ceiling ?? 393216 };
+    await admit(agent, { kind: name, binding: state.binding, turn, step: last.data.step,
+      slot: state.slot + 1, sessionId: session.id, checkpoint }, signal, reply);
   });
 }

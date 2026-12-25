@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Orca } from './orca.mjs';
 import { Store } from './controller.mjs';
-import { apply, pendingMail, workerMarker } from './dsh-continuity.mjs';
+import { apply, outputBudget, pendingMail, workerMarker } from './dsh-continuity.mjs';
 import { continuityProfile } from '../../distribution/configure-continuity.mjs';
 
 const inbox = messages => JSON.stringify({ ok: true, result: { messages, cursor: 'next' } });
@@ -199,3 +199,25 @@ for (const [mode, code] of [['before-inject', 42], ['before-flush', 43], ['after
     assert.deepEqual(db.get(task.id), task);
   });
 }
+
+test('bounded output steps increase only to the configured ceiling', () => {
+  for (const [effort, initial] of [['low', 32768], ['high', 65536], ['max', 131072]]) {
+    for (const ceiling of [1, 8192, 24576, initial, initial + 1, 393216, 1048576]) {
+      assert.deepEqual([0, 1, 2].map(slot => outputBudget(effort, slot, ceiling)),
+        [initial, 2 * initial, 393216].map(value => Math.min(value, ceiling)));
+    }
+  }
+});
+
+test('an intervening human instruction supersedes the pending continuation without dropping the instruction', async t => {
+  const { observe, dir, injections, db, task } = fixture(t);
+  await observe();
+  const hooks = {};
+  apply({ on: (key, cb) => { hooks[key] = cb; } }, { projects: [join(dir, 'project.json')] });
+  const human = { source: { kind: 'user' }, content: [{ type: 'text', text: 'Pause. I need to check this.' }] };
+  const messages = [...injections, human];
+  const agent = { session: { surface: { nodes: [] } } };
+  const result = await hooks['agent/pre-step']({ agent, turn: 2, signal: {}, messages }, () => ({ kind: 'enter', messages }));
+  assert.deepEqual(result.messages, [human]);
+  assert.equal(db.history(task.id, 20, 'worker_continuation_started').length, 0);
+});

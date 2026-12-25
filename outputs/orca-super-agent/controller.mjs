@@ -1417,8 +1417,11 @@ export class Controller {
       }
       if (current.run?.quotaStop && !observed.quotaStopped && !report && current.state !== 'cancel_pending') return false;
       if (rejected && (current.run.sessionId !== task.run.sessionId || current.launchToken !== task.launchToken)) return false;
+      const outputLimit = !report && !quota && current.launchToken && store.statement(
+        "SELECT json_extract(payload,'$.reason') reason FROM events WHERE kind='worker_output_limit' AND task_id=? AND dedupe=?"
+      ).get(current.id, `continuation:${current.launchToken}:stop`)?.reason;
       const confirmedReceipt = current.state === 'report_pending' && !current.workerReceipt?.unconfirmed;
-      if ((observed.completion || confirmedReceipt || rejected || (!quota && (current.state === 'report_pending' ||
+      if ((observed.completion || confirmedReceipt || rejected || outputLimit || (!quota && (current.state === 'report_pending' ||
           (task.run.kind === 'supervised' && task.run.dispatchId)))) && !report &&
           current.version === task.runVersion && current.state !== 'cancel_pending') {
         const sameReceipt = current.state === 'report_pending' && current.workerReceipt?.attempt === task.attempt;
@@ -1439,6 +1442,8 @@ export class Controller {
           current.run = null;
           current.state = 'needs_input';
           current.detail = current.workerReceipt.providerRejected ? '模型服务拒绝了本轮请求。请检查原会话最近的输入和工具返回内容，再补充要求。'
+            : outputLimit === 'budget' ? '输出已截断，续作预算不足。请核对原工作区和本轮断点。'
+            : outputLimit === 'exhausted' ? '两次续作后仍达到输出上限。已保留本轮断点，请核对证据或拆小剩余工作。'
             : current.workerReceipt.unconfirmed ? '完成状态未确认，请核对原派工和验收证据。'
             : 'Orca 已确认原 Worker 完成，回执已保存。请核对原报告和验收证据。';
           if (task.run.kind === 'supervised' && task.run.dispatchId) {
