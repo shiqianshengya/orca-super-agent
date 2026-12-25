@@ -10,13 +10,17 @@ import { isQuotaError } from './quota.mjs';
 import { parseWorkerReport } from './worker-report.mjs';
 
 function quotaFromError(error) {
-  return isQuotaError(error) || isQuotaError(error?.code) || isQuotaError(error?.message);
+  return [error, error?.kind, error?.code, error?.message].some(isQuotaError);
 }
 
 function quotaFromTranscript(entries) {
-  const lastUser = (entries ?? []).findLastIndex((entry) => entry.role === 'user');
-  return (entries ?? []).slice(lastUser + 1).some((entry) =>
-    (entry.kind === 'error' || entry.role === 'assistant') && isQuotaError(entry.text ?? entry.message));
+  // Status rows are provider output. Quoted errors in prompts, tools and replies are not.
+  const last = Array.isArray(entries) && entries.at(-1);
+  if (!last || last.shortened) return false;
+  if (last.kind === 'error' || last.kind === 'status' || last.role === 'system') {
+    return quotaFromError(last.failure) || isQuotaError(last.text ?? last.message);
+  }
+  return last.role === 'assistant' && /^(?:RESOURCE_EXHAUSTED|insufficient_quota|quota exceeded|模型额度不足)[.。]?$/i.test(String(last.text ?? '').trim());
 }
 
 const windows = process.platform === 'win32';
@@ -484,6 +488,9 @@ export class Orca {
 
     const agentEffect = agentTerminal(worker?.effects);
     let sessionId = sessionAddress(worker?.orcaSessionId ?? agentEffect?.sessionId ?? run.sessionId);
+    if ([run.sessionId, worker?.orcaSessionId, agentEffect?.sessionId].some(id => id && sessionAddress(id) !== sessionId)) {
+      return { state: 'unknown', detail: '会话身份有冲突，等待原派工的准确记录。' };
+    }
     const handle = worker?.agentTerminalHandle ?? terminalResource?.terminalHandle ?? agentEffect?.id ?? run.handle;
     const live = projection?.liveness?.verdict;
     const activity = projection?.stage?.activity;
@@ -514,12 +521,30 @@ export class Orca {
       kind: 'message', role, text: blocks?.filter(({ type }) => type === 'text').map(({ text }) => text).join('\n'),
     })) : undefined;
     const report = direct?.report ?? matchingReport(entries, run);
-    const quota = !report && (direct?.quota || quotaFromError(worker?.lastError) ||
+    const succeeded = ['completed', 'succeeded'].includes(dispatchStatus) ||
+      projection?.outcome === 'succeeded' || worker?.state === 'succeeded';
+    const orcaTaskId = dispatch?.taskId ?? projection?.taskId ?? run.orcaTaskId;
+    // The native timer can restart a failed chat even though agent read reports done.
+    if (!report && !succeeded && run.quotaStop && worker?.dispatchId === dispatchId && worker.state === 'stopped' &&
+        worker.stage === 'process_stopped' && !worker.lastError && !worker.helperStopError) {
+      return { state: 'exited', quota: true, quotaStopped: true, dispatchId, sessionId, retryAt: run.quotaStop.retryAt };
+    }
+    if (!report && !succeeded && direct?.providerRejected) {
+      return { ...direct, dispatchId, usage: dispatch?.usage ?? worker?.usage };
+    }
+    const quota = !report && !succeeded && (direct?.quota || quotaFromError(worker?.lastError) ||
       quotaFromError(dispatch?.lastFailure) || quotaFromTranscript(entries));
+    if (quota && !settled && !stopped) {
+      if (!direct?.quota || !direct.sessionId || direct.state !== 'idle') {
+        return { state: 'unknown', sessionId, detail: '正在核对当前会话的额度状态。' };
+      }
+      const notice = await this.#dispatchMail(run, orcaTaskId, sessionId).catch(() => null);
+      return { state: 'idle', quota: true, quotaStop: true, dispatchId, sessionId,
+        retryAt: notice?.retryAt, usage: dispatch?.usage ?? worker?.usage };
+    }
     const state = stopped ? 'exited' : 'idle';
-    if (!report && !quota && (['completed', 'succeeded'].includes(dispatchStatus) ||
-        projection?.outcome === 'succeeded' || worker?.state === 'succeeded')) {
-      const receipt = await this.#completionReceipt(run, dispatch?.taskId ?? projection?.taskId).catch(() => null);
+    if (!report && succeeded) {
+      const receipt = await this.#dispatchMail(run, orcaTaskId).catch(() => null);
       return { state, sessionId, completion: receipt ?? { dispatchId, outcome: 'succeeded' } };
     }
     const detail = stopped ? 'Orca 确认监督 Worker 已退出。'
@@ -529,14 +554,23 @@ export class Orca {
     return { state, report, quota, sessionId, detail, ...(usage && {usage}), ...(quota && retryAfterMs && {retryAfterMs}) };
   }
 
-  async #completionReceipt(run, orcaTaskId) {
-    if (!run.orcaRunId || !orcaTaskId) return null;
+  async #dispatchMail(run, orcaTaskId, quotaSession) {
+    if (!run.orcaRunId || !orcaTaskId || !run.handle) return null;
+    const type = quotaSession ? 'escalation' : 'worker_done';
     const { messages } = await this.#result(['orchestration', 'inbox', '--terminal', `run:${run.orcaRunId}`,
       '--limit', '50', '--full']);
     for (const message of messages ?? []) {
-      if (message.type !== 'worker_done' || message.run_id !== run.orcaRunId || message.from_handle !== run.handle) continue;
+      if (message.type !== type || message.run_id !== run.orcaRunId || message.from_handle !== run.handle) continue;
       const payload = typeof message.payload === 'string' ? decodeJson(message.payload) : message.payload;
       if (payload?.taskId === orcaTaskId && payload.dispatchId === run.dispatchId) {
+        if (quotaSession) {
+          if (sessionAddress(payload.sessionId) !== quotaSession || payload.handle !== run.handle ||
+              payload.turnOutcome !== 'failure' || payload.failureKind !== 'usageLimitReached') continue;
+          const retryAt = Date.parse(payload.resetsAt ?? payload.continuesAt);
+          const delay = retryAt - Date.now();
+          if (delay > 0 && delay <= 7 * 86400000) return { retryAt };
+          continue;
+        }
         return { dispatchId: run.dispatchId, messageId: message.id, outcome: payload.outcome,
           reportPath: typeof payload.reportPath === 'string' ? payload.reportPath.slice(0, 500) : undefined,
           summary: typeof message.body === 'string' ? message.body.slice(0, 4000) : undefined };
@@ -633,7 +667,15 @@ export class Orca {
       }
       const report = read && (settled || read.state === 'done') ? matchingReport(read.entries, run) : undefined;
       if (report) return { state: 'idle', report, sessionId: address };
-      const quota = quotaFromError(read?.error) || quotaFromTranscript(read?.entries);
+      // The gateway echoes the rejected term, which may itself look like a quota error.
+      const last = Array.isArray(read?.entries) && read.entries.at(-1);
+      if (run.kind === 'chat' && sessionAddress(read?.orcaSessionId) === address &&
+          (read.state === 'done' || (read.state == null && (settled || run.dispatchId || places?.length))) &&
+          last?.kind === 'error' && !last.shortened && /^user sensitive words detected:/i.test(last.text)) {
+        return { state: 'idle', sessionId: address, providerRejected: true };
+      }
+      const quota = (run.kind !== 'chat' || !run.dispatchId || sessionAddress(read?.orcaSessionId) === address) &&
+        (quotaFromError(read?.error) || quotaFromTranscript(read?.entries));
       if (settled) return { state: 'idle', quota, sessionId: address };
       if (run.kind === 'terminal') {
         terminal ??= await this.#terminal({ ...run, sessionId: address }).catch(() => null);
@@ -645,7 +687,9 @@ export class Orca {
         }
       }
       if (read?.state === 'working') return { state: 'running', sessionId: address };
-      if (read?.state === 'done' || (quota && run.kind === 'chat' && places?.length)) {
+      // A failed chat can have a final error entry and no state. Only success is marked done.
+      if (read?.state === 'done' || (quota && read?.state == null && run.kind === 'chat' &&
+          (run.dispatchId ? sessionAddress(read?.orcaSessionId) === address : places?.length))) {
         return { state: 'idle', quota, sessionId: address, detail: quota ? '模型额度不足。' : '当前 Worker 回合已结束，尚无可匹配的任务报告。' };
       }
       return { state: 'unknown', sessionId: address, detail: readError?.message || 'Orca 未返回可确认的执行状态。' };
@@ -671,9 +715,15 @@ export class Orca {
     return { accepted: Boolean(messageId), requestId: messageId, detail: '终端收到邮件回执后仍需 Worker 确认。' };
   }
 
-  async stop(run) {
+  async stop(run, { quotaSession } = {}) {
     try {
       if (run.kind === 'supervised') {
+        if (quotaSession) {
+          const latest = await this.inspect({ ...run, kind: 'chat', sessionId: quotaSession });
+          if (latest.state !== 'idle' || !latest.quota || latest.sessionId !== quotaSession) {
+            return { confirmed: false, changed: true };
+          }
+        }
         const { result: receipt } = await this.#dispatchRequest('worker-stop', run.dispatchId, [], { timeout: 35_000, mutation: true });
         const helpersUnconfirmed = receipt.helperStopError
           || receipt.helpers?.some((helper) => ['unconfirmed', 'starting'].includes(helper.outcome));
