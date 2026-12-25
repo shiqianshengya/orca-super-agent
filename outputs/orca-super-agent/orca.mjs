@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { workerMarker } from './dsh-continuity.mjs';
 import { isQuotaError } from './quota.mjs';
 import { parseWorkerReport } from './worker-report.mjs';
 
@@ -391,7 +392,9 @@ export class Orca {
   async launch({ task, worker, attempt, prompt }) {
     const { id } = await this.#project();
     const projectRepoId = `id:${id}`;
-    const promptText = workerPrompt(prompt, '，请缩短证据和指令');
+    const resume = worker.agent === 'dsh' && task.launchToken ? workerMarker(task) + '\n' : '';
+    // Validate the operator's input before adding the internal dispatch envelope.
+    const promptText = resume + workerPrompt(prompt, '，请缩短证据和指令');
     const launchFlags = agentLaunchFlags(worker);
     const name = `super-agent-${String(task.id).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 56)}`;
     const previousWorktreeId = task.worktreeId && worktreeSelector(task.worktreeId);
