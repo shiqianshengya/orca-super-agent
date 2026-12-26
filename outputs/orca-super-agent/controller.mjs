@@ -1446,7 +1446,8 @@ export class Controller {
     try { observed = await executor.inspect(task.run); }
     catch (error) { observed = { state: 'unknown', detail: fact(error) }; }
     if (task.state === 'cancel_pending') return this.observeCancellation(task, observed);
-    if (observed?.quotaStop) {
+    const denied = observed?.quota === false || observed?.report?.quota === false;
+    if (observed?.quotaStop && !denied && !observed.invalidReport && !observed.report) {
       if (!await this.stopLimitedWorker(task, observed)) return;
       observed = { ...observed, state: 'exited', quotaStopped: true };
     }
@@ -1475,14 +1476,16 @@ export class Controller {
     // A legacy failure can quote the product under test after a successful write.
     // Only structured quota signals authorize replay. A negative flag vetoes a conflicting one.
     const legacy = !task.run.kind;
-    const invalidReport = !report && (observed.invalidReport === true || observed.report != null);
-    const denied = legacy && (observed.quota === false || observed.report?.quota === false);
+    // A verified empty transport output can accompany a provider error. A malformed
+    // receipt may follow a write, even if another source signals a quota failure.
+    const invalidReport = !report && (observed.invalidReport === true || observed.report != null ||
+      (observed.emptyOutput === true && observed.quota !== true));
     const signaled = observed.quota === true || report?.quota === true;
-    const quota = signaled && !rejected && !denied && !(legacy && invalidReport);
-    const bareFailure = legacy && (observed.report
-      ? report?.outcome === 'failed' && !report.files.length && !report.checks.length &&
+    const quota = signaled && !rejected && !denied && !invalidReport;
+    const bareFailure = observed.report
+      ? legacy && report?.outcome === 'failed' && !report.files.length && !report.checks.length &&
         !report.question && !report.collaboration && isStandaloneQuota(report.summary)
-      : isStandaloneQuota(observed.detail));
+      : isStandaloneQuota(observed.detail);
     if (denied && report?.quota) delete report.quota;
     let healingCheck;
     await store.commitChange(task.id, (current) => {
@@ -1546,7 +1549,7 @@ export class Controller {
       if (!quota && !invalidReport && !rejected && current.version === task.runVersion && (bareFailure || (denied && signaled))) {
         current.state = 'needs_input';
         current.retryPhase = null;
-        current.detail = '旧执行器的额度信息无法确认来源。请核对本轮报告和工作区已有改动，再决定是否继续。';
+        current.detail = '执行器的额度信息无法确认来源。请核对本轮报告和工作区已有改动，再决定是否继续。';
         store.event(task.id, 'quota_unconfirmed', { version: task.runVersion, attempt: task.attempt,
           workerId: task.workerId, conflictingFlags: Boolean(denied && signaled) });
         return;

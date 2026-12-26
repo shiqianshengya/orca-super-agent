@@ -781,3 +781,37 @@ test('a direct chat with a pending or admitted continuation cannot reassign a mi
     assert.equal(reopened.history(task.id, 10, 'worker_reassign').length, 0);
   }
 });
+
+test('typed Orca receipts cannot turn malformed output or assistant prose into a provider retry', async t => {
+  const run = { kind: 'chat', taskId: 'A-001', version: 1, attempt: 1, sessionId: 'orca_session_id:fixture' };
+  const bad = 'SUPER_AGENT_REPORT\n' + JSON.stringify({ ...run, summary: 'quota exceeded', quota: false });
+  for (const text of [bad, 'quota exceeded']) {
+    const entries = [{ kind: 'message', role: 'assistant', text }];
+    const adapter = new Orca(config, { execute: fakeCli(([, command]) => command === 'show'
+      ? { places: [{ state: 'idle' }] }
+      : { state: 'done', orcaSessionId: run.sessionId, entries, error: text === bad ? { code: 'insufficient_quota' } : undefined }) });
+    const result = await adapter.inspect(run);
+    assert.ok(!result.quota);
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const { id } = db.create('Preserve original write');
+    const workers = ['first', 'second'].map(id => ({ id, agent: 'codex', family: id, roles: ['any'] }));
+    const settings = { dataDir: queue.dataDir, workers, maxParallel: 1, maxAttempts: 8 };
+    const task = db.change(id, { state: 'running', phase: 'implement', run, runVersion: 1, attempt: 1, workerId: 'first' });
+    await new Controller(settings, db, adapter).observe(task);
+    const reopened = queue.restart();
+    assert.equal(reopened.get(id).state, 'needs_input');
+    assert.equal(reopened.history(id, 5, 'worker_reassign').length, 0);
+    assert.equal(reopened.quotaPaused('first'), false);
+    const supervised = supervisedRun();
+    const inspected = await limitedChat(supervised, 'Codex', '', { stopped: true, entries }).inspect(supervised);
+    assert.ok(!inspected.quota && !inspected.quotaStop);
+    if (text === bad) assert.equal(inspected.invalidReport, true);
+  }
+  for (const kind of ['direct-codex', 'direct-peer']) {
+    const result = await directResult(t, kind, { outcome: 'invalid', quota: false }, { quota: true });
+    assert.equal(result.after, 'needs_input');
+    assert.deepEqual(result.reassign, []);
+    assert.equal(result.writes, 1);
+  }
+});

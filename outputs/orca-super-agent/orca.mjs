@@ -22,7 +22,7 @@ function quotaFromTranscript(entries) {
     const text = last.text ?? last.message;
     return quotaFromError(last.failure) || isQuotaError(text) || /^Codex hit its session limit\.?$/i.test(text);
   }
-  return last.role === 'assistant' && isStandaloneQuota(last.text);
+  return false;
 }
 
 const windows = process.platform === 'win32';
@@ -541,6 +541,11 @@ export class Orca {
     if (!report && !succeeded && direct?.providerRejected) {
       return { ...direct, dispatchId, usage: dispatch?.usage ?? worker?.usage };
     }
+    // The transcript fallback must not discard a malformed receipt observed on either path.
+    if (!report && !succeeded && (direct?.invalidReport || hasReportMarker(lastAssistantReply(entries)?.text))) {
+      if (!settled && !stopped) return { state: 'unknown', sessionId, detail: '等待原派工结束并核对报告。' };
+      return { state: stopped ? 'exited' : 'idle', sessionId, dispatchId, invalidReport: true };
+    }
     const quota = !report && !succeeded && (direct?.quota || quotaFromError(worker?.lastError) ||
       quotaFromError(dispatch?.lastFailure) || quotaFromTranscript(entries));
     if (quota && !settled && !stopped) {
@@ -562,7 +567,7 @@ export class Orca {
       : quota && !['working', 'running', 'starting'].includes(activity) ? '模型额度不足。' : direct?.detail;
     const usage = dispatch?.usage ?? worker?.usage;
     const retryAfterMs = dispatch?.lastFailure?.retryAfterMs ?? worker?.lastError?.retryAfterMs;
-    return { state, report, quota, sessionId, detail, ...(stopConfirmed && { stopped: true }),
+    return { state, report, ...(!report && { quota }), sessionId, detail, ...(stopConfirmed && { stopped: true }),
       ...(usage && {usage}), ...(quota && retryAfterMs && {retryAfterMs}) };
   }
 
@@ -686,9 +691,8 @@ export class Orca {
           last?.kind === 'error' && !last.shortened && isProviderRejection(last.text)) {
         return { state: 'idle', sessionId: address, providerRejected: true };
       }
-      if (!run.kind && (settled || read?.state === 'done')) {
-        // The legacy adapter must preserve evidence of a rejected envelope. Losing it
-        // would let both the no-report and provider-quota paths repeat the write.
+      if (settled || read?.state === 'done') {
+        // A rejected envelope must not fall through to a no-report retry.
         if (hasReportMarker(lastAssistantReply(read?.entries)?.text)) {
           return { state: 'idle', sessionId: address, invalidReport: true };
         }

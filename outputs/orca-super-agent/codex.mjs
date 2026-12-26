@@ -60,10 +60,13 @@ async function git(args, cwd, timeout = 20_000) {
 
 function loadReport(path, run) {
   try {
-    if (statSync(path).size > reportLimit) return;
+    const { size } = statSync(path);
+    if (size === 0) return { emptyOutput: true };
+    if (size > reportLimit) return { invalidReport: true };
     const report = parseWorkerReport(readFileSync(path, 'utf8'), run, { legacy: true, limit: reportLimit });
-    if (report) return { ...report, attempt: run.attempt };
+    if (report) return { report: { ...report, attempt: run.attempt } };
   } catch {}
+  return { invalidReport: true };
 }
 
 export class Codex {
@@ -230,12 +233,11 @@ export class Codex {
     }
     if (finished?.status === 'finished') {
       const reportFile = run.kind === 'direct-peer' ? 'events.jsonl' : 'last-message.txt';
-      const report = finished.code === 0 ? loadReport(join(runDir, reportFile), run) : undefined;
+      const output = finished.code === 0 ? loadReport(join(runDir, reportFile), run) : {};
       return {
-        state: report ? 'idle' : 'exited', report,
-        ...(finished.code === 0 && !report && { invalidReport: true }),
+        state: output.report ? 'idle' : 'exited', ...output,
         detail: finished.code !== 0 ? 'Codex exited without a successful run. See stderr.log.'
-          : report ? 'Codex turn complete.' : 'Codex turn ended without a valid task report.',
+          : output.report ? 'Codex turn complete.' : 'Codex turn ended without a valid task report.',
       };
     }
     const started = readJson(join(runDir, 'started.json'));
