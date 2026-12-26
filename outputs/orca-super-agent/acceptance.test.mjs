@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Controller, Store } from './controller.mjs';
+import { Orca } from './orca.mjs';
 import { budgetQuote } from './quota.mjs';
 import { decide } from './router.mjs';
 import { effortFor, parseTaskPlan } from './task-plan.mjs';
@@ -58,10 +59,9 @@ class FixtureExecutor {
   }
 }
 
-function setup(t, options = {}) {
+function setup(t, options = {}, executor = new FixtureExecutor()) {
   const tempRoot = resolve(tmpdir());
   const directory = mkdtempSync(join(tempRoot, 'orca-super-agent-test-'));
-  const executor = new FixtureExecutor();
   let store, controller;
   const close = () => {
     controller?.close();
@@ -474,6 +474,44 @@ test('state is scoped to one project and executor', (t) => {
   } finally { reader.close(); }
 });
 
+// Only an explicit provider refusal before execution can corroborate the short
+// report or detail. Bind it to the launch, independently of the observed text.
+class QuotaExecutor extends FixtureExecutor {
+  async launch(args) {
+    const run = await super.launch(args);
+    return Object.assign(run, { taskId: args.task.id, version: args.task.version,
+      attempt: args.attempt, operationId: args.task.launchToken });
+  }
+
+  refuseBeforeStart(task, { source = 'report', state = 'idle', summary = 'quota exceeded' } = {}) {
+    const { operationId, sessionId } = task.run;
+    const session = this.sessions.get(sessionId);
+    session.state = state;
+    if (source === 'flag') {
+      session.quota = true;
+      return;
+    }
+    const error = { code: 'insufficient_quota', data: { operationId, sessionId, retrySafe: true, executionStarted: false } };
+    const report = { taskId: task.id, version: task.version, attempt: task.attempt, outcome: 'failed', summary };
+    const text = source === 'report' ? 'SUPER_AGENT_REPORT\n' + JSON.stringify(report) : summary;
+    session.provider = new Orca(config, { execute(_exe, [, command, address], _options, callback) {
+      const result = command === 'show' ? { places: [{ state: 'idle' }] } : {
+        state: 'done', orcaSessionId: address, error, entries: [{ kind: 'message', role: 'assistant', text }],
+      };
+      callback(null, JSON.stringify({ ok: true, result }));
+    } });
+  }
+
+  async inspect(run) {
+    const session = this.sessions.get(run.sessionId);
+    if (session.quota) return { state: session.state, quota: true };
+    if (!session.provider) return super.inspect(run);
+    const observed = await session.provider.inspect(run);
+    if (observed.quotaSource !== 'session_error') throw Error('Missing provider admission evidence');
+    return { ...observed, state: session.state };
+  }
+}
+
 test('quota exhaustion skips Gemini after restart, resumes the same workspace on Sol low, then verifies', async (t) => {
   const sol = { id: 'sol-low', agent: 'codex', model: 'gpt-6.2-sol', effort: 'low', family: 'openai',
     roles: ['implement', 'investigate'], capabilities: ['coding'] };
@@ -481,16 +519,12 @@ test('quota exhaustion skips Gemini after restart, resumes the same workspace on
     roles: ['investigate', 'verify'], capabilities: ['investigation', 'verification'], readOnly: true };
   const gemini = { id: 'gemini', agent: 'antigravity', model: 'gemini-4-hydrogen', effort: 'medium', family: 'gemini',
     roles: ['implement', 'verify'], capabilities: ['visual', 'frontend', 'verification'] };
-  const fixture = setup(t, { workers: [sol, deepseek, gemini] });
+  const fixture = setup(t, { workers: [sol, deepseek, gemini] }, new QuotaExecutor());
   const task = fixture.store.create('修改前端 CSS，让移动端布局与截图一致');
   await fixture.tick();
   const first = fixture.store.get(task.id);
   assert.equal(first.workerId, 'gemini');
-  const failedSession = fixture.executor.sessions.get(first.run.sessionId);
-  failedSession.state = 'idle';
-  failedSession.report = {
-    taskId: task.id, version: 1, attempt: 1, outcome: 'failed', summary: 'quota exceeded',
-  };
+  fixture.executor.refuseBeforeStart(first);
   await fixture.tick();
   fixture.restart();
   assert.equal(fixture.store.quotaPaused('gemini'), true);
@@ -550,17 +584,12 @@ test('A-004: coordinator refusal and lost acknowledgement have distinct retry ru
 test('A-002.3: quota only reassigns the failed sibling, for each restart boundary and source of quota evidence', async (t) => {
   const { workers } = JSON.parse((await import('node:fs')).readFileSync(new URL('./models.example.json', import.meta.url)));
   for (const restarts of [0, 1, 2, 3]) for (const source of ['report', 'detail', 'flag']) {
-    const f = setup(t, { workers });
+    const f = setup(t, { workers }, new QuotaExecutor());
     const [front, sibling, downstream] = f.store.create(serializedPlan(groupPlan)).childIds;
     await f.tick();
     if (restarts & 1) f.restart();
     const first = f.store.get(front), peer = f.store.get(sibling);
-    const inspect = f.executor.inspect.bind(f.executor);
-    f.executor.inspect = async (run) => {
-      if (run.sessionId !== first.run.sessionId) return inspect(run);
-      return { state: 'exited', quota: source === 'flag', detail: source === 'detail' ? 'quota exceeded' : undefined,
-        report: source === 'report' ? { taskId: front, version: 1, attempt: 1, outcome: 'failed', summary: 'quota exceeded' } : undefined };
-    };
+    f.executor.refuseBeforeStart(first, { source, state: 'exited' });
     await f.tick();
     if (restarts & 2) f.restart();
     await f.tick();
@@ -579,7 +608,7 @@ test('A-002.3: quota only reassigns the failed sibling, for each restart boundar
 
 test('a grouped task fences acceptance, keeps a sibling running during quota failover and waits for dependencies', async (t) => {
   const { workers: configured } = JSON.parse((await import('node:fs')).readFileSync(new URL('./models.example.json', import.meta.url)));
-  const f = setup(t, { workers: configured });
+  const f = setup(t, { workers: configured }, new QuotaExecutor());
   const group = f.store.create(serializedPlan(groupPlan));
   const [front, python, final] = group.childIds;
   await f.tick();
@@ -590,9 +619,7 @@ test('a grouped task fences acceptance, keeps a sibling running during quota fai
   assert.equal(sibling.effort, 'low');
   assert.notEqual(first.worktreeId, sibling.worktreeId);
   assert.equal(f.store.get(final).attempt, 0);
-  const failed = f.executor.sessions.get(first.run.sessionId);
-  failed.state = 'idle';
-  failed.report = { taskId: front, version: 1, attempt: 1, outcome: 'failed', summary: 'Quota exceeded' };
+  f.executor.refuseBeforeStart(first, { summary: 'Quota exceeded' });
   await f.tick();
   const fallback = f.store.get(front);
   assert.equal(fallback.workerId, 'sol-implement');
@@ -719,4 +746,51 @@ test('budget routes visual work to an affordable worker without changing its cri
   assert.equal(fixture.store.get(task.id).workerId, 'sol');
   assert.deepEqual(fixture.store.get(task.id).acceptance, task.acceptance);
   assert.equal(fixture.store.history(task.id).find(({ kind }) => kind === 'budget_blocked').payload.workerId, 'gemini');
+});
+
+// The same legacy receipt can follow zero or one external writes. The queue
+// cannot see this file, so counting events alone would miss a replay.
+function* legacyQuotaScenarios() {
+  for (const source of ['report', 'detail']) {
+    for (const state of ['idle', 'exited']) {
+      for (const veto of [false, true]) {
+        for (const written of [true, false]) {
+          for (const restarts of [0, 1, 2, 3]) yield { source, state, veto, written, restarts };
+        }
+      }
+    }
+  }
+}
+
+test('ambiguous legacy quota never repeats an external write across restart boundaries', async t => {
+  const { workers } = JSON.parse(readFileSync(new URL('./models.example.json', import.meta.url)));
+  for (const { source, state, veto, written, restarts } of legacyQuotaScenarios()) {
+    const scenario = JSON.stringify({ source, state, veto, written, restarts });
+    const f = setup(t, { workers });
+    const sink = join(f.directory, 'external-writes.txt');
+    writeFileSync(sink, '');
+    const launch = f.executor.launch.bind(f.executor);
+    f.executor.launch = async args => {
+      if (written || args.attempt > 1) appendFileSync(sink, 'x');
+      return launch(args);
+    };
+    const { id } = f.store.create('修改前端 CSS，让移动端布局与截图一致');
+    await f.tick();
+    const first = f.store.get(id);
+    assert.equal(first.workerId, 'gemini-frontend', scenario);
+    const report = { taskId: id, version: first.version, attempt: first.attempt, outcome: 'failed', summary: 'quota exceeded' };
+    const observation = { state, ...(veto && { quota: false }),
+      ...(source === 'report' ? { report } : { detail: report.summary }) };
+    f.executor.inspect = async run => run.sessionId === first.run.sessionId ? observation : { state: 'running' };
+    if (restarts & 1) f.restart();
+    await f.tick();
+    if (restarts & 2) f.restart();
+    await f.tick();
+    assert.equal(readFileSync(sink, 'utf8'), written ? 'x' : '', scenario);
+    assert.equal(f.executor.launches.length, 1, scenario);
+    assert.equal(f.store.get(id).state, 'needs_input', scenario);
+    assert.equal(f.store.history(id, 5, 'worker_reassign').length, 0, scenario);
+    assert.equal(f.store.history(id, 5, 'worker_report').length, source === 'report' ? 1 : 0, scenario);
+    assert.equal(f.store.quotaPaused('gemini'), false, scenario);
+  }
 });
