@@ -1,5 +1,9 @@
 const marker = /(?:^|\r?\n)SUPER_AGENT_REPORT[ \t]*(?:\r?\n|(?=\{))/g;
 
+export function hasReportMarker(text) {
+  return typeof text === 'string' && text.search(marker) !== -1;
+}
+
 export function taskQuestion(task) {
   const report = task.evidence;
   if (task.state !== 'needs_input' || task.run || task.launchUncertain || task.lateReport ||

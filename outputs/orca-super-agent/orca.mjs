@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { workerMarker } from './dsh-continuity.mjs';
 import { isProviderRejection, isQuotaError, isStandaloneQuota } from './quota.mjs';
-import { parseWorkerReport } from './worker-report.mjs';
+import { hasReportMarker, parseWorkerReport } from './worker-report.mjs';
 
 function quotaFromError(error) {
   return [error, error?.kind, error?.code, error?.message].some(isQuotaError);
@@ -85,10 +85,14 @@ function decodeJson(value) {
   try { return JSON.parse(value); } catch { return undefined; }
 }
 
-function matchingReport(entries, run) {
-  const lastReply = (Array.isArray(entries) ? entries : []).findLast(
+function lastAssistantReply(entries) {
+  return (Array.isArray(entries) ? entries : []).findLast(
     (entry) => entry.kind === 'message' && entry.role === 'assistant' && typeof entry.text === 'string' && entry.text.trim(),
   );
+}
+
+function matchingReport(entries, run) {
+  const lastReply = lastAssistantReply(entries);
   if (lastReply && !lastReply.shortened) return parseWorkerReport(lastReply.text, run);
 }
 
@@ -681,6 +685,16 @@ export class Orca {
           (read.state === 'done' || (read.state == null && (settled || run.dispatchId || places?.length))) &&
           last?.kind === 'error' && !last.shortened && isProviderRejection(last.text)) {
         return { state: 'idle', sessionId: address, providerRejected: true };
+      }
+      if (!run.kind && (settled || read?.state === 'done')) {
+        // The legacy adapter must preserve evidence of a rejected envelope. Losing it
+        // would let both the no-report and provider-quota paths repeat the write.
+        if (hasReportMarker(lastAssistantReply(read?.entries)?.text)) {
+          return { state: 'idle', sessionId: address, invalidReport: true };
+        }
+        if (last?.role === 'assistant' && !last.shortened && isStandaloneQuota(last.text) && !quotaFromError(read?.error)) {
+          return { state: 'idle', sessionId: address, detail: last.text };
+        }
       }
       const quota = (run.kind !== 'chat' || !run.dispatchId || sessionAddress(read?.orcaSessionId) === address) &&
         (quotaFromError(read?.error) || quotaFromTranscript(read?.entries));

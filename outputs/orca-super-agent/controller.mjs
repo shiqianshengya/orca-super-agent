@@ -1475,9 +1475,10 @@ export class Controller {
     // A legacy failure can quote the product under test after a successful write.
     // Only structured quota signals authorize replay. A negative flag vetoes a conflicting one.
     const legacy = !task.run.kind;
-    const denied = legacy && (observed.quota === false || (report && observed.report.quota === false));
+    const invalidReport = !report && (observed.invalidReport === true || observed.report != null);
+    const denied = legacy && (observed.quota === false || observed.report?.quota === false);
     const signaled = observed.quota === true || report?.quota === true;
-    const quota = !rejected && !denied && signaled;
+    const quota = signaled && !rejected && !denied && !(legacy && invalidReport);
     const bareFailure = legacy && (observed.report
       ? report?.outcome === 'failed' && !report.files.length && !report.checks.length &&
         !report.question && !report.collaboration && isStandaloneQuota(report.summary)
@@ -1542,7 +1543,7 @@ export class Controller {
       current.stopAttempted = false;
       store.settleDispatch(current,quota ? 'quota' : report?.outcome ?? 'unconfirmed',observed.usage);
       recordReport(store, current, report, task.run.dispatchId, { quota });
-      if (!quota && !rejected && (bareFailure || (denied && signaled)) && current.version === task.runVersion) {
+      if (!quota && !invalidReport && !rejected && current.version === task.runVersion && (bareFailure || (denied && signaled))) {
         current.state = 'needs_input';
         current.retryPhase = null;
         current.detail = '旧执行器的额度信息无法确认来源。请核对本轮报告和工作区已有改动，再决定是否继续。';
@@ -1560,7 +1561,7 @@ export class Controller {
         Object.assign(current,{state:'needs_input',healing:true,detail:'已保存失败现场，正在隔离复现。'});
         return;
       }
-      if (!report && !quota && current.version === task.runVersion && (observed.invalidReport || observed.report)) {
+      if (invalidReport && !quota && current.version === task.runVersion) {
         current.state = 'needs_input';
         current.detail = 'Worker 已退出，报告缺失、格式无效或轮次不符。请核对原报告和工作区，避免重复执行。';
         store.event(task.id, 'invalid_worker_report', { version: task.runVersion, attempt: task.attempt, workerId: task.workerId });

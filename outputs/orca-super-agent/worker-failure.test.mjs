@@ -488,6 +488,45 @@ test('legacy quota replay requires a positive flag and no veto, even after reope
   }
 });
 
+test('invalid legacy envelopes block both quota and missing-report replays', async t => {
+  const run = { taskId: 'A-001', version: 1, attempt: 1, sessionId: 'orca_session_id:fixture' };
+  const bad = { ...run, outcome: 'invalid', summary: 'quota exceeded', quota: false };
+  const inspect = (text, error) => new Orca(config, { execute: fakeCli(([, command]) => command === 'show'
+    ? { places: [{ state: 'idle' }] }
+    : { state: 'done', orcaSessionId: run.sessionId, entries: [{ kind: 'message', role: 'assistant', text }], error }) }).inspect(run);
+  const transport = { code: 'insufficient_quota' };
+  const text = 'SUPER_AGENT_REPORT\n' + JSON.stringify(bad);
+  const invalid = await inspect(text, transport);
+  assert.equal(invalid.invalidReport, true);
+  assert.equal((await inspect(text)).invalidReport, true);
+  assert.equal((await inspect('quota exceeded')).detail, 'quota exceeded');
+  assert.equal((await inspect('', transport)).quota, true);
+  for (const observation of [invalid, { report: bad }, { report: bad, invalidReport: true }, { invalidReport: true },
+    { report: { ...bad, quota: undefined } }, { report: { ...bad, outcome: 'failed', attempt: '1' } }]) {
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const { id } = db.create('Apply a single update');
+    assert.equal(id, run.taskId);
+    const workers = ['first', 'backup'].map(id => ({ id, agent: 'codex', family: id, roles: ['any'] }));
+    const settings = { dataDir: queue.dataDir, workers, maxParallel: 1, maxAttempts: 8 };
+    const task = db.change(id, { state: 'running', phase: 'implement', run, runVersion: 1, attempt: 1,
+      workerId: 'first', worktreeId: 'fixture', worktreePath: queue.dataDir });
+    const writes = join(queue.dataDir, 'writes.txt');
+    writeFileSync(writes, 'x');
+    const executor = { inspect: async () => ({ state: 'exited', quota: true, ...observation }),
+      launch: async () => appendFileSync(writes, 'x') };
+    await new Controller(settings, db, executor).observe(task);
+    const reopened = queue.restart();
+    await runTick(settings, reopened, executor);
+    assertFields(reopened.get(id), { state: 'needs_input', attempt: 1 });
+    assert.equal(reopened.quotaPaused('first'), false);
+    assert.equal(reopened.history(id, 5, 'invalid_worker_report').length, 1);
+    assert.equal(reopened.history(id, 5, 'worker_report').length, 0);
+    assert.equal(reopened.history(id, 5, 'worker_reassign').length, 0);
+    assert.equal(readFileSync(writes, 'utf8'), 'x');
+  }
+});
+
 test('a session limit is a quota signal on a bound provider status only', async () => {
   const run = supervisedRun();
   const text = 'Codex hit its session limit.';
