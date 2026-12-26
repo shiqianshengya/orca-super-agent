@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$ProjectPath,
     [string]$BotName,
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'OrcaSuperAgent'),
@@ -8,6 +8,7 @@ param(
     [switch]$ConfigureGitHub,
     [switch]$ChooseProject,
     [switch]$VerifyBundle,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$TrustedManifestSHA256,
     [switch]$PrepareOnly,
     [switch]$NoStartup,
     [switch]$ApprovePlugin
@@ -16,9 +17,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+$verification = @{}
+if ($PSBoundParameters.ContainsKey('TrustedManifestSHA256')) { $verification.TrustedManifestSHA256 = $TrustedManifestSHA256 }
+$release = & (Join-Path $PSScriptRoot 'Verify-Release.ps1') -Root $PSScriptRoot -Bundle @verification
 . (Join-Path $PSScriptRoot 'bootstrap-deps.ps1')
 . (Join-Path $PSScriptRoot 'setup-dispatcher.ps1')
-$release = & (Join-Path $PSScriptRoot 'Verify-Release.ps1') -Root $PSScriptRoot
 
 function Write-Utf8([string]$Path, [string]$Value) {
     [IO.File]::WriteAllText($Path, $Value, $utf8)
@@ -135,7 +138,12 @@ $bridge = Join-Path $agentDir 'approval-panel-api.mjs'
 $panelDir = Join-Path $root 'orca-approval-card'
 $panelSrc = Join-Path $panelDir 'src'
 New-Item -ItemType Directory -Path $root,$agentDir,$panelDir,$panelSrc -Force | Out-Null
-Copy-Item -Path (Join-Path $PSScriptRoot 'orca-super-agent\*') -Destination $agentDir -Force
+$inventory = Read-Json (Join-Path $PSScriptRoot 'bundle-manifest.json')
+foreach ($entry in $inventory.files) {
+    if ($entry.path -cmatch '^orca-super-agent/([a-z0-9.-]+\.(mjs|json)|README\.md)$') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $entry.path) -Destination $agentDir -Force
+    }
+}
 $manifest = Read-Json (Join-Path $PSScriptRoot 'orca-approval-card\orca-plugin.json')
 if ($instance) {
     $label = Split-Path -Leaf $project
@@ -147,7 +155,7 @@ Write-Utf8 (Join-Path $panelDir 'orca-plugin.json') ($manifest | ConvertTo-Json 
 foreach ($file in @('review.tsx', 'worker.mjs')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "orca-approval-card\src\$file") -Destination $panelSrc -Force
 }
-foreach ($file in 'run-queue.ps1','setup-dispatcher.ps1','dispatcher.md','Verify-Release.ps1','bundle-manifest.json') {
+foreach ($file in 'run-queue.ps1','setup-dispatcher.ps1','dispatcher.md','Verify-Release.ps1','configure-continuity.mjs','bundle-manifest.json') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $root -Force
 }
 

@@ -1,4 +1,4 @@
-function Read-BundledDependencies {
+﻿function Read-BundledDependencies {
     $vendor = Join-Path $PSScriptRoot 'vendor'
     $index = Join-Path $vendor 'packages.json'
     if (!(Test-Path -LiteralPath $index -PathType Leaf)) {

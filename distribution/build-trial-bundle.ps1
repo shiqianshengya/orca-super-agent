@@ -6,7 +6,11 @@ param(
     [Parameter(ParameterSetName = 'Build')]
     [string]$OutputPath,
     [Parameter(ParameterSetName = 'Verify', Mandatory = $true)]
-    [string]$VerifyPath
+    [string]$VerifyPath,
+    [Parameter(ParameterSetName = 'Verify')]
+    [switch]$CompareSource,
+    [Parameter(ParameterSetName = 'Verify')]
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSHA256
 )
 
 Set-StrictMode -Version Latest
@@ -34,7 +38,7 @@ function Get-TextEntry($Entry) {
 function Get-RuntimePaths($Paths) {
     return @($Paths | Where-Object {
         $_ -match '^orca-super-agent/.+\.(mjs|json)$' -or $_ -match '^orca-approval-card/src/.+\.(mjs|tsx)$' -or
-        $_ -in 'run-queue.ps1','setup-dispatcher.ps1','dispatcher.md','Verify-Release.ps1'
+        $_ -in 'run-queue.ps1','setup-dispatcher.ps1','dispatcher.md','Verify-Release.ps1','configure-continuity.mjs'
     })
 }
 
@@ -93,22 +97,26 @@ function Test-TrialArchive([string]$Path) {
 
 if ($PSCmdlet.ParameterSetName -eq 'Verify') {
     $path = (Resolve-Path -LiteralPath $VerifyPath).Path
+    $digest = (Get-FileHash -LiteralPath $path).Hash
+    if ($PSBoundParameters.ContainsKey('ExpectedSHA256') -and $digest -ne $ExpectedSHA256) { throw 'Unexpected ZIP digest.' }
     $verified = Test-TrialArchive $path
-    [pscustomobject]@{ Path = $path; Version = $verified.version; Files = $verified.files.Count; SHA256 = (Get-FileHash -LiteralPath $path).Hash }
-    return
+    $result = [pscustomobject]@{ Path = $path; Version = $verified.version; Files = $verified.files.Count; SHA256 = $digest; SourceCompared = $false }
+    if (!$CompareSource) { return $result }
 }
 
-if (!$OutputPath) { $OutputPath = Join-Path $workspace "outputs/Orca-SuperAgent-Windows-x64-$Version.zip" }
-$output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
-if ([IO.Path]::GetExtension($output) -ine '.zip' -or !(Test-Path -LiteralPath (Split-Path -Parent $output) -PathType Container)) {
-    throw 'OutputPath must be a ZIP in an existing directory.'
+if (!$VerifyPath -and !$OutputPath) { $OutputPath = Join-Path $workspace "outputs/Orca-SuperAgent-Windows-x64-$Version.zip" }
+if (!$VerifyPath) {
+    $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+    if ([IO.Path]::GetExtension($output) -ine '.zip' -or !(Test-Path -LiteralPath (Split-Path -Parent $output) -PathType Container)) {
+        throw 'OutputPath must be a ZIP in an existing directory.'
+    }
+    if (Test-Path -LiteralPath $output) { throw "Release already exists. Choose a new version or output path: $output" }
+    $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
-if (Test-Path -LiteralPath $output) { throw "Release already exists. Choose a new version or output path: $output" }
-$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
 # Deliberately omit machine-generated local.mjs, local profiles, credentials, databases, and tests.
 $files = [ordered]@{}
-foreach ($file in 'Install.cmd', 'install.ps1', 'bootstrap-deps.ps1', 'run-queue.ps1', 'setup-dispatcher.ps1', 'dispatcher.md', 'Verify-Release.ps1', 'README.md', 'PILOT.md') {
+foreach ($file in 'Install.cmd', 'install.ps1', 'bootstrap-deps.ps1', 'run-queue.ps1', 'setup-dispatcher.ps1', 'dispatcher.md', 'Verify-Release.ps1', 'configure-continuity.mjs', 'README.md', 'PILOT.md') {
     $files.Add($file, "distribution/$file")
 }
 foreach ($file in 'agent.mjs', 'action-policy.mjs', 'approval-panel-api.mjs', 'approvals.mjs', 'codex.mjs', 'collaboration.mjs',
@@ -138,6 +146,24 @@ foreach ($key in 'orca', 'git', 'node', 'gh') {
     $files.Add("vendor/$($package.file)", "work/offline-vendor/$($package.file)")
     $actual = Get-FileHash -LiteralPath (Join-Path $workspace $files["vendor/$($package.file)"]) -Algorithm SHA256
     if ($actual.Hash -ine $package.sha256) { throw "Unexpected source installer hash: $($package.file)" }
+}
+
+if ($CompareSource) {
+    if ($verified.schemaVersion -ne 2 -or $verified.files.Count -ne $files.Count) { throw 'Unexpected archive inventory.' }
+    foreach ($entry in $verified.files) {
+        if ($entry.path -cnotin $files.Keys) { throw "Unexpected source path: $($entry.path)" }
+        $source = Join-Path $workspace $files[$entry.path]
+        if ($entry.path.EndsWith('.ps1')) {
+            $encoding = [Text.UTF8Encoding]::new($true)
+            $bytes = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes([IO.File]::ReadAllText($source, $utf8)))
+            $stream = [IO.MemoryStream]::new($bytes, $false)
+            try { $hash = Get-Hash $stream } finally { $stream.Dispose() }
+        } else { $hash = (Get-FileHash -LiteralPath $source).Hash }
+        if ($entry.sha256 -ine $hash) { throw "Archive differs from source: $($entry.path)" }
+    }
+    if ($digest -ne (Get-FileHash -LiteralPath $path).Hash) { throw 'Archive changed during verification.' }
+    $result.SourceCompared = $true
+    return $result
 }
 
 $temporary = "$output.$([Guid]::NewGuid().ToString('N')).tmp"

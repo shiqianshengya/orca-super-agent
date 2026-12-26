@@ -1,4 +1,4 @@
-function Invoke-Orca([string[]]$ArgumentList, [switch]$AllowFailure) {
+﻿function Invoke-Orca([string[]]$ArgumentList, [switch]$AllowFailure) {
     # Preserve the nested command quotes used by `bot tools add` in PowerShell 5.1.
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo.FileName = $OrcaPath

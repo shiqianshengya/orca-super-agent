@@ -23,3 +23,9 @@ GitHub 是可选项。需要时运行 `Install.cmd -ConfigureGitHub`，或使用
 各官方安装文件保持原样。版本、SHA-256、发布页和上游源码地址记录在 `vendor/packages.json`。
 
 所有人使用同一版安装包。安装会逐个校验共享运行文件。已安装目录的 `Verify-Release.ps1` 会显示本机版本、运行文件数量及发布清单指纹，方便两台电脑对照。项目配置、账号授权和任务数据由每台电脑分别维护。
+
+安装目录包含可选的 `configure-continuity.mjs`。在使用同一个 DSH 配置的所有队列都空闲后，核对模型和代理支持的请求参数，再执行下述命令，列全该配置关联的项目路径。该工具备份并更新指定 ACP 配置中的 Flash 输出请求值 393216、上下文窗口 1048576 和续作插件路径。实际可用上限取决于服务端。
+
+```powershell
+node .\configure-continuity.mjs $acpProfile .\orca-super-agent\dsh-continuity.mjs $projectJson
+```
