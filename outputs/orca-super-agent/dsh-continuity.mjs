@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseWorkerReport } from './worker-report.mjs';
-import { budgetQuote, normalizeBudget } from './quota.mjs';
+import { budgetQuote, isProviderRejection, normalizeBudget } from './quota.mjs';
 
 export const name = 'orca-continuity';
 export const inject = ['tokenMeter', 'sessions'];
@@ -140,9 +140,58 @@ function workerEffort(files, binding, cwd) {
   }
 }
 
-// The dispatch and its budget share a transaction. Persist the DSH inbox before
-// committing the reservation. A restored inbox can finish a torn transaction,
-// but only a single pre-step can claim the model request.
+function continuationMessage(id, source) {
+  const { binding, slot, step, checkpoint } = source;
+  const plan = slot === 2
+    ? '连续截断，重新规划。只选一个未完成的验收项核查，优先整理已有证据。其余缺项逐条登记，不得降低验收标准。'
+    : '核对已有成果和验收证据，只完成缺项。';
+  const text = `任务 ${binding.id} v${source.version} 第 ${source.attempt} 轮达到输出限制。沿用本轮与原工作区。断点在步骤 ${step}，收到 ${checkpoint.tools} 个工具结果，其中 ${checkpoint.errors} 个报错。${plan}禁止重复执行已做的操作。请简洁收尾，按原格式提交 SUPER_AGENT_REPORT。证据不足时如实报告 blocked。`;
+  return { id, role: 'user', source, content: [{ type: 'text', text }] };
+}
+
+function isResume(message) {
+  return message.source.kind === 'user' && message.content.length === 1 &&
+    /^(?:继续|continue)$/i.test(message.content[0].text?.trim());
+}
+
+function checkpointKey(sessionId, turn, step) {
+  return 'continuation-pending:' + JSON.stringify([sessionId, turn, step]);
+}
+
+// A new ACP process can find an interrupted delivery even if the inbox was
+// consumed before pre-step. Only the exact last truncated response is eligible.
+function interruptedMessage(files, session) {
+  if (!session.id || !session.surface.nodes.length) return;
+  // The request may have left the process before any response arrived. In
+  // that case the last visible input owns the claim. Skip runtime annotations
+  // and the host's optional resume prompt.
+  let last;
+  for (let i = session.surface.nodes.length - 1; i >= 0; i--) {
+    last = session.eventAt(session.surface.nodes[i]);
+    if (last.type !== 'user/message') break;
+    if (last.data.source.kind === name) return last.data;
+    if (last.data.source.kind !== 'runtime-context' && !isResume(last.data)) return;
+  }
+  if (last.type !== 'assistant/message' || last.data.stream?.at(-1)?.chunk?.reason?.kind !== 'max-tokens') return;
+  const key = checkpointKey(session.id, last.data.turn, last.data.step);
+  for (const file of files) {
+    let db;
+    try {
+      const config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      db = new DatabaseSync(resolve(dirname(file), config.dataDir, 'tasks.sqlite'), { readOnly: true });
+      const row = db.prepare("SELECT payload FROM events WHERE dedupe=? AND kind='worker_continuation_pending'").get(key);
+      if (row) {
+        const { messageId, source } = JSON.parse(row.payload);
+        return continuationMessage(messageId, source);
+      }
+    } catch {
+      // Another configured queue may be offline.
+    } finally { db?.close(); }
+  }
+}
+
+// Record an uncharged intent first. A durable inbox and a single pre-step
+// admission can each be recovered, but an admitted request is never replayed.
 async function continuation(file, ctx, agent, source, signal, reply, restoredId) {
   const config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   const database = resolve(dirname(file), config.dataDir, 'tasks.sqlite');
@@ -155,7 +204,7 @@ async function continuation(file, ctx, agent, source, signal, reply, restoredId)
     const active = activeWorker(db, config, binding, agent.session.header.cwd);
     if (!active || signal.aborted) return false;
     const { task, worker } = active;
-    if (signal.aborted || (restoredId && source.sessionId && source.sessionId !== agent.session.id)) return false;
+    if (!agent.session.id || source.sessionId !== agent.session.id) return false;
     if (reply && parseWorkerReport(reply, task.run)) return false;
     const base = `continuation:${task.launchToken}:`;
     const dedupe = base + slot;
@@ -165,11 +214,18 @@ async function continuation(file, ctx, agent, source, signal, reply, restoredId)
       const priorStep = JSON.parse(previous.payload);
       if (priorStep.turn > turn || (priorStep.turn === turn && priorStep.step >= step)) return false;
     }
-    const prior = db.prepare('SELECT payload FROM events WHERE dedupe=?').get(dedupe);
-    const messageId = restoredId ?? randomUUID();
+    const lookup = key => db.prepare('SELECT payload FROM events WHERE dedupe=?').get(key);
+    const intentKey = checkpointKey(agent.session.id, turn, step);
+    const intent = lookup(intentKey);
+    const pending = intent && JSON.parse(intent.payload);
+    if (pending && (pending.source.binding.marker !== binding.marker || pending.slot !== slot ||
+        pending.workerId !== task.workerId || pending.worktreeId !== task.worktreeId || pending.phase !== task.phase ||
+        pending.dispatchId !== task.run.dispatchId || (restoredId && restoredId !== pending.messageId))) return false;
+    const messageId = restoredId ?? pending?.messageId ?? randomUUID();
     const event = db.prepare('INSERT INTO events(task_id,kind,at,payload,dedupe) VALUES(?,?,?,?,?) ON CONFLICT(dedupe) DO NOTHING');
     const at = new Date().toISOString();
-    const fact = { version: task.version, attempt: task.attempt, phase: task.phase, workerId: worker.id, turn, step, slot, messageId, checkpoint };
+    const fact = { version: task.version, attempt: task.attempt, phase: task.phase, workerId: worker.id,
+      worktreeId: task.worktreeId, dispatchId: task.run.dispatchId, turn, step, slot, messageId, checkpoint };
     const add = (kind, key, payload = fact) => event.run(task.id, kind, at, JSON.stringify(payload), key).changes;
     const stop = reason => {
       add('worker_output_limit', base + 'stop', { ...fact, reason });
@@ -177,25 +233,42 @@ async function continuation(file, ctx, agent, source, signal, reply, restoredId)
       return false;
     };
     if (slot === 3) return stop('exhausted');
-    if (db.prepare('SELECT 1 FROM events WHERE dedupe=?').get(base + 'stop')) return false;
+    if (lookup(base + 'stop') || lookup(dedupe + ':started')) return false;
+    const prior = lookup(dedupe);
+    if (restoredId && !pending && !prior) return false;
     if (prior) {
       if (!restoredId || JSON.parse(prior.payload).messageId !== restoredId) return false;
     } else {
+      if (!restoredId && !intent) {
+        source = { ...source, version: task.version, attempt: task.attempt };
+        add('worker_continuation_pending', intentKey, { ...fact, reservation: dedupe, source });
+        db.exec('COMMIT; BEGIN IMMEDIATE');
+        const current = activeWorker(db, config, binding, agent.session.header.cwd);
+        if (!current || current.task.run.dispatchId !== fact.dispatchId || current.task.phase !== fact.phase ||
+            current.task.worktreeId !== fact.worktreeId || current.task.workerId !== fact.workerId ||
+            signal.aborted || lookup(base + 'stop')) return false;
+      }
       const quote = budgetQuote({ statement: sql => db.prepare(sql) }, normalizeBudget(config.modelBudget),
-        task.id, worker, task.effort, new Date(), task.phase);
+        task.id, worker, task.run.effectiveEffort ?? task.effort, new Date(), task.phase);
       if (quote?.blocked) return stop('budget');
+      db.exec('SAVEPOINT reservation');
       if (!add('worker_continuation', dedupe)) return false;
       if (quote) add('budget_reserved', dedupe + ':budget', { ...quote, ...fact });
     }
     if (restoredId) {
       if (!add('worker_continuation_started', dedupe + ':started')) return false;
     } else {
-      const plan = slot === 2
-        ? '连续截断，重新规划。只选一个未完成的验收项核查，优先整理已有证据。其余缺项逐条登记，不得降低验收标准。'
-        : '核对已有成果和验收证据，只完成缺项。';
-      const text = `任务 ${task.id} v${task.version} 第 ${task.attempt} 轮达到输出限制。沿用本轮与原工作区。断点在步骤 ${step}，收到 ${checkpoint.tools} 个工具结果，其中 ${checkpoint.errors} 个报错。${plan}禁止重复执行已做的操作。请简洁收尾，按原格式提交 SUPER_AGENT_REPORT。证据不足时如实报告 blocked。`;
-      agent.inject({ id: messageId, role: 'user', source, content: [{ type: 'text', text }] });
-      await ctx.sessions.flush(agent.session);
+      let persisted = false;
+      try {
+        agent.inject(continuationMessage(messageId, pending?.source ?? source));
+        persisted = await ctx.sessions.flush(agent.session);
+      } catch {
+        ctx.logger.warn('Orca could not flush the continuation inbox.');
+      }
+      if (persisted !== true || signal.aborted) {
+        db.exec('ROLLBACK TO reservation');
+        return stop(signal.aborted ? 'cancelled' : 'persistence');
+      }
     }
     if (signal.aborted) return false;
     db.exec('COMMIT');
@@ -208,6 +281,11 @@ const pendingWrites = new Set();
 
 export function apply(ctx, config = {}) {
   const states = new WeakMap();
+  // A gateway can wrap a policy refusal in HTTP 500. End the retry waterfall
+  // and let the agent propagate the original failure unchanged.
+  ctx.on('agent/request-error', async ({ failure }, next) => {
+    if (!isProviderRejection(failure?.message)) return next();
+  }, true);
   async function admit(agent, source, signal, reply, restoredId) {
     for (const file of config.projects ?? []) {
       const key = file + source.binding.marker;
@@ -233,10 +311,13 @@ export function apply(ctx, config = {}) {
     } else if (messages.some(message => message.source?.kind === 'user')) {
       state.binding = undefined;
     }
-    const pending = messages.find(message => message.source?.kind === name);
+    const queued = messages.find(message => message.source?.kind === name);
+    const steering = messages.filter(message => message.source?.kind === 'user');
+    const resume = steering.length === 1 && isResume(steering[0]);
+    const pending = queued ?? (resume && interruptedMessage(config.projects ?? [], agent.session));
+    let decision;
     if (pending) {
-      const steering = messages.filter(message => message.source?.kind === 'user');
-      if (steering.some(message => message.content.length !== 1 || !/^(?:继续|continue)$/i.test(message.content[0].text?.trim()))) {
+      if (steering.length && !resume) {
         // A human takeover wins. Keep the actual user message in this step.
         state.binding = undefined;
         projectInbox(agent.session, ctx.tokenMeter, state);
@@ -244,7 +325,11 @@ export function apply(ctx, config = {}) {
         if (decision.kind !== 'enter') return decision;
         return { ...decision, messages: decision.messages.filter(message => message.source?.kind !== name) };
       }
-      if (!pending.id || !await admit(agent, pending.source, signal, '', pending.id)) return { kind: 'reject' };
+      decision = await next();
+      if (decision.kind !== 'enter') return decision;
+      if (queued && !decision.messages.some(message => message.id === queued.id)) return { kind: 'reject' };
+      if (!pending.id || signal.aborted || !await admit(agent, pending.source, signal, '', pending.id)) return { kind: 'reject' };
+      if (!queued) decision = { ...decision, messages: [pending, ...decision.messages] };
       state.binding = pending.source.binding;
       state.slot = pending.source.slot ?? 1;
       state.lastBudget = pending.source.checkpoint?.output;
@@ -254,7 +339,7 @@ export function apply(ctx, config = {}) {
     }
     states.set(agent, state);
     projectInbox(agent.session, ctx.tokenMeter, state);
-    return next();
+    return decision ?? next();
   }, true);
   ctx.on('agent/request', async ({ agent, turn }, next) => {
     const request = await next();
@@ -281,6 +366,13 @@ export function apply(ctx, config = {}) {
         last.data.message.content.some(part => part.type === 'tool-call')) return;
     const reply = last.data.message.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
     const checkpoint = { tools: state.tools, errors: state.errors, output: state.lastBudget ?? null, ceiling: state.ceiling ?? 393216 };
+    // Persist the truncated response as the recovery anchor before touching the queue.
+    try {
+      if (await ctx.sessions.flush(session) !== true || signal.aborted) return;
+    } catch {
+      ctx.logger.warn('Orca could not persist the truncated response.');
+      return;
+    }
     await admit(agent, { kind: name, binding: state.binding, turn, step: last.data.step,
       slot: state.slot + 1, sessionId: session.id, checkpoint }, signal, reply);
   });

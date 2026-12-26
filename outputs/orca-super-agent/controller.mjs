@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { decide, hasVerification, nextQuotaRetry, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
-import { budgetQuote, normalizeBudget, isQuotaError, providerFor, providerUsage } from './quota.mjs';
+import { budgetQuote, normalizeBudget, isQuotaError, isStandaloneQuota, providerFor, providerUsage } from './quota.mjs';
 import { evaluateActionPolicy } from './action-policy.mjs';
 import { effortFor, independentChecks, inferTaskPlan, parseTaskPlan, teamSize } from './task-plan.mjs';
 import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } from './approvals.mjs';
@@ -52,6 +52,12 @@ export function controllerAlive(status) {
 
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+// Pin cancellation to the original receipt, including transport-specific handles.
+function cancellationKey(task) {
+  return digest([task.id, task.version, task.runVersion, task.attempt, task.workerId,
+    task.launchToken, task.worktreeId, task.worktreePath, task.run]);
+}
+
 function attachRun(task, run, recovered = false) {
   const expected = { taskId: task.id, version: task.runVersion, attempt: task.attempt, workerId: task.workerId,
     launchToken: task.launchToken, worktreeId: task.worktreeId };
@@ -65,6 +71,7 @@ function attachRun(task, run, recovered = false) {
   task.run = run;
   task.worktreeId = run.worktreeId ?? task.worktreeId;
   task.worktreePath = run.worktreePath ?? task.worktreePath;
+  if (task.state === 'cancel_pending') task.cancelTarget = cancellationKey(task);
   task.updatedRunAt = now();
 }
 
@@ -659,6 +666,7 @@ export class Store {
           task.launchUncertain || (task.state === 'attention' && task.launchUncertain !== false));
         task.state = couldBeRunning ? 'cancel_pending' : 'cancelled';
         if (!couldBeRunning) task.run = null;
+        else if (task.run) task.cancelTarget = cancellationKey(task);
         this.put(task, 'cancel_requested');
       }
       if (root.childIds) {
@@ -824,7 +832,7 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
   const instructions = task.instructions.slice(-3).map(({ version, text }) => `v${version} ${text.slice(0, 3000)}`).join('\n');
   const answers = task.answers?.slice(-2).map(({ questionId, question, text }) =>
     `${questionId} ${JSON.stringify({ question: question.slice(0, 500), answer: text })}`).join('\n');
-  return [
+  const sections = [
     `你是本地项目任务 ${task.id} 的 Worker。任务版本 ${task.version}，执行轮次 ${task.attempt}。`,
     `用户目标：${task.goal.slice(0, 8000)}`,
     ...(task.nodeProof?.version===task.version ? ['远端只读清单，须独立核验，不能替代验收。',JSON.stringify(task.nodeProof)] : []),
@@ -866,12 +874,17 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
       files: ['相关文件相对路径'], question: '',
     }),
     '如果没运行验证，checks 留空；实际失败写 failed；需要决策写 blocked 和 question。不要猜测验证结果。',
-  ].join('\n\n');
+  ];
+  const prompt = sections.join('\n\n');
+  if (!handoff.checkpoint) return prompt;
+  const hint = '上轮输出断点仅用于定位进度，逐项核对原始证据后再继续。' + JSON.stringify(handoff.checkpoint);
+  if (prompt.length + hint.length + 2 > 24_000) return prompt;
+  sections.splice(sections.indexOf(evidence), 0, hint);
+  return sections.join('\n\n');
 }
 
 function normalizeReport(report, task) {
-  if (!matchesWorkerReport(report, { taskId: task.id, version: task.runVersion, attempt: task.attempt }) ||
-      (report.question != null && typeof report.question !== 'string')) return null;
+  if (!matchesWorkerReport(report, { taskId: task.id, version: task.runVersion, attempt: task.attempt })) return null;
   // Both transports bound the envelope. Truncating before verification can hide a later failure.
   const checks = Array.isArray(report.checks) ? report.checks.map((check) => ({
     criterionId: typeof check?.criterionId === 'string' ? check.criterionId.slice(0, 12).toUpperCase() : undefined,
@@ -1362,26 +1375,77 @@ export class Controller {
     return false;
   }
 
+  async observeCancellation(task, observed) {
+    const { id, run, attempt, runVersion: version, workerId } = task;
+    const { store } = this;
+    const target = { taskId: id, version, attempt, workerId, dispatchId: run.dispatchId, sessionId: run.sessionId };
+    const conflicts = value => Object.entries(target).some(([key, expected]) =>
+      expected != null && value?.[key] != null && value[key] !== expected);
+    const key = cancellationKey(task);
+    const matches = current => current.state === 'cancel_pending' && cancellationKey(current) === key &&
+      (!current.cancelTarget || current.cancelTarget === key);
+    if ((task.cancelTarget && task.cancelTarget !== key) || conflicts(run) || conflicts(observed) ||
+        conflicts(observed?.completion) || !['running', 'idle', 'exited'].includes(observed?.state)) {
+      const detail = '正在取消，尚未核实原 Worker 身份或状态。请核对原派工回执。';
+      if (task.detail !== detail) store.change(id, current => {
+        if (current.state !== 'cancel_pending' || cancellationKey(current) !== key) return false;
+        current.detail = detail;
+      });
+      return;
+    }
+
+    const report = normalizeReport(observed.report, task);
+    const finished = observed.state === 'exited' || (observed.state === 'idle' && !observed.quotaStop &&
+      (report || observed.completion || observed.stopped || run.kind === 'chat' || !run.kind));
+    const settle = current => {
+      store.settleDispatch(current, 'cancelled', observed.usage);
+      if (report) recordReport(store, current, report, run.dispatchId, { late: true });
+      current.state = 'cancelled';
+      current.run = null;
+      current.stopAttempted = false;
+      delete current.stopRequest;
+      delete current.cancelTarget;
+      current.detail = '原 Worker 已停止，任务已取消。';
+    };
+    if (finished) {
+      store.change(id, current => matches(current) ? settle(current) : false,
+        'stop_confirmed', { ...target, observed: observed.state });
+      return;
+    }
+    // One owner at a time. A successor can reclaim a dead controller's intent
+    // after re-reading the run. A returned but unconfirmed stop uses backoff.
+    const requestId = randomUUID();
+    const claim = store.change(id, current => {
+      const owner = store.controller()?.owner;
+      if ((owner && owner !== this.owner) || !matches(current)) return false;
+      const previous = current.stopRequest;
+      if (previous?.retryAt > Date.now() && !(owner && previous.owner && previous.owner !== owner)) return false;
+      current.cancelTarget = key;
+      current.stopAttempted = true;
+      current.stopRequest = { requestId, owner, count: (previous?.count ?? 0) + 1, retryAt: Date.now() + 45000 };
+    }, 'stop_requested', { ...target, requestId });
+    if (!claim) return;
+    let receipt;
+    try { receipt = await this.executor.stop(run); }
+    catch (error) { receipt = { detail: fact(error) }; }
+    const confirmed = receipt === true || (receipt?.confirmed === true && !conflicts(receipt));
+    store.change(id, current => {
+      if (!matches(current) || current.stopRequest?.requestId !== requestId) return false;
+      if (confirmed) return settle(current);
+      const request = current.stopRequest;
+      delete request.owner;
+      request.retryAt = Date.now() + Math.min(60000, 5000 * 2 ** (request.count - 1));
+      current.detail = receipt?.detail || '正在等待原 Worker 停止确认。';
+    }, confirmed ? 'stop_confirmed' : 'stop_unconfirmed', { ...target, requestId });
+  }
+
   async observe(task) {
     const { store, executor } = this;
     if (!task.run) return;
-    if (task.state === 'cancel_pending' && !task.stopAttempted) {
-      store.change(task.id, { stopAttempted: true }, 'stop_requested');
-      try {
-        const stop = await executor.stop(task.run);
-        if (stop === true || stop?.confirmed === true) {
-          store.change(task.id, { state: 'cancelled', run: null }, 'stop_confirmed');
-          return;
-        }
-        store.change(task.id, { detail: stop?.detail ?? '等待当前 Worker 停止。' });
-      } catch (error) {
-        const detail = fact(error);
-        store.change(task.id, { detail }, 'stop_unconfirmed', { error: detail });
-      }
-    }
     let observed;
     try { observed = await executor.inspect(task.run); }
     catch (error) { observed = { state: 'unknown', detail: fact(error) }; }
+    if (task.state === 'cancel_pending') return this.observeCancellation(task, observed);
     if (observed?.quotaStop) {
       if (!await this.stopLimitedWorker(task, observed)) return;
       observed = { ...observed, state: 'exited', quotaStopped: true };
@@ -1392,12 +1456,15 @@ export class Controller {
     if (!stopped) {
       if (observed.sessionId && !task.run.sessionId) {
         store.change(task.id, (current) => {
-          if (!current.run || current.attempt !== task.attempt) return false;
+          if (current.state === 'cancel_pending' || !current.run || current.attempt !== task.attempt) return false;
           current.run.sessionId = observed.sessionId;
         }, 'session_identified', { sessionId: observed.sessionId });
       }
       if (observed.detail && observed.detail !== task.detail) {
-        store.change(task.id, { detail: observed.detail });
+        store.change(task.id, current => {
+          if (current.state !== task.state || current.attempt !== task.attempt) return false;
+          current.detail = observed.detail;
+        });
       }
       return;
     }
@@ -1405,25 +1472,33 @@ export class Controller {
     const verification = checkReportCommit(report, task, this.config);
     if (verification) await verification;
     const rejected = observed.providerRejected === true && !report && !observed.completion;
-    const quota = observed.quota === true || report?.quota === true || isQuotaError(observed.detail) ||
-      (report?.outcome !== 'success' && isQuotaError(report?.summary));
+    // Only legacy untyped executors used a bare status in place of a quota flag.
+    const legacyQuota = !task.run.kind && (observed.report
+      ? report?.outcome === 'failed' && !report.files.length && !report.checks.length &&
+        !report.question && !report.collaboration && isStandaloneQuota(report.summary)
+      : isStandaloneQuota(observed.detail));
+    const quota = !rejected && (observed.quota === true || report?.quota === true || legacyQuota);
     let healingCheck;
     await store.commitChange(task.id, (current) => {
-      if (!current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
+      if (current.state === 'cancel_pending' || !current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
           current.runVersion !== task.runVersion || current.run.dispatchId !== task.run.dispatchId) return false;
       if (observed.completion?.dispatchId && task.run.dispatchId && observed.completion.dispatchId !== task.run.dispatchId) {
         current.detail = '完成回执属于其他派工，等待原回执。';
         return;
       }
-      if (current.run?.quotaStop && !observed.quotaStopped && !report && current.state !== 'cancel_pending') return false;
+      if (current.run?.quotaStop && !observed.quotaStopped && !report) return false;
       if (rejected && (current.run.sessionId !== task.run.sessionId || current.launchToken !== task.launchToken)) return false;
-      const outputLimit = !report && !quota && current.launchToken && store.statement(
-        "SELECT json_extract(payload,'$.reason') reason FROM events WHERE kind='worker_output_limit' AND task_id=? AND dedupe=?"
-      ).get(current.id, `continuation:${current.launchToken}:stop`)?.reason;
+      const base = `continuation:${current.launchToken}:`;
+      const continuation = !report && !quota && current.launchToken && store.statement(`
+        SELECT kind, json_extract(payload,'$.reason') reason FROM events WHERE task_id=? AND
+          (dedupe IN (?, ?, ?) OR (kind='worker_continuation_pending' AND json_extract(payload,'$.reservation') IN (?, ?)))
+        ORDER BY seq DESC LIMIT 1
+      `).get(current.id, base + 'stop', base + '1:started', base + '2:started', base + '1', base + '2');
+      const outputLimit = continuation?.reason;
       const confirmedReceipt = current.state === 'report_pending' && !current.workerReceipt?.unconfirmed;
-      if ((observed.completion || confirmedReceipt || rejected || outputLimit || (!quota && (current.state === 'report_pending' ||
+      if ((observed.completion || confirmedReceipt || rejected || continuation || (!quota && (current.state === 'report_pending' ||
           (task.run.kind === 'supervised' && task.run.dispatchId)))) && !report &&
-          current.version === task.runVersion && current.state !== 'cancel_pending') {
+          current.version === task.runVersion) {
         const sameReceipt = current.state === 'report_pending' && current.workerReceipt?.attempt === task.attempt;
         const receivedAt = sameReceipt ? current.workerReceipt.receivedAt : now();
         if (observed.completion && sameReceipt) delete current.workerReceipt.unconfirmed;
@@ -1441,9 +1516,13 @@ export class Controller {
         } else {
           current.run = null;
           current.state = 'needs_input';
+          const admitted = continuation?.kind === 'worker_continuation_started';
           current.detail = current.workerReceipt.providerRejected ? '模型服务拒绝了本轮请求。请检查原会话最近的输入和工具返回内容，再补充要求。'
+            : outputLimit === 'persistence' ? '续作消息保存失败。请检查原会话和工作区断点。'
+            : outputLimit === 'cancelled' ? '续作已取消。请核对本轮断点。'
             : outputLimit === 'budget' ? '输出已截断，续作预算不足。请核对原工作区和本轮断点。'
             : outputLimit === 'exhausted' ? '两次续作后仍达到输出上限。已保留本轮断点，请核对证据或拆小剩余工作。'
+            : admitted ? '续作已获准，发送状态或结果未确认。请核对原会话和报告，避免重复执行。'
             : current.workerReceipt.unconfirmed ? '完成状态未确认，请核对原派工和验收证据。'
             : 'Orca 已确认原 Worker 完成，回执已保存。请核对原报告和验收证据。';
           if (task.run.kind === 'supervised' && task.run.dispatchId) {
@@ -1459,7 +1538,7 @@ export class Controller {
       store.settleDispatch(current,quota ? 'quota' : report?.outcome ?? 'unconfirmed',observed.usage);
       recordReport(store, current, report, task.run.dispatchId, { quota });
       if (this.config.selfHeal?.enabled === true && current.version === task.runVersion &&
-          current.state !== 'cancel_pending' && !quota && !report?.collaboration && report?.outcome === 'failed') {
+          !quota && !report?.collaboration && report?.outcome === 'failed') {
         healingCheck = report.checks.find((check) => check.status === 'failed' && check.details &&
           Object.hasOwn(this.config.selfHeal.testCriteria ?? {}, check.criterionId) &&
           Object.hasOwn(this.config.selfHeal.profiles ?? {},this.config.selfHeal.testCriteria[check.criterionId]));
@@ -1468,9 +1547,10 @@ export class Controller {
         Object.assign(current,{state:'needs_input',healing:true,detail:'已保存失败现场，正在隔离复现。'});
         return;
       }
-      if (current.state === 'cancel_pending') {
-        current.state = 'cancelled';
-        store.event(task.id, 'stop_confirmed', { observed: observed.state });
+      if (!report && !quota && current.version === task.runVersion && (observed.invalidReport || observed.report)) {
+        current.state = 'needs_input';
+        current.detail = 'Worker 已退出，报告缺失、格式无效或轮次不符。请核对原报告和工作区，避免重复执行。';
+        store.event(task.id, 'invalid_worker_report', { version: task.runVersion, attempt: task.attempt, workerId: task.workerId });
       } else if (report?.collaboration && !quota && current.version === task.runVersion) {
         applyDependency(store, current, report.collaboration, this.config.teamPlanning);
       } else if (quota || (!report && current.version === task.runVersion &&

@@ -61,12 +61,12 @@ function fixture(t) {
   const task = db.change(seed.id, { state: 'running', run, workerId: 'w', phase: 'implement',
     launchToken: randomUUID(), runVersion: 1, attempt: 1, worktreePath: dir });
   const injections = [];
-  async function observe({ kind = 'max-tokens', cwd = dir, content = [], marker = workerMarker(task), aborted = false } = {}) {
+  async function observe({ kind = 'max-tokens', cwd = dir, content = [], marker = workerMarker(task), aborted = false, flush = () => true } = {}) {
     const hooks = {};
-    apply({ sessions: { flush() {} }, on: (key, fn) => { hooks[key] = fn; }, logger: { warn: assert.fail } }, { projects: [project] });
+    apply({ sessions: { flush }, on: (key, fn) => { hooks[key] = fn; }, logger: { warn: assert.fail } }, { projects: [project] });
     const event = { type: 'assistant/message', data: { turn: 1, step: 2, message: { content },
       stream: [{ chunk: { type: 'finish', reason: { kind } } }] } };
-    const session = { header: { cwd }, surface: { nodes: [0] }, eventAt: () => event };
+    const session = { id: 'synthetic', header: { cwd }, surface: { nodes: [0] }, eventAt: () => event };
     const agent = { session, inject: message => injections.push(message) };
     const text = `Your Orca session ID is: ${run.sessionId}\n${marker}\nSUPER_AGENT_REPORT`;
     const context = { agent, turn: 1, signal: { aborted }, messages: [{ source: { kind: 'user' }, content: [{ type: 'text', text }] }] };
@@ -90,6 +90,8 @@ test('three same-process hook invocations continue a truncated step once without
 test('a refusal, stale receipt, valid report, pause or exhausted budget forbids continuation', async t => {
   const { db, task, run, dir, observe, injections } = fixture(t);
   for (const kind of ['stop', 'error', 'content-filter', 'cancelled', 'refusal', 'tool-calls']) await observe({ kind });
+  await observe({ flush: () => false });
+  assert.equal(db.history(task.id, 10, 'worker_continuation_pending').length, 0);
   await observe({ aborted: true });
   await observe({ cwd: join(dir, 'different') });
   await observe({ marker: workerMarker({ ...task, version: 2 }) });
@@ -142,15 +144,20 @@ async function childProcess(module, dir, marker, mode) {
   const file = dir + '/inbox.json';
   let pending;
   const sessions = { flush() {
+    if (!pending) return true;
     if (mode === 'before-flush') process.exit(43);
     writeFileSync(file, JSON.stringify(pending));
     if (mode === 'after-flush') process.exit(44);
+    if (mode === 'flush-throws') throw Error('synthetic flush failure');
+    return mode !== 'no-listener';
   } };
-  apply({ on: (key, cb) => { hooks[key] = cb; }, sessions, logger: { warn: message => { throw Error(message); } } },
+  apply({ on: (key, cb) => { hooks[key] = cb; }, sessions, logger: { warn: message => {
+    if (mode !== 'flush-throws' || !message.includes('flush')) throw Error(message);
+  } } },
     { projects: [dir + '/project.json'] });
   const event = { type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [] },
     stream: [{ chunk: { type: 'finish', reason: { kind: 'max-tokens' } } }] } };
-  const agent = { session: { header: { cwd: dir }, surface: { nodes: [0] }, eventAt: () => event }, inject(message) {
+  const agent = { session: { id: 'synthetic', header: { cwd: dir }, surface: { nodes: [0] }, eventAt: () => event }, inject(message) {
     if (mode === 'before-inject') process.exit(42);
     if (mode === 'cancel') signal.abort();
     pending = message;
@@ -159,13 +166,13 @@ async function childProcess(module, dir, marker, mode) {
   const messages = restored ? [JSON.parse(readFileSync(file, 'utf8'))] : [{ source: { kind: 'user' },
     content: [{ type: 'text', text: marker + '\nSUPER_AGENT_REPORT' }] }];
   const ctx = { agent, signal: signal.signal, turn: 1, messages };
-  const result = await hooks['agent/pre-step'](ctx, () => ({ kind: 'enter' }));
+  const result = await hooks['agent/pre-step'](ctx, () => ({ kind: 'enter', messages }));
   if (restored) return console.log(result.kind);
   await hooks['agent/turn-stopping'](ctx);
   console.log(pending ? 'sent' : 'skipped');
 }
 
-for (const [mode, code] of [['before-inject', 42], ['before-flush', 43], ['after-flush', 44], ['cancel', 0]]) {
+for (const [mode, code] of [['before-inject', 42], ['before-flush', 43], ['after-flush', 44], ['cancel', 0], ['no-listener', 0], ['flush-throws', 0]]) {
   test(`separate process interruption at ${mode} preserves budget and permits only one admission`, async t => {
     const { db, task, dir } = fixture(t);
     const child = async operation => {
@@ -180,7 +187,11 @@ for (const [mode, code] of [['before-inject', 42], ['before-flush', 43], ['after
     const count = kind => db.history(task.id, 20, kind).length;
     assert.equal(count('budget_reserved'), 0);
     assert.equal(count('worker_continuation'), 0);
-    if (mode === 'cancel') {
+    assert.equal(count('worker_continuation_pending'), 1);
+    if (['cancel', 'no-listener', 'flush-throws'].includes(mode)) {
+      const [stop] = db.history(task.id, 1, 'worker_output_limit');
+      assert.equal(stop.payload.reason, mode === 'cancel' ? 'cancelled' : 'persistence');
+      assert.equal(await child('restore'), 'reject');
       db.change(task.id, { cancelRequested: true });
       assert.equal(await child('restore'), 'reject');
       assert.equal(count('budget_reserved'), 0);

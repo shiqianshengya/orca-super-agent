@@ -10,6 +10,27 @@ function relativeFile(path) {
     !/^[\\/]|[:\u0000-\u001f]/.test(path) && !path.split(/[\\/]/).includes('..');
 }
 
+// A checkpoint carries progress counters only. Reports remain the sole source
+// of criterion evidence. A late report supersedes a checkpoint for that round.
+function latestCheckpoint(store, task, reports) {
+  if (!task.worktreeId || !task.attempt) return;
+  const row = store.statement(`SELECT kind, payload FROM events WHERE task_id = ?
+    AND kind IN ('worker_continuation_pending', 'worker_continuation', 'worker_continuation_started', 'worker_output_limit')
+    ORDER BY seq DESC LIMIT 1`).get(task.id);
+  if (!row) return;
+  const { version, attempt, worktreeId, dispatchId, phase, step, slot, checkpoint, reason } = JSON.parse(row.payload);
+  if (version !== task.version || worktreeId !== task.worktreeId || phase !== task.phase ||
+      (attempt !== task.attempt && attempt !== task.attempt - 1) ||
+      (attempt === task.attempt && task.run && dispatchId !== task.run.dispatchId) ||
+      reports.some(report => report.attempt >= attempt)) return;
+  const { tools, errors, output } = checkpoint ?? {};
+  if (![attempt, step, slot, tools, errors].every(value => Number.isSafeInteger(value) && value >= 0) ||
+      !attempt || !step || slot < 1 || slot > 3 || errors > tools) return;
+  return { attempt, step, slot, tools, errors, status: row.kind,
+    ...(Number.isSafeInteger(output) && output > 0 && { output }),
+    ...(['exhausted', 'budget', 'cancelled', 'persistence'].includes(reason) && { reason }) };
+}
+
 export function handoffFor(store, task, notes = projectNotes(store)) {
   const reports = store.statement(`SELECT seq, at, payload FROM events WHERE task_id = ? AND kind = 'worker_report'
     AND json_extract(payload, '$.version') = ? AND json_extract(payload, '$.attempt') <= ?
@@ -26,6 +47,7 @@ export function handoffFor(store, task, notes = projectNotes(store)) {
       })),
       files: (payload.files ?? []).filter(relativeFile).slice(0, 8),
     }));
+  const checkpoint = latestCheckpoint(store, task, reports);
   const artifacts = new Map();
   for (const { seq, attempt, files } of reports) {
     for (const path of files) {
@@ -38,6 +60,7 @@ export function handoffFor(store, task, notes = projectNotes(store)) {
     preview: task.preview?.url,
     sourceHandoff: task.sourceHandoff,
     acceptance: task.acceptance ?? [], detail: task.detail, question: taskQuestion(task) ?? undefined,
+    ...(checkpoint && { checkpoint }),
     notes, reports, artifacts: [...artifacts.values()],
   };
 }

@@ -11,9 +11,11 @@ export function taskQuestion(task) {
 }
 
 export function matchesWorkerReport(report, { taskId, version, attempt }, legacy = false) {
-  if (!report || report.taskId !== taskId || report.version !== version || typeof report.summary !== 'string') return false;
-  return legacy ? report.attempt === attempt || report.attempt === String(attempt) :
-    report.attempt === attempt && ['success', 'blocked', 'failed'].includes(report.outcome) && Boolean(report.summary.trim());
+  if (!report || report.taskId !== taskId || report.version !== version ||
+      typeof report.summary !== 'string' || !report.summary.trim() ||
+      !['success', 'blocked', 'failed'].includes(report.outcome) ||
+      (report.question != null && typeof report.question !== 'string')) return false;
+  return report.attempt === attempt || (legacy && report.attempt === String(attempt));
 }
 
 export function parseWorkerReport(text, run, { legacy = false, limit = 20_000 } = {}) {

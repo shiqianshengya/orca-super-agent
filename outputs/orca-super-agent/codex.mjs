@@ -233,6 +233,7 @@ export class Codex {
       const report = finished.code === 0 ? loadReport(join(runDir, reportFile), run) : undefined;
       return {
         state: report ? 'idle' : 'exited', report,
+        ...(finished.code === 0 && !report && { invalidReport: true }),
         detail: finished.code !== 0 ? 'Codex exited without a successful run. See stderr.log.'
           : report ? 'Codex turn complete.' : 'Codex turn ended without a valid task report.',
       };

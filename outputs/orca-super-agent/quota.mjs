@@ -1,5 +1,14 @@
+export function isProviderRejection(value) {
+  return typeof value === 'string' && /^(?:Internal error: turn failed: )?user sensitive words detected:/i.test(value);
+}
+
+export function isStandaloneQuota(value) {
+  return typeof value === 'string' && /^(?:RESOURCE_EXHAUSTED|insufficient_quota|quota exceeded|模型额度不足)[.。]?$/i.test(value.trim());
+}
+
+// Free-text matching is for provider errors, never task reports or progress notes.
 export function isQuotaError(value) {
-  return typeof value === 'string' &&
+  return typeof value === 'string' && !isProviderRejection(value) &&
     /usage[_ -]?limit[_ -]?reached|hit (?:its|your|the) usage limit|RESOURCE_EXHAUSTED|insufficient[_ -]quota|(?:quota|credits?|usage limit).{0,45}(?:exceed|exhaust|reach|deplet|limit|0 remaining)|(?:exceed|exhaust|deplet).{0,25}(?:quota|credits?)|额度不足|额度已用完|额度耗尽|超出.{0,12}配额|配额不足/i.test(value);
 }
 

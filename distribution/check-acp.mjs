@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { zstdDecompressSync } from 'node:zlib';
 import { Controller, Store } from '../outputs/orca-super-agent/controller.mjs';
+import { handoffFor } from '../outputs/orca-super-agent/handoff.mjs';
 import { Orca } from '../outputs/orca-super-agent/orca.mjs';
 import { workerMarker } from '../outputs/orca-super-agent/dsh-continuity.mjs';
 import { continuityProfile } from './configure-continuity.mjs';
@@ -27,6 +28,7 @@ const worker = { id: 'reader', agent: 'dsh' };
 const settings = { dataDir: root, projectPath: work, workers: [worker], orcaRunId: 'run_fixture', orcaCoordinatorHandle: 'term_fixture' };
 writeFileSync(project, JSON.stringify(settings));
 const calls = [];
+const refusal = 'user sensitive words detected: synthetic-fixture (request id: local-fixture)';
 let scenario;
 let taskId;
 const server = createServer(async (req, res) => {
@@ -37,12 +39,18 @@ const server = createServer(async (req, res) => {
   const body = JSON.parse(raw);
   calls.push({ output: body.max_tokens, old: raw.includes('archived-fixture'), current: raw.includes('refusal-fixture'),
     continued: raw.includes('达到输出限制'), replan: raw.includes('重新规划') });
-  if (scenario === 'refusal') {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'user sensitive words detected: synthetic-fixture' } }));
+  if (scenario === 'in-flight' && calls.length === 2) {
+    writeFileSync(join(work, 'request-received'), '2');
+    return; // Lose the response after receiving the entire request.
+  }
+  if (scenario?.startsWith('refusal-') || (scenario === 'transient' && calls.length === 1)) {
+    const status = scenario === 'refusal-400' ? 400 : 500;
+    const message = scenario === 'transient' ? 'temporary service failure' : refusal;
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ type: 'error', error: { type: status === 400 ? 'invalid_request_error' : 'api_error', message } }));
   }
   if (calls.length > 4) return res.writeHead(400).end();
-  const limited = calls.length <= ({ crash: 1, resume: 1, replan: 2, exhausted: 3, budget: 2 }[scenario] ?? 0);
+  const limited = calls.length <= ({ crash: 1, 'pre-inject': 1, 'unflushed': 1, 'consumed': 1, 'admitted': 1, 'in-flight': 1, resume: 1, replan: 2, exhausted: 3, budget: 2 }[scenario] ?? 0);
   const text = scenario ? 'SUPER_AGENT_REPORT\n' + JSON.stringify({ taskId, attempt: 1,
     version: 1, outcome: 'success', summary: 'fixture complete' }) : 'OK';
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -84,10 +92,39 @@ function appendMail(ctx) {
 writeFileSync(mailPlugin, `export const name='fixture-mail'; export const apply=${appendMail.toString()};`);
 
 const crashPlugin = join(root, 'crash.mjs');
-writeFileSync(crashPlugin, `export const name = 'fixture-crash';
-export function apply(ctx) {
+writeFileSync(crashPlugin, `import { existsSync } from 'node:fs';
+export const name = 'fixture-crash';
+export const inject = ['sessions'];
+export function apply(ctx, { point }) {
+  ctx.on('agent/request', ({ agent, step }, next) => {
+    if (point === 'in-flight' && step === 2) {
+      const timer = setInterval(async () => {
+        if (!existsSync('request-received')) return;
+        clearInterval(timer);
+        if (!await ctx.sessions.flush(agent.session)) process.exit(75);
+        process.exit(74);
+      }, 10);
+    }
+    if (point === 'admitted' && step === 2) process.exit(74);
+    return next();
+  });
   ctx.on('agent/inbox/claimed', ({ message }) => {
-    if (message.source?.kind === 'orca-continuity') process.exit(74);
+    if (point === 'crash' && message.source?.kind === 'orca-continuity') process.exit(74);
+  });
+  ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
+    if (point === 'consumed' && messages.some(message => message.source?.kind === 'orca-continuity')) {
+      if (!await ctx.sessions.flush(agent.session)) process.exit(75);
+      process.exit(74);
+    }
+    if (point === 'pre-inject' || point === 'unflushed') {
+      const inject = agent.inject.bind(agent);
+      agent.inject = message => {
+        if (point === 'pre-inject') process.exit(74);
+        inject(message);
+        process.exit(74);
+      };
+    }
+    return next();
   });
 }`);
 
@@ -107,7 +144,7 @@ async function prompt(text, sessionId, crash = false) {
       const line = await responses.next();
       assert.ok(!line.done, `ACP exited during ${method}`);
       const msg = JSON.parse(line.value);
-      if (msg.error && scenario === 'refusal') throw Error(msg.error.data?.details ?? msg.error.message);
+      if (msg.error && scenario?.startsWith('refusal-')) throw Error(msg.error.data?.details ?? msg.error.message);
       assert.ok(!msg.error, `${method} failed ${msg.error?.message}`);
       if (msg.id === id && !msg.method) return msg.result;
       const update = msg.params?.update;
@@ -116,7 +153,8 @@ async function prompt(text, sessionId, crash = false) {
   }
   const deadline = setTimeout(() => proc.kill(), 35000);
   try {
-    await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    const info = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    assert.ok(info.agentCapabilities.sessionCapabilities.resume);
     const params = { cwd: work, mcpServers: [] };
     if (sessionId) await rpc('session/resume', { ...params, sessionId });
     else sessionId = (await rpc('session/new', params)).sessionId;
@@ -140,7 +178,8 @@ async function prompt(text, sessionId, crash = false) {
 
 async function testReport(mode) {
   scenario = mode;
-  const blocked = mode === 'exhausted' || mode === 'budget';
+  const admitted = mode === 'admitted' || mode === 'in-flight';
+  const blocked = admitted || mode === 'exhausted' || mode === 'budget';
   const slots = mode === 'replan' || mode === 'exhausted' ? 2 : 1;
   settings.modelBudget = { dailyUnits: 100, taskUnits: mode === 'budget' ? 1 : 2, defaultUnits: 1 };
   writeFileSync(project, JSON.stringify(settings));
@@ -151,27 +190,50 @@ async function testReport(mode) {
   const run = { kind: 'supervised', workerId: worker.id, taskId: seed.id, dispatchId: 'ctx_fixture',
     sessionId: 'orca_session_id:fixture', version: 1, attempt: 1, orcaRunId: settings.orcaRunId };
   const task = db.change(seed.id, { phase: 'investigate', workerId: worker.id, runVersion: 1, attempt: 1, effort: 'high',
-    launchToken: randomUUID(), state: 'running', worktreePath: work, run });
+    launchToken: randomUUID(), state: 'running', worktreeId: 'test::fixture', worktreePath: work, run });
   db.close();
   const initial = `Your Orca session ID is: ${run.sessionId}\n${workerMarker(task)}\nFixture SUPER_AGENT_REPORT`;
-  if (mode === 'refusal') {
-    await assert.rejects(prompt(initial), /user sensitive words detected: synthetic-fixture/);
+  if (mode.startsWith('refusal-')) {
+    await assert.rejects(prompt(initial), error => {
+      assert.equal(error.message, 'Internal error: turn failed: ' + refusal);
+      console.log('PASS synthetic', mode, JSON.stringify({ providerMessage: refusal, acpMessage: error.message }));
+      return true;
+    });
     assert.equal(calls.length, 1);
     const reopened = new Store(root);
     try {
-      assert.equal(reopened.history(task.id, 10, 'worker_continuation').length, 0);
-      assert.equal(reopened.history(task.id, 10, 'budget_reserved').length, 0);
+      for (const kind of ['worker_continuation_pending', 'worker_continuation', 'budget_reserved', 'worker_reassign']) {
+        assert.equal(reopened.history(task.id, 10, kind).length, 0, kind);
+      }
     } finally { reopened.close(); }
     console.log('PASS ACP current refusal surfaced, one request, no retry, no continuation');
     return;
   }
+  if (mode === 'transient') {
+    const recovered = await prompt(initial);
+    assert.equal(recovered.stop, 'end_turn');
+    assert.match(recovered.report, /^SUPER_AGENT_REPORT/);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].continued, false);
+    console.log('PASS ordinary HTTP 500 retried once and recovered');
+    return;
+  }
   let result;
-  if (mode === 'crash') {
+  if (['crash', 'pre-inject', 'unflushed', 'consumed', 'admitted', 'in-flight'].includes(mode)) {
     const config = readFileSync(patch, 'utf8');
-    writeFileSync(patch, config + `- insert:\n    - id: fixture-crash\n      name: ${JSON.stringify(pathToFileURL(crashPlugin).href)}\n`);
+    writeFileSync(patch, config + `- insert:\n    - id: fixture-crash\n      name: ${JSON.stringify(pathToFileURL(crashPlugin).href)}\n      config: { point: ${mode} }\n`);
     const crashed = await prompt(initial, undefined, true);
     writeFileSync(patch, config);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, mode === 'in-flight' ? 2 : 1);
+    const stopped = new Store(root);
+    try {
+      const charged = ['consumed', 'crash', 'admitted', 'in-flight'].includes(mode) ? 1 : 0;
+      assert.equal(stopped.history(task.id, 10, 'worker_continuation_pending').length, 1);
+      assert.equal(stopped.history(task.id, 10, 'worker_continuation').length, charged);
+      assert.equal(stopped.history(task.id, 10, 'budget_reserved').length, charged);
+      assert.equal(stopped.history(task.id, 10, 'worker_continuation_started').length, Number(admitted));
+      console.log('PASS ACP exit 74 at', mode, 'before restart: reservations', charged, 'admissions', Number(admitted));
+    } finally { stopped.close(); }
     result = await prompt('Continue', crashed.sessionId);
     assert.equal(result.stop, 'end_turn');
   } else {
@@ -181,9 +243,9 @@ async function testReport(mode) {
   const { stop, report } = result;
   if (blocked) assert.equal(report, '');
   else assert.match(report, /^SUPER_AGENT_REPORT/);
-  assert.deepEqual(calls.map(c => c.output), [65536, 131072, 393216].slice(0, slots + 1));
+  assert.deepEqual(calls.map(c => c.output), [65536, 131072, 393216].slice(0, mode === 'admitted' ? 1 : slots + 1));
   if (slots === 2) assert.equal(calls[2].replan, true);
-  assert.equal(calls[1].continued, true);
+  if (mode !== 'admitted') assert.equal(calls[1].continued, true);
   const executor = new Orca(settings, { execute: (_exe, [, command], _opts, reply) => {
     const results = {
       'worker-show': { dispatch: { id: run.dispatchId, runId: run.orcaRunId, status: 'failed' },
@@ -207,12 +269,24 @@ async function testReport(mode) {
     const after = reopened.get(task.id);
     assert.equal(after.state, blocked ? 'needs_input' : 'queued');
     if (blocked) {
-      assert.match(after.detail, mode === 'budget' ? /预算不足/ : /两次续作/);
-      assert.equal(reopened.history(task.id, 10, 'worker_output_limit')[0].payload.reason, mode);
+      if (admitted) {
+        assert.match(after.detail, /续作.*发送状态/);
+        assert.equal(reopened.history(task.id, 10, 'worker_output_limit').length, 0);
+      } else {
+        assert.match(after.detail, mode === 'budget' ? /预算不足/ : /两次续作/);
+        assert.equal(reopened.history(task.id, 10, 'worker_output_limit')[0].payload.reason, mode);
+      }
     } else assert.equal(after.evidence.summary, 'fixture complete');
     assert.equal(after.attempt, task.attempt);
     assert.deepEqual(after.acceptance, task.acceptance);
     assert.equal(after.run, null);
+    const pack = handoffFor(reopened, after);
+    if (blocked) {
+      assert.equal(pack.checkpoint.attempt, 1);
+      assert.equal(pack.checkpoint.status, admitted ? 'worker_continuation_started' : 'worker_output_limit');
+      assert.equal(pack.reports.length, 0);
+      assert.equal(pack.checkpoint.reason, admitted ? undefined : mode);
+    } else assert.equal(pack.checkpoint, undefined);
     for (const [kind, count] of Object.entries({ worker_continuation: slots, worker_continuation_started: slots, budget_reserved: slots,
       worker_report: blocked ? 0 : 1, worker_reassign: 0, launched: 0 })) {
       assert.equal(reopened.history(task.id, 20, kind).length, count, kind);
@@ -266,7 +340,8 @@ try {
   assert.equal(rows.filter(row => row.type === 'compaction/prune').length, 1);
   assert.equal(rows.filter(row => row.type === 'tool/result' && JSON.stringify(row).includes('archived-fixture')).length, 1);
   console.log('PASS two restarts, old excluded, current visible, original audit row retained, projection once');
-  for (const mode of ['resume', 'replan', 'exhausted', 'budget', 'crash', 'refusal']) await testReport(mode);
+  for (const mode of ['refusal-400', 'refusal-500', 'transient', 'resume', 'replan', 'exhausted', 'budget',
+      'crash', 'pre-inject', 'unflushed', 'consumed', 'admitted', 'in-flight']) await testReport(mode);
 } finally {
   server.close();
   rmSync(root, { recursive: true, force: true, maxRetries: 4 });

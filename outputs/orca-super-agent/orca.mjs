@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { workerMarker } from './dsh-continuity.mjs';
-import { isQuotaError } from './quota.mjs';
+import { isProviderRejection, isQuotaError, isStandaloneQuota } from './quota.mjs';
 import { parseWorkerReport } from './worker-report.mjs';
 
 function quotaFromError(error) {
@@ -19,9 +19,10 @@ function quotaFromTranscript(entries) {
   const last = Array.isArray(entries) && entries.at(-1);
   if (!last || last.shortened) return false;
   if (last.kind === 'error' || last.kind === 'status' || last.role === 'system') {
-    return quotaFromError(last.failure) || isQuotaError(last.text ?? last.message);
+    const text = last.text ?? last.message;
+    return quotaFromError(last.failure) || isQuotaError(text) || /^Codex hit its session limit\.?$/i.test(text);
   }
-  return last.role === 'assistant' && /^(?:RESOURCE_EXHAUSTED|insufficient_quota|quota exceeded|模型额度不足)[.。]?$/i.test(String(last.text ?? '').trim());
+  return last.role === 'assistant' && isStandaloneQuota(last.text);
 }
 
 const windows = process.platform === 'win32';
@@ -485,7 +486,8 @@ export class Orca {
     const shown = await this.#dispatchRequest('worker-show', run.dispatchId);
     const { dispatch, worker, projection, observation, terminalResource } = shown.result;
     const dispatchId = dispatch?.id ?? worker?.dispatchId;
-    if (dispatchId !== run.dispatchId || (run.orcaRunId && dispatch?.runId && dispatch.runId !== run.orcaRunId)) {
+    if (dispatchId !== run.dispatchId || (worker?.dispatchId && worker.dispatchId !== dispatchId) ||
+        (run.orcaRunId && dispatch?.runId && dispatch.runId !== run.orcaRunId)) {
       return { state: 'unknown', detail: 'Orca 未确认监督记录属于本任务。' };
     }
 
@@ -545,6 +547,8 @@ export class Orca {
       return { state: 'idle', quota: true, quotaStop: true, dispatchId, sessionId,
         retryAt: notice?.retryAt, usage: dispatch?.usage ?? worker?.usage };
     }
+    const stopConfirmed = worker?.state === 'stopped' && worker.stage === 'process_stopped' && !worker.lastError &&
+      !worker.helperStopError && !worker.helpers?.some(helper => ['unconfirmed', 'starting'].includes(helper.outcome));
     const state = stopped ? 'exited' : 'idle';
     if (!report && succeeded) {
       const receipt = await this.#dispatchMail(run, orcaTaskId).catch(() => null);
@@ -554,7 +558,8 @@ export class Orca {
       : quota && !['working', 'running', 'starting'].includes(activity) ? '模型额度不足。' : direct?.detail;
     const usage = dispatch?.usage ?? worker?.usage;
     const retryAfterMs = dispatch?.lastFailure?.retryAfterMs ?? worker?.lastError?.retryAfterMs;
-    return { state, report, quota, sessionId, detail, ...(usage && {usage}), ...(quota && retryAfterMs && {retryAfterMs}) };
+    return { state, report, quota, sessionId, detail, ...(stopConfirmed && { stopped: true }),
+      ...(usage && {usage}), ...(quota && retryAfterMs && {retryAfterMs}) };
   }
 
   async #dispatchMail(run, orcaTaskId, quotaSession) {
@@ -674,7 +679,7 @@ export class Orca {
       const last = Array.isArray(read?.entries) && read.entries.at(-1);
       if (run.kind === 'chat' && sessionAddress(read?.orcaSessionId) === address &&
           (read.state === 'done' || (read.state == null && (settled || run.dispatchId || places?.length))) &&
-          last?.kind === 'error' && !last.shortened && /^user sensitive words detected:/i.test(last.text)) {
+          last?.kind === 'error' && !last.shortened && isProviderRejection(last.text)) {
         return { state: 'idle', sessionId: address, providerRejected: true };
       }
       const quota = (run.kind !== 'chat' || !run.dispatchId || sessionAddress(read?.orcaSessionId) === address) &&

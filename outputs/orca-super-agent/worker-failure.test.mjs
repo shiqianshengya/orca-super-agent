@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Controller, Store } from './controller.mjs';
+import { Codex } from './codex.mjs';
 import { Orca } from './orca.mjs';
 
 const config = { projectPath: process.cwd(), repoId: 'fixture', orcaRunId: 'run_fixture',
@@ -251,7 +256,8 @@ test('provider rejections bind only to the current failed chat even when state i
   for (const run of [direct, supervised]) {
     for (const readState of [undefined, 'done']) {
       for (const word of ['document-term', 'quota exceeded', 'usageLimitReached']) {
-        const text = 'user sensitive words detected: ' + word + ' (request id: fixture)';
+        const prefix = word === 'usageLimitReached' ? 'Internal error: turn failed: ' : '';
+        const text = prefix + 'user sensitive words detected: ' + word + ' (request id: fixture)';
         const failure = { kind: 'error', text };
         const inspect = (entries, options) => limitedChat(run, 'fixture', null, { entries, readState, ...options }).inspect(run);
         const result = await inspect([failure]);
@@ -325,4 +331,360 @@ test('provider rejection yields to a verified late report and ignores mismatched
   await new Controller(settings, db, success).observe(db.get(task.id));
   assert.equal(db.get(task.id).evidence?.summary, 'delayed');
   assert.equal(db.history(task.id, 5, 'worker_reassign').length, 0);
+});
+
+// Exercise both direct transports with the real helper and a local executable.
+// Count a write separately from read-only investigation or independent review.
+async function directResult(t, kind, patch, status = {}) {
+  const queue = temporaryQueue(t);
+  const db = queue.open();
+  const { dataDir } = queue;
+  const workers = ['first', 'backup'].map(id => ({ id, agent: 'codex', family: id, roles: ['any'] }));
+  const settings = { projectPath: dataDir, dataDir, workers, maxParallel: 1, maxAttempts: 8 };
+  const { id } = db.create('Update a local fixture');
+  const key = createHash('sha256').update(JSON.stringify([id, 1, 1])).digest('hex').slice(0, 24);
+  const runDir = join(dataDir, 'runs', key);
+  const run = { kind, taskId: id, version: 1, attempt: 1, workerId: 'first', sessionId: 'fixture', runDir };
+  const acceptance = [{ id: 'C1', text: 'One write per task' }];
+  const task = db.change(id, { run, runVersion: 1, attempt: 1, workerId: 'first', phase: 'implement', state: 'running',
+    worktreeId: 'fixture', worktreePath: dataDir, acceptance });
+  mkdirSync(runDir, { recursive: true });
+  const report = { taskId: id, version: 1, attempt: 1, outcome: 'success', summary: 'done', ...patch };
+  const input = patch === null ? '' : 'SUPER_AGENT_REPORT\n' + JSON.stringify(report);
+  const args = ['-e', [
+    "const fs = require('node:fs');",
+    "const text = fs.readFileSync(0, 'utf8');",
+    "if (text) fs.appendFileSync('writes.txt', 'x');",
+    kind === 'direct-peer' ? 'process.stdout.write(text);' : "fs.writeFileSync('last-message.txt', text);",
+  ].join('\n')];
+  writeFileSync(join(runDir, 'request.json'), JSON.stringify({ binary: process.execPath, args, prompt: input,
+    directory: runDir, timeout: 15000, time: Date.now() }));
+  writeFileSync(join(runDir, 'writes.txt'), '');
+  execFileSync(process.execPath, [fileURLToPath(new URL('./codex.mjs', import.meta.url)), '--run', runDir],
+    { windowsHide: true, timeout: 20000 });
+  assert.equal(JSON.parse(readFileSync(join(runDir, 'result.json'))).code, 0);
+  const adapter = new Codex(settings);
+  const observed = { ...await adapter.inspect(run), ...status };
+  const phases = [];
+  const executor = {
+    inspect: async () => observed,
+    launch: async ({ task, worker, attempt }) => {
+      phases.push(task.phase);
+      if (task.phase === 'implement') appendFileSync(join(runDir, 'writes.txt'), 'x');
+      return { ...run, workerId: worker.id, sessionId: 'next', attempt, worktreeId: task.worktreeId, worktreePath: dataDir };
+    },
+  };
+  await Promise.all([db, queue.open()].map(store => new Controller(settings, store, executor).observe(task)));
+  const state = db.get(id).state;
+  const reopened = queue.restart();
+  await runTick(settings, reopened, executor);
+  const after = reopened.get(id);
+  assert.deepEqual(after.acceptance, acceptance);
+  assert.equal(after.worktreePath, dataDir);
+  const events = kind => reopened.history(id, 10, kind).map(item => item.payload);
+  const reports = events('worker_report');
+  if (observed.report && !observed.quota) {
+    assert.equal(after.evidence.summary, report.summary);
+    assert.equal(after.evidence.outcome, observed.report.outcome);
+    assert.deepEqual(after.evidence.files, report.files ?? []);
+  }
+  const snapshot = { transport: observed.state, state, after: after.state, reports: reports.length,
+    attempt: reports[0]?.attempt, invalid: events('invalid_worker_report').length,
+    quota: reopened.quotaPaused('first'), reassign: events('worker_reassign').map(item => item.reason), phases,
+    writes: readFileSync(join(runDir, 'writes.txt'), 'utf8').length };
+  t.diagnostic(JSON.stringify({ kind, patch, ...snapshot }));
+  return snapshot;
+}
+
+for (const kind of ['direct-codex', 'direct-peer']) {
+  test(kind + ' invalid successful exits never repeat side effects, canonical legacy attempts stay compatible', async t => {
+    const cases = [{ outcome: undefined }, { outcome: 'invalid' }, { summary: '' }, { summary: '  ' },
+      { attempt: '01' }, { question: {} }, { attempt: '1' }, { attempt: '1', outcome: 'succeeded' }];
+    const results = [];
+    for (const patch of cases) results.push(await directResult(t, kind, patch));
+    for (const [i, result] of results.entries()) {
+      const valid = i >= 6;
+      assert.deepEqual(result, { transport: valid ? 'idle' : 'exited', state: valid ? 'queued' : 'needs_input',
+        after: valid ? 'running' : 'needs_input', reports: Number(valid), attempt: valid ? 1 : undefined,
+        invalid: Number(!valid), quota: false, reassign: [], phases: valid ? ['verify'] : [], writes: 1 });
+    }
+  });
+}
+
+test('business quota text retains evidence while a simulated transport quota fails over once', async t => {
+  const cases = [
+    [{ outcome: 'failed', summary: 'The tested product returned usage limit reached after the write.' }],
+    [{ outcome: 'blocked', summary: '被测商品提示额度不足，请核对订单。', question: 'Which fixture?' }],
+    [{ outcome: 'failed', summary: 'quota exceeded', files: ['writes.txt'] }],
+    [{ outcome: 'failed', summary: 'Codex hit its session limit.' }],
+    [{ outcome: 'failed', summary: 'business failure' }, { detail: 'Product quota exceeded' }],
+    [{ outcome: 'failed', summary: 'quota exceeded' }],
+    [null, { quota: true, detail: 'Codex hit its usage limit.' }],
+  ];
+  const results = [];
+  for (const args of cases) results.push(await directResult(t, 'direct-codex', ...args));
+  for (const [i, result] of results.entries()) {
+    const [patch] = cases[i];
+    const provider = patch === null;
+    assert.equal(result.quota, provider);
+    assert.equal(result.reports, provider ? 0 : 1);
+    assert.deepEqual(result.reassign, provider ? ['provider_quota'] : []);
+    assert.deepEqual(result.phases, provider ? ['implement'] : patch.question ? [] : ['investigate']);
+    assert.equal(result.writes, 1);
+  }
+});
+
+test('a session limit is a quota signal on a bound provider status only', async () => {
+  const run = supervisedRun();
+  const text = 'Codex hit its session limit.';
+  for (const entry of [{ kind: 'error', text }, { kind: 'status', text }, { kind: 'message', role: 'assistant', text },
+    { kind: 'tool', text }, { kind: 'status', text: 'Example: ' + text }]) {
+    const result = await limitedChat(run, 'Codex', null, { entries: [entry] }).inspect(run);
+    assert.equal(Boolean(result.quotaStop), ['error', 'status'].includes(entry.kind) && entry.text === text);
+  }
+});
+
+function cancellation(t) {
+  const queue = temporaryQueue(t);
+  const db = queue.open();
+  const task = db.create('Cancel before next write');
+  const run = supervisedRun();
+  const settings = { ...config, dataDir: queue.dataDir, workers: [], maxParallel: 1 };
+  db.change(task.id, { state: 'running', phase: 'implement', workerId: 'worker', run, runVersion: 1, attempt: 1,
+    worktreePath: queue.dataDir, worktreeId: 'fixture', launchToken: 'launch' });
+  db.cancel(task.id);
+  const calls = [];
+  const effects = join(queue.dataDir, 'effects');
+  writeFileSync(effects, '');
+  let running = true;
+  const executor = {
+    inspect: async () => ({ state: running ? 'running' : 'exited', sessionId: run.sessionId, dispatchId: run.dispatchId }),
+    stop: async target => {
+      calls.push(target.dispatchId);
+      assert.deepEqual(target, run);
+      running = false;
+      return { confirmed: true, dispatchId: run.dispatchId };
+    },
+  };
+  function sample(store, name) {
+    if (running) appendFileSync(effects, 'x');
+    const count = kind => store.history(task.id, 20, kind).length;
+    const result = { state: store.get(task.id).state, calls, writes: readFileSync(effects).length,
+      requests: count('stop_requested'), confirmed: count('stop_confirmed'), reports: count('worker_report'),
+      reassign: count('worker_reassign'), launches: count('launched') };
+    t.diagnostic(JSON.stringify({ name, ...result }));
+    return result;
+  }
+  return { db, queue, run, settings, executor, calls, sample, finish() { running = false; } };
+}
+
+// Exit just after SQLite commits but before the adapter can be called.
+async function crashBeforeStop(module, dir, id) {
+  const { Controller, Store } = await import(module);
+  const db = new Store(dir);
+  const controller = new Controller({}, db, { inspect: async () => ({ state: 'running' }), stop: () => process.exit(71) });
+  controller.start();
+  const change = db.change.bind(db);
+  db.change = (...args) => {
+    const task = change(...args);
+    if (args[2] === 'stop_requested' && task) process.exit(72);
+    return task;
+  };
+  await controller.observe(db.get(id));
+}
+
+test('cancel recovery after process death between durable intent and stop', async t => {
+  const { queue, run, settings, executor, sample } = cancellation(t);
+  const args = [new URL('./controller.mjs', import.meta.url).href, queue.dataDir, run.taskId];
+  const script = `await (${crashBeforeStop.toString()})(...${JSON.stringify(args)})`;
+  assert.throws(() => execFileSync(process.execPath, ['--input-type=module', '--no-warnings', '-e', script],
+    { windowsHide: true, timeout: 15000 }), { status: 72 });
+  const reopened = queue.restart();
+  assert.equal(reopened.get(run.taskId).state, 'cancel_pending');
+  assert.equal(reopened.history(run.taskId, 10, 'stop_requested').length, 1);
+  reopened.cancel(run.taskId);
+  await runTick(settings, reopened, executor);
+  await runTick(settings, reopened, executor);
+  assert.deepEqual(sample(reopened, 'before-stop'), { state: 'cancelled', calls: [run.dispatchId], writes: 0,
+    requests: 2, confirmed: 1, reports: 0, reassign: 0, launches: 0 });
+});
+
+for (const mode of ['throw', 'unconfirmed', 'lost-reply', 'late-report']) {
+  test('cancel recovery with ' + mode + ' rechecks the original dispatch across observers and restart', async t => {
+    const { db, queue, run, settings, executor, calls, sample, finish } = cancellation(t);
+    const stop = executor.stop;
+    const completed = mode === 'lost-reply' || mode === 'late-report';
+    executor.stop = async target => {
+      if (calls.length) return stop(target);
+      assert.deepEqual(target, run);
+      calls.push(target.dispatchId);
+      if (mode === 'lost-reply') finish();
+      if (mode === 'throw' || mode === 'lost-reply') throw Error('temporary transport failure');
+      return { confirmed: false };
+    };
+    async function race(store) {
+      const snapshot = store.get(run.taskId);
+      await Promise.all([store, queue.open()].map(connection => new Controller(settings, connection, executor).observe(snapshot)));
+    }
+    await new Controller(settings, db, executor).observe(db.get(run.taskId));
+    assert.equal(db.get(run.taskId).state, 'cancel_pending');
+    assert.equal(calls.length, 1);
+    if (mode === 'late-report') {
+      finish();
+      executor.inspect = async () => ({ state: 'idle', dispatchId: run.dispatchId, sessionId: run.sessionId,
+        report: { taskId: run.taskId, version: 1, attempt: 1, outcome: 'success', summary: 'finished during cancellation' } });
+    }
+    const reopened = queue.restart();
+    await race(reopened);
+    assert.equal(calls.length, 1);
+    // Advance only this fixture's retry deadline, never sleep or change the system clock.
+    reopened.change(run.taskId, task => { if (task.stopRequest) task.stopRequest.retryAt = 0; });
+    await race(reopened);
+    await runTick(settings, reopened, executor);
+    const count = completed ? 1 : 2;
+    assert.deepEqual(sample(reopened, mode), { state: 'cancelled', calls: Array(count).fill(run.dispatchId), writes: 0,
+      requests: count, confirmed: 1, reports: Number(mode === 'late-report'), reassign: 0, launches: 0 });
+  });
+}
+
+test('cancel recovery cannot target a changed receipt or settle it from an old stop response', async t => {
+  const { db, run, settings, executor, calls, sample } = cancellation(t);
+  const controller = new Controller(settings, db, executor);
+  const stale = db.get(run.taskId);
+  for (const change of [{ dispatchId: 'other' }, { sessionId: 'other' }, { attempt: 2 }, { version: 2 }]) {
+    db.change(run.taskId, { run: { ...run, ...change } });
+    await controller.observe(stale);
+    await controller.observe(db.get(run.taskId));
+    assert.equal(calls.length, 0);
+  }
+  db.change(run.taskId, { run, stopAttempted: true, cancelTarget: null }); // Old queue, no retry deadline.
+  const original = executor.inspect;
+  executor.inspect = async () => ({ state: 'running', dispatchId: 'other' });
+  await controller.observe(db.get(run.taskId));
+  assert.equal(calls.length, 0);
+  executor.inspect = original;
+  executor.stop = async target => {
+    calls.push(target.dispatchId);
+    db.change(run.taskId, { launchToken: 'replacement', run: { ...run, dispatchId: 'other' } });
+    return { confirmed: true };
+  };
+  await controller.observe(db.get(run.taskId));
+  assert.equal(db.get(run.taskId).run?.dispatchId, 'other');
+  db.change(run.taskId, task => { task.stopRequest.retryAt = 0; });
+  executor.inspect = async () => ({ state: 'running', dispatchId: 'other' });
+  await controller.observe(db.get(run.taskId));
+  assert.deepEqual(sample(db, 'replaced'), { state: 'cancel_pending', calls: [run.dispatchId], writes: 1,
+    requests: 1, confirmed: 0, reports: 0, reassign: 0, launches: 0 });
+});
+
+test('supervised cancellation retries only the same dispatch and accepts an already-stopped receipt', async t => {
+  const { db, run, settings, calls, sample, finish } = cancellation(t);
+  const adapter = limitedChat(run, 'fixture', null, { location: 'working', stop: () => {
+    calls.push(run.dispatchId);
+    if (calls.length === 1) return { dispatchId: 'different', state: 'stopped', processAction: 'closed_agent_session' };
+    if (calls.length === 2) return { dispatchId: run.dispatchId, state: 'stopped', processAction: 'closed_agent_session',
+      helpers: [{ outcome: 'unconfirmed' }] };
+    finish();
+    return { dispatchId: run.dispatchId, state: 'already_stopped', processAction: 'already_stopped' };
+  } });
+  for (let i = 1; i <= 3; i++) {
+    await runTick(settings, db, adapter);
+    assert.equal(calls.length, i);
+    if (i < 3) {
+      const pending = db.get(run.taskId);
+      assert.equal(pending.state, 'cancel_pending');
+      assert.ok(pending.stopRequest.retryAt > Date.now());
+      db.change(run.taskId, task => { task.stopRequest.retryAt = 0; });
+    }
+  }
+  assert.deepEqual(sample(db, 'already-stopped'), { state: 'cancelled', calls: Array(3).fill(run.dispatchId), writes: 0,
+    requests: 3, confirmed: 1, reports: 0, reassign: 0, launches: 0 });
+});
+
+test('concurrent cancellation observers claim one stop even when the first reply is pending', async t => {
+  const { db, run, settings, executor, queue, calls, sample, finish } = cancellation(t);
+  const reply = Promise.withResolvers();
+  executor.stop = async target => {
+    calls.push(target.dispatchId);
+    return reply.promise;
+  };
+  const first = new Controller(settings, db, executor).observe(db.get(run.taskId));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  await new Controller(settings, queue.open(), executor).observe(db.get(run.taskId));
+  assert.equal(calls.length, 1);
+  finish();
+  reply.resolve({ confirmed: true });
+  await first;
+  assert.deepEqual(sample(db, 'in-flight'), { state: 'cancelled', calls: [run.dispatchId], writes: 0,
+    requests: 1, confirmed: 1, reports: 0, reassign: 0, launches: 0 });
+});
+
+// Both Node processes read the same snapshot before the first claim. Each stop
+// appends one line, so a duplicate call is visible even if SQLite dedupes it.
+async function raceStop(module, dir, id, lane) {
+  const { Store, Controller } = await import(module);
+  const { appendFileSync, existsSync, writeFileSync } = await import('node:fs');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  const db = new Store(dir);
+  try {
+    const task = db.get(id);
+    const controller = new Controller({}, db, {
+      async inspect() {
+        writeFileSync(dir + '/ready-' + lane, '1');
+        const deadline = Date.now() + 10000;
+        while (!existsSync(dir + '/ready-' + (1 - lane))) {
+          if (Date.now() > deadline) throw Error('peer did not start');
+          await delay(10);
+        }
+        return { state: 'running', dispatchId: task.run.dispatchId };
+      },
+      async stop(run) {
+        appendFileSync(dir + '/stops', run.dispatchId + '\n');
+        await delay(50);
+        return { confirmed: true, dispatchId: run.dispatchId };
+      },
+    });
+    await controller.observe(task);
+  } finally { db.close(); }
+}
+
+test('two Node processes with the same cancel snapshot issue one stop against the original receipt', async t => {
+  const { queue, db, run } = cancellation(t);
+  const processes = [0, 1].map(lane => {
+    const args = [new URL('./controller.mjs', import.meta.url).href, queue.dataDir, run.taskId, lane];
+    const script = `await (${raceStop.toString()})(...${JSON.stringify(args)})`;
+    return promisify(execFile)(process.execPath, ['--no-warnings', '--input-type=module', '-e', script],
+      { windowsHide: true, timeout: 20000 });
+  });
+  for (const result of await Promise.allSettled(processes)) if (result.status === 'rejected') throw result.reason;
+  const calls = readFileSync(join(queue.dataDir, 'stops'), 'utf8').trim().split('\n');
+  assert.deepEqual(calls, [run.dispatchId]);
+  assert.equal(db.get(run.taskId).state, 'cancelled');
+  for (const [kind, n] of Object.entries({ stop_requested: 1, stop_confirmed: 1, worker_reassign: 0, launched: 0 })) {
+    assert.equal(db.history(run.taskId, 10, kind).length, n, kind);
+  }
+  t.diagnostic(JSON.stringify({ name: 'two-process', calls, state: db.get(run.taskId).state }));
+});
+
+test('a direct chat with a pending or admitted continuation cannot reassign a missing report', async t => {
+  for (const admitted of [false, true]) {
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const run = { ...supervisedRun(), kind: 'chat', dispatchId: undefined };
+    const task = db.change(db.create('Output limit').id, { run, workerId: 'fixture', runVersion: 1, attempt: 1,
+      launchToken: 'fixture', phase: 'implement', state: 'running' });
+    const key = 'continuation:fixture:1';
+    db.event(task.id, 'worker_continuation_pending', { reservation: key }, 'pending-fixture');
+    if (admitted) db.event(task.id, 'worker_continuation_started', { attempt: 1 }, key + ':started');
+    const settings = { workers: [{ id: 'fixture' }, { id: 'backup' }] };
+    const executor = { inspect: async () => ({ state: 'idle', sessionId: run.sessionId }) };
+    await new Controller(settings, db, executor).observe(task);
+    assert.equal(db.get(task.id).state, 'report_pending');
+    db.change(task.id, current => { current.workerReceipt.receivedAt = new Date(Date.now() - 60000).toISOString(); });
+    const reopened = queue.restart();
+    await new Controller(settings, reopened, executor).observe(reopened.get(task.id));
+    assert.equal(reopened.get(task.id).state, 'needs_input');
+    assert.equal(reopened.history(task.id, 10, 'worker_reassign').length, 0);
+  }
 });

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { handoffFor } from './handoff.mjs';
 import { Store } from './controller.mjs';
 import { taskCommand } from './task-commands.mjs';
 
@@ -46,4 +47,27 @@ test('handoff reuses versioned evidence across code, documents and data without 
   }
   assert.deepEqual(ids.map((id) => store.get(id)), snapshot);
   assert.equal(taskCommand(store, {}, 'memory').length, 1);
+});
+
+test('checkpoints expose counters only for a matching worktree and phase until a report arrives', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'orca-checkpoint-'));
+  const db = new Store(dir);
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const task = db.change(db.create('Resume fixture').id, { version: 2, attempt: 3, phase: 'implement',
+    worktreeId: 'tree', run: { dispatchId: 'dispatch' }, acceptance: [{ id: 'C1', text: 'unchanged' }] });
+  const fact = { attempt: 3, version: 2, worktreeId: 'tree', dispatchId: 'dispatch', phase: 'implement',
+    step: 9, slot: 1, checkpoint: { tools: 5, errors: 1, output: 32768, prompt: 'private' }, source: 'private' };
+  db.event(task.id, 'worker_continuation', fact);
+  const pack = handoffFor(db, task);
+  assert.deepEqual(pack.checkpoint, { attempt: 3, step: 9, slot: 1, tools: 5, errors: 1,
+    output: 32768, status: 'worker_continuation' });
+  assert.deepEqual(pack.acceptance, task.acceptance);
+  assert.deepEqual(pack.reports, []);
+  assert.deepEqual(handoffFor(db, { ...task, attempt: 4, run: null }).checkpoint, pack.checkpoint);
+  for (const patch of [{ phase: 'verify' }, { version: 3 }, { worktreeId: 'different' }, { attempt: 5 },
+    { run: { dispatchId: 'other' } }]) assert.equal(handoffFor(db, { ...task, ...patch }).checkpoint, undefined);
+  db.event(task.id, 'worker_report', { taskId: task.id, version: 2, attempt: 3, phase: 'implement',
+    outcome: 'blocked', summary: 'Late report', late: true });
+  assert.equal(handoffFor(db, task).checkpoint, undefined);
+  assert.deepEqual(db.get(task.id), task);
 });
