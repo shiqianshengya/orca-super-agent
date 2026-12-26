@@ -8,11 +8,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { zstdDecompressSync } from 'node:zlib';
 import { Controller, Store } from '../outputs/orca-super-agent/controller.mjs';
 import { handoffFor } from '../outputs/orca-super-agent/handoff.mjs';
 import { Orca } from '../outputs/orca-super-agent/orca.mjs';
-import { workerMarker } from '../outputs/orca-super-agent/dsh-continuity.mjs';
+import { historicalNotice, workerMarker } from '../outputs/orca-super-agent/dsh-continuity.mjs';
 import { continuityProfile } from './configure-continuity.mjs';
 
 // Real DSH ACP process. Both the Messages endpoint and the Orca CLI boundary are fixtures.
@@ -37,7 +38,9 @@ const server = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString();
   const body = JSON.parse(raw);
-  calls.push({ output: body.max_tokens, old: raw.includes('archived-fixture'), current: raw.includes('refusal-fixture'),
+  calls.push({ output: body.max_tokens, receipt: raw.includes('prior-failure-fixture'),
+    retained: raw.includes('retained-prefix') && raw.includes('retained-suffix'),
+    archived: raw.includes('Original status in audit msg_fixture'), old: raw.includes('archived-fixture'), current: raw.includes('refusal-fixture'),
     continued: raw.includes('达到输出限制'), replan: raw.includes('重新规划') });
   if (scenario === 'in-flight' && calls.length === 2) {
     writeFileSync(join(work, 'request-received'), '2');
@@ -131,9 +134,11 @@ export function apply(ctx, { point }) {
 async function prompt(text, sessionId, crash = false) {
   const proc = spawn(process.execPath, [bin, '--profile', 'acp'], { cwd: work, windowsHide: true,
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, HOME: root, USERPROFILE: root,
-      DSH_HOME: root, DEEPSEEK_API_KEY: 'local-fixture', NO_PROXY: 'localhost,127.0.0.1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+      APPDATA: root, DSH_HOME: root, DEEPSEEK_API_KEY: 'local-fixture', NO_PROXY: 'localhost,127.0.0.1' }, stdio: ['pipe', 'pipe', 'pipe'] });
   let id = 0;
   let report = '';
+  const sizes = [];
+  const previousCalls = calls.length;
   let stderr = '';
   proc.stderr.on('data', data => { stderr += data; });
   const input = createInterface({ input: proc.stdout });
@@ -148,6 +153,7 @@ async function prompt(text, sessionId, crash = false) {
       assert.ok(!msg.error, `${method} failed ${msg.error?.message}`);
       if (msg.id === id && !msg.method) return msg.result;
       const update = msg.params?.update;
+      if (update?.sessionUpdate === 'usage_update') sizes.push(update.size);
       if (update?.sessionUpdate === 'agent_message_chunk') report += update.content.text;
     }
   }
@@ -168,12 +174,82 @@ async function prompt(text, sessionId, crash = false) {
     }
     const result = await request;
     assert.doesNotMatch(stderr, /did not activate|failed to import/i);
+    // An already admitted continuation must produce no request or usage after restart.
+    assert.equal(sizes.length > 0, calls.length > previousCalls);
+    assert.ok(sizes.every(n => n === (readFileSync(patch, 'utf8').includes('contextWindow: 1048576') ? 1048576 : 240000)));
     return { sessionId, stop: result.stopReason, report };
   } finally {
     proc.stdin.end();
     if (proc.exitCode === null) await once(proc, 'exit');
     clearTimeout(deadline);
   }
+}
+
+// Orca's mail-notice arrives via user/message. Only a completed, acknowledged
+// status belonging to this native session is eligible on a later turn.
+async function testStatusHistory() {
+  calls.length = 0;
+  const folder = join(root, 'Orca');
+  mkdirSync(folder);
+  const body = "Coordinator's turn failed: prior-failure-fixture It ended without answering your handoff, so check the item.";
+  const subject = 'Fixture status';
+  const original = '──── From: coordinator (status) ────\nSubject: ' + subject + '\n' + body +
+    "\n[Reply: orca orchestration reply --id msg_fixture --body '...']\nretained-suffix";
+  const text = 'retained-prefix' + original;
+  const first = await prompt(text);
+  assert.ok(calls.at(-1).receipt && !calls.at(-1).archived);
+  const sessionPath = readdirSync(join(root, 'sessions'), { recursive: true })
+    .find(path => path.endsWith('.zstd') && path.includes(first.sessionId));
+  const readRows = () => zstdDecompressSync(readFileSync(join(root, 'sessions', sessionPath)))
+    .toString().trim().split('\n').map(line => JSON.parse(line));
+  const event = readRows().find(row => row.type === 'user/message' && row.data.content[0]?.text === text);
+  assert.ok(event);
+  const mail = new DatabaseSync(join(folder, 'orchestration.db'));
+  const chats = new DatabaseSync(join(folder, 'agent-session-domain.db'));
+  const range = part => [original.indexOf(part), original.indexOf(part) + part.length];
+  const entry = { messageId: 'msg_fixture', runId: 'run_test', from: 'agent', content: { subject: range(subject), body: range(body) } };
+  const from = { kind: 'agent', orchestration: { message: 'mail-notice', mailbox: 'box', messages: [entry] } };
+  const payload = { observedAt: event.time - 10, body: { from, blocks: [{ type: 'text', text: original }] } };
+  const binding = { provider: 'dsh', providerHandleChain: [{ handle: { nativeId: first.sessionId } }] };
+  try {
+    mail.exec('CREATE TABLE messages(id, type, read, delivered_at, run_id, from_handle, to_handle, subject, body)');
+    mail.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('msg_fixture', 'status', 1, 1, 'run_test', 'agent', 'box', subject, body);
+    chats.exec('CREATE TABLE agent_session_records(session_id,record_json); CREATE TABLE journal_items(session_id,kind,message_role,item_id,payload_json,ordinal,turn_completed_at)');
+    chats.prepare('INSERT INTO agent_session_records VALUES (?,?)').run('chat', JSON.stringify(binding));
+    const add = chats.prepare('INSERT INTO journal_items VALUES (?,?,?,?,?,?,?)');
+    add.run('chat', 'message', 'user', 'item', JSON.stringify(payload), 1, null);
+    add.run('chat', 'turn', null, 'end', JSON.stringify({ body: { userItemId: 'item' } }), 2, event.time + 11);
+    const candidate = () => historicalNotice(event, first.sessionId, folder);
+    assert.ok(candidate()?.includes('Original status in audit msg_fixture'));
+    for (const [source, sql] of [
+      [mail, 'UPDATE messages SET read=0'], [mail, 'UPDATE messages SET delivered_at=NULL'],
+      [mail, "UPDATE messages SET type='question'"], [mail, "UPDATE messages SET body='other'"],
+      [mail, "UPDATE messages SET from_handle='other'"], [mail, "UPDATE messages SET to_handle='other'"],
+      [chats, 'UPDATE journal_items SET turn_completed_at=NULL'], [chats, 'DELETE FROM agent_session_records'],
+      [chats, "UPDATE journal_items SET payload_json=json_set(payload_json,'$.body.from.kind','human')"],
+    ]) {
+      source.exec(sql);
+      assert.equal(candidate(), undefined, sql);
+      if (source === mail) mail.prepare('UPDATE messages SET read=1, delivered_at=1, type=?, body=?, from_handle=?, to_handle=?').run('status', body, 'agent', 'box');
+      else {
+        chats.exec('DELETE FROM agent_session_records');
+        chats.prepare('INSERT INTO agent_session_records VALUES (?,?)').run('chat', JSON.stringify(binding));
+        chats.prepare("UPDATE journal_items SET payload_json=? WHERE kind='message'").run(JSON.stringify(payload));
+        chats.prepare("UPDATE journal_items SET turn_completed_at=? WHERE kind='turn'").run(event.time + 11);
+      }
+    }
+    assert.equal(historicalNotice(event, 'different-session', folder), undefined);
+    assert.equal(historicalNotice({ ...event, time: event.time + 60000 }, first.sessionId, folder), undefined);
+  } finally { mail.close(); chats.close(); }
+  for (let i = 0; i < 2; i++) {
+    await prompt('New independent input.', first.sessionId);
+    assert.ok(!calls.at(-1).receipt && calls.at(-1).archived && calls.at(-1).retained);
+  }
+  const rows = readRows();
+  assert.equal(rows.filter(row => row.type === 'compaction/prune').length, 1);
+  assert.equal(rows.filter(row => row.type === 'user/message' && row.data.content[0]?.text === text).length, 1);
+  console.log('PASS completed status only, current and unverified inputs preserved, two ACP restarts, one projection, original audit intact');
 }
 
 async function testReport(mode) {
@@ -340,6 +416,8 @@ try {
   assert.equal(rows.filter(row => row.type === 'compaction/prune').length, 1);
   assert.equal(rows.filter(row => row.type === 'tool/result' && JSON.stringify(row).includes('archived-fixture')).length, 1);
   console.log('PASS two restarts, old excluded, current visible, original audit row retained, projection once');
+  await testStatusHistory();
+  console.log('PASS ACP window 240000 -> 1048576 on resumed session');
   for (const mode of ['refusal-400', 'refusal-500', 'transient', 'resume', 'replan', 'exhausted', 'budget',
       'crash', 'pre-inject', 'unflushed', 'consumed', 'admitted', 'in-flight']) await testReport(mode);
 } finally {

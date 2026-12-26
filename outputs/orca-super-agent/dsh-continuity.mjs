@@ -54,6 +54,65 @@ export function pendingMail(text) {
   return header[0] + [...pending, text.slice(start)].join(',');
 }
 
+// Orca also delivers agent mail as an ACP user message. Never infer delivery
+// from the text alone. Require both the acknowledged envelope and the exact
+// completed native turn in this session. Older Orca schemas keep the original.
+export function historicalNotice(event, sessionId, profile) {
+  const message = event.data;
+  if (!profile || !sessionId || event.surfaceOp !== 'append' || message.source?.kind !== 'user' ||
+      message.content?.length !== 1 || message.content[0].type !== 'text') return;
+  const text = message.content[0].text;
+  if (!text.includes(' (status) ────') || !text.includes("'s turn failed: ")) return;
+  const ids = [...text.matchAll(/^\[Reply: orca orchestration reply --id (msg_[\w-]+) --body /gm)];
+  if (ids.length !== 1) return;
+  const id = ids[0][1];
+  let mail, chats;
+  try {
+    mail = new DatabaseSync(resolve(profile, 'orchestration.db'), { readOnly: true });
+    const notice = mail.prepare(`
+      SELECT run_id, from_handle, to_handle, subject, body FROM messages
+      WHERE id=? AND type='status' AND read=1 AND delivered_at IS NOT NULL`).get(id);
+    if (!notice || !/^.{1,120}'s turn failed: .+ It ended without answering your (?:handoff|question), /s.test(notice.body)) return;
+    chats = new DatabaseSync(resolve(profile, 'agent-session-domain.db'), { readOnly: true });
+    const bindings = chats.prepare(`
+      SELECT session_id FROM agent_session_records
+      WHERE json_extract(record_json,'$.providerHandleChain[#-1].handle.nativeId')=?
+      AND json_extract(record_json,'$.provider')='dsh' LIMIT 2`).all(sessionId);
+    if (bindings.length !== 1) return;
+    const row = chats.prepare(`
+      SELECT item_id, payload_json FROM journal_items
+      WHERE session_id=? AND kind='message' AND message_role='user'
+      AND json_extract(payload_json,'$.observedAt')<=? ORDER BY ordinal DESC LIMIT 1`).get(bindings[0].session_id, event.time);
+    if (!row) return;
+    const { body, observedAt } = JSON.parse(row.payload_json);
+    const envelope = body.from?.orchestration;
+    if (!Number.isSafeInteger(observedAt) || !Number.isSafeInteger(event.time) || event.time - observedAt > 30000) return;
+    if (body.from?.kind !== 'agent' || envelope?.message !== 'mail-notice' ||
+        envelope.mailbox !== notice.to_handle || envelope.messages?.length !== 1 || body.blocks?.length !== 1) return;
+    const entry = envelope.messages[0];
+    if (body.blocks[0].type !== 'text') return;
+    const original = body.blocks[0].text;
+    if (![entry.content?.body, entry.content?.subject].every(range => Array.isArray(range) && range.length === 2 &&
+        range.every(Number.isSafeInteger) && range[0] >= 0 && range[0] < range[1] && range[1] <= original.length)) return;
+    if (entry.messageId !== id || entry.runId !== notice.run_id || entry.from !== notice.from_handle ||
+        !text.endsWith(original) || original.slice(...entry.content.subject) !== notice.subject ||
+        original.slice(...entry.content.body) !== notice.body) return;
+    const ended = chats.prepare(`
+      SELECT 1 FROM journal_items WHERE session_id=? AND kind='turn'
+      AND turn_completed_at IS NOT NULL AND json_extract(payload_json,'$.body.userItemId')=?`).get(bindings[0].session_id, row.item_id);
+    if (!ended) return;
+    const offset = text.length - original.length;
+    const [start, end] = entry.content.body;
+    const summary = '[Orca: prior delivery failed. No answer received. Original status in audit ' + id + '.]';
+    return text.slice(0, offset + start) + summary + text.slice(offset + end);
+  } catch {
+    return;
+  } finally {
+    chats?.close();
+    mail?.close();
+  }
+}
+
 function projectInbox(session, meter, state) {
   const nodes = session.surface.nodes;
   const start = state.through == null ? 0 : nodes.lastIndexOf(state.through) + 1;
@@ -67,19 +126,21 @@ function projectInbox(session, meter, state) {
       state.tools++;
       if (event.data.message.isError) state.errors++;
     }
-    if (event.type !== 'tool/result' || !calls.delete(event.data.message.toolCallId)) continue;
+    const notice = event.type === 'user/message' && process.env.APPDATA
+      ? historicalNotice(event, session.id, resolve(process.env.APPDATA, 'Orca')) : undefined;
+    if (!notice && (event.type !== 'tool/result' || !calls.delete(event.data.message.toolCallId))) continue;
     const original = session.deriveEventMessage(event);
     if (!original) continue;
     const content = original.content.map(block => {
       if (block.type !== 'text') return block;
-      const text = pendingMail(block.text);
+      const text = notice ?? pendingMail(block.text);
       return text === block.text ? block : { ...block, text };
     });
     if (content.every((block, i) => block === original.content[i])) continue;
     session.append([
       ['compaction/prune', { shadowedRange: { start: seq, end: seq }, shadowedSeqs: [seq],
         shadowedTokenCount: meter.estimateMessage(original) }],
-      ['tool/result', { ...event.data, message: { ...original, content } },
+      [event.type, notice ? { ...event.data, content } : { ...event.data, message: { ...original, content } },
         { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }],
     ]);
   }
