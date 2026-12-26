@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Bundle)
 
 $ErrorActionPreference = 'Stop'
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 $zip = (Resolve-Path -LiteralPath $Bundle).Path
 $verified = & (Join-Path $PSScriptRoot 'build-trial-bundle.ps1') -VerifyPath $zip -CompareSource
 $output = [IO.Path]::ChangeExtension($zip, 'exe')

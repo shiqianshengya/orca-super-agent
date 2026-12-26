@@ -7,6 +7,7 @@
 )
 
 $ErrorActionPreference = 'Stop'
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 $fingerprint = (Get-FileHash -LiteralPath $ManifestPath).Hash.ToLowerInvariant()
 if ($PSBoundParameters.ContainsKey('TrustedManifestSHA256') -and $fingerprint -ne $TrustedManifestSHA256) {
     throw 'Manifest does not match the independently trusted digest.'
