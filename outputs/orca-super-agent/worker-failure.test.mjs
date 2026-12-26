@@ -845,3 +845,67 @@ test('a quota flag cannot replay success or a report with work or a question aft
     }
   }
 });
+
+test('a bare legacy report needs a matching retry-safe control-plane failure across restarts', async t => {
+  for (const signal of ['safe', 'missing', 'wrong-operation', 'wrong-session', 'unsafe', 'started', 'unknown-start', 'negative', 'progress', 'refusal', 'stale-owner']) {
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const settings = { ...config, dataDir: queue.dataDir, maxParallel: 1, maxAttempts: 8,
+      workers: ['first', 'backup'].map(id => ({ id, agent: 'codex', family: id, roles: ['any'] })) };
+    const { id, acceptance } = db.create('Apply a single change');
+    const run = { taskId: id, version: 1, attempt: 1, workerId: 'first', operationId: 'launch-1', sessionId: 'original' };
+    const task = db.change(id, { state: 'running', phase: 'implement', run, runVersion: 1, attempt: 1,
+      workerId: 'first', worktreeId, worktreePath: queue.dataDir, launchToken: 'claim' });
+    const report = { taskId: id, version: 1, attempt: 1, outcome: 'failed', summary: 'quota exceeded' };
+    if (signal === 'negative') report.quota = false;
+    if (signal === 'progress') report.files = ['saved.txt'];
+    const data = { operationId: signal === 'wrong-operation' ? 'earlier' : run.operationId,
+      sessionId: signal === 'wrong-session' ? 'other' : run.sessionId, retrySafe: signal !== 'unsafe',
+      executionStarted: signal === 'unknown-start' ? undefined : signal === 'started' };
+    const error = signal === 'missing' ? undefined : { code: 'insufficient_quota', data,
+      message: signal === 'refusal' ? 'user sensitive words detected: quota exceeded' : 'quota exceeded' };
+    const adapter = new Orca(settings, { execute: fakeCli(([, command, address]) => command === 'show'
+      ? { places: [{ state: 'idle' }] } : { state: 'done', orcaSessionId: address, error,
+        entries: [{ kind: 'message', role: 'assistant', text: 'SUPER_AGENT_REPORT\n' + JSON.stringify(report) }] }) });
+    const effects = join(queue.dataDir, 'saved.txt');
+    writeFileSync(effects, signal === 'safe' ? '' : 'x');
+    if (signal === 'stale-owner') db.change(id, { launchToken: 'new-owner' });
+    await Promise.all([db, queue.open()].map(connection => new Controller(settings, connection, adapter).observe(task)));
+    const executor = { inspect: async () => ({ state: 'running' }), launch: async ({ worker, task, attempt }) => {
+      assert.equal(worker.id, 'backup');
+      assert.equal(task.worktreePath, queue.dataDir);
+      assert.deepEqual(task.acceptance, acceptance);
+      appendFileSync(effects, 'x');
+      return { ...run, attempt, sessionId: 'replacement', workerId: worker.id, worktreeId };
+    } };
+    for (let i = 0; i < 2; i++) {
+      const reopened = queue.restart();
+      await runTick(settings, reopened, executor);
+      assert.equal(reopened.get(id).state, ['safe', 'stale-owner'].includes(signal) ? 'running' : 'needs_input', signal);
+      assert.equal(reopened.quotaPaused('first'), signal === 'safe', signal);
+      assert.equal(reopened.history(id, 5, 'worker_report').length, signal === 'stale-owner' ? 0 : 1);
+      const events = reopened.history(id, 5, 'worker_reassign');
+      assert.deepEqual(events.map(e => e.payload.source), signal === 'safe' ? ['session_error'] : []);
+      assert.equal(readFileSync(effects, 'utf8'), 'x');
+    }
+  }
+});
+
+test('a supervised bare message can only use a matching terminal failure, never an in-flight dispatch', async () => {
+  const run = supervisedRun();
+  for (const status of ['failed', 'dispatched']) for (const match of [false, true]) {
+    const lastFailure = { code: 'RESOURCE_EXHAUSTED', data: { dispatchId: match ? run.dispatchId : 'earlier', retrySafe: true, executionStarted: false } };
+    const adapter = new Orca(config, { execute: fakeCli(([, command, address]) => {
+      if (command === 'worker-show') return { dispatch: { id: run.dispatchId, status, lastFailure },
+        worker: { dispatchId: run.dispatchId, orcaSessionId: run.sessionId } };
+      if (command === 'show') return { places: [{ state: 'idle' }] };
+      if (command === 'read') return { state: 'done', orcaSessionId: address,
+        entries: [{ role: 'assistant', kind: 'message', text: 'quota exceeded' }] };
+      return {};
+    }) });
+    const observation = await adapter.inspect(run);
+    assert.equal(Boolean(observation.quota), status === 'failed' && match);
+    if (status === 'dispatched') assert.equal(observation.state, 'unknown');
+    if (observation.quota) assert.equal(observation.quotaSource, 'dispatch_failure');
+  }
+});

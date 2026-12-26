@@ -1502,7 +1502,12 @@ export class Controller {
         return;
       }
       if (current.run?.quotaStop && !observed.quotaStopped && !report) return false;
-      if (rejected && (current.run.sessionId !== task.run.sessionId || current.launchToken !== task.launchToken)) return false;
+      if ((rejected || signaled || bareFailure) && (current.run.sessionId !== task.run.sessionId ||
+          current.launchToken !== task.launchToken || current.workerId !== task.workerId ||
+          current.worktreeId !== task.worktreeId || current.worktreePath !== task.worktreePath ||
+          current.run.operationId !== task.run.operationId)) return false;
+      if (observed.quotaSource && (observed.sessionId !== current.run.sessionId ||
+          observed.dispatchId !== current.run.dispatchId)) return false;
       const base = `continuation:${current.launchToken}:`;
       const continuation = !report && !quota && current.launchToken && store.statement(`
         SELECT kind, json_extract(payload,'$.reason') reason FROM events WHERE task_id=? AND
@@ -1594,7 +1599,8 @@ export class Controller {
         if (current.version === task.runVersion) current.retryPhase = task.phase;
         current.state = 'queued';
         store.event(task.id, 'worker_reassign', { attempt: task.attempt, workerId: task.workerId,
-          reason: quota ? 'provider_quota' : 'turn_ended_without_report' });
+          reason: quota ? 'provider_quota' : 'turn_ended_without_report',
+          ...(quota && observed.quotaSource && { source: observed.quotaSource }) });
       } else if (current.version !== task.runVersion || report) {
         current.retryPhase = null;
         current.state = 'queued';

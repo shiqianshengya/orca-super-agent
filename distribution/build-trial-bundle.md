@@ -24,3 +24,17 @@ powershell.exe -NoProfile -File distribution/build-trial-bundle.ps1 -VerifyPath 
 `-VerifyPath` 单独使用时检查归档内部一致性。`-CompareSource` 还比对本地文件清单、全部输入字节和四个离线依赖，脚本采用与打包时相同的 UTF-8 BOM 规则。构建 EXE 时自动执行源码比对。运行下载的 EXE 或脚本前，先用可信工具和独立渠道的摘要核对整个文件。源码比对的信任起点是本地检出的版本。
 
 解压后可在可信环境使用 `Verify-Release.ps1 -Root $dir -Bundle -TrustedManifestSHA256 $manifestDigest`。此处传入清单文件本身的摘要。安装器加载依赖和调度脚本前会先检查清单中的所有文件，安装后仅复查共享运行文件。
+
+## 从签名提交构建并在安装前验签
+
+在可信 Windows 构建机上使用带 SSH 签名的完整 40 位提交 ID。审核人从独立渠道取得该 ID、发布者的 Ed25519 公钥和公钥指纹。只对已审查的提交执行构建。这里的信任根是预先核对过的发布密钥，项目名固定为 `shiqianshengya/orca-super-agent`。正式发布需要由仓库所有者确认密钥归属。隔离验证用的临时密钥只能用于核对该次实验。
+
+```powershell
+ssh-keygen -lf $trustedPublicKey
+node distribution/release-proof.mjs build $newOutputDir $approvedCommit $trustedPublicKey $signingKey
+node distribution/release-proof.mjs verify $newOutputDir $approvedCommit $trustedPublicKey
+```
+
+构建要求支持 SSH 签名的 Git、Windows OpenSSH、Node.js、已缓存的手机依赖和四个离线安装器。可用 `ORCA_OFFLINE_VENDOR` 指定已缓存安装器的目录。构建器先用指定密钥验证源码提交，再从独立索引检出该提交，执行桌面 ZIP、EXE 和手机控制中心 ZIP 的构建。签名清单 `release.json` 绑定仓库、提交、手机版本以及三个文件的精确名称、字节数和 SHA-256。构建后用同一公钥复验，成功才生成目标目录。
+
+复核人应在独立可信的检出中执行 `verify`，传入仅含三个产物、清单及其 `.sig` 的目录，公钥单独存放。退出码 0 表示该密钥已为指定提交的这组文件签名。验签失败时停止安装。此流程依赖受信的构建环境与签名人，GitHub 分支归属和 Windows Authenticode 发布者身份需要另行核验。单独执行旧打包命令仍可用于本地试用。

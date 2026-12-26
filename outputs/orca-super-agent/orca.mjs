@@ -14,6 +14,23 @@ function quotaFromError(error) {
   return [error, error?.kind, error?.code, error?.message].some(isQuotaError);
 }
 
+// A legacy summary can also be an error from the product under test. Only the
+// control plane can corroborate it. Launch retry safety alone says nothing
+// about actions already taken by a worker.
+function retryableProviderLimit(run, error) {
+  const data = error?.data;
+  if (!['insufficient_quota', 'RESOURCE_EXHAUSTED', 'usageLimitReached'].includes(error?.code) ||
+      data?.retrySafe !== true || data.executionStarted !== false ||
+      error.quota === false || data.quota === false ||
+      isProviderRejection(error.message)) return false;
+  const key = run.dispatchId ? 'dispatchId' : 'operationId';
+  return typeof run[key] === 'string' && run[key].trim() !== '' && data[key] === run[key] &&
+    (data.operationId === undefined || data.operationId === run.operationId) &&
+    (data.dispatchId === undefined || data.dispatchId === run.dispatchId) &&
+    Boolean(sessionAddress(run.sessionId)) &&
+    (data.sessionId === undefined || sessionAddress(data.sessionId) === sessionAddress(run.sessionId));
+}
+
 function quotaFromTranscript(entries) {
   // Status rows are provider output. Quoted errors in prompts, tools and replies are not.
   const last = Array.isArray(entries) && entries.at(-1);
@@ -515,6 +532,7 @@ export class Orca {
     }, { settled }) : null;
     const stopped = live === 'exited' || direct?.state === 'exited';
     // A retained terminal or background command can still look active after Orca settles the dispatch.
+    if (!settled && direct?.quotaSource) return { state: 'unknown', sessionId, detail: '等待原派工确认结束。' };
     if (!settled && !stopped && (direct?.state === 'running' || direct?.report)) return direct;
     sessionId = direct?.sessionId ?? sessionId;
     if (!settled && !stopped && direct?.state !== 'idle' && !['idle', 'done'].includes(activity)) {
@@ -545,6 +563,17 @@ export class Orca {
     if (!report && !succeeded && (direct?.invalidReport || hasReportMarker(lastAssistantReply(entries)?.text))) {
       if (!settled && !stopped) return { state: 'unknown', sessionId, detail: '等待原派工结束并核对报告。' };
       return { state: stopped ? 'exited' : 'idle', sessionId, dispatchId, invalidReport: true };
+    }
+    const bare = report ? isStandaloneQuota(report.summary)
+      : direct?.quotaSource || (!direct?.quota && isStandaloneQuota(direct?.detail));
+    if (bare && !succeeded && !report?.quota) {
+      if (!settled && !stopped) return { state: 'unknown', sessionId, detail: '等待原派工确认结束。' };
+      const safe = dispatchStatus === 'failed' && sessionId && run.sessionId &&
+        report?.quota !== false &&
+        (direct?.quotaSource || retryableProviderLimit(run, dispatch?.lastFailure ?? worker?.lastError));
+      return { state: stopped ? 'exited' : 'idle', sessionId: run.sessionId ?? sessionId, dispatchId,
+        report, detail: direct?.detail, usage: dispatch?.usage ?? worker?.usage,
+        ...(safe && { quota: true, quotaSource: 'dispatch_failure' }) };
     }
     const quota = !report && !succeeded && (direct?.quota || quotaFromError(worker?.lastError) ||
       quotaFromError(dispatch?.lastFailure) || quotaFromTranscript(entries));
@@ -683,9 +712,16 @@ export class Orca {
         return { state: 'unknown', sessionId: address, detail: readError?.message };
       }
       const report = read && (settled || read.state === 'done') ? matchingReport(read.entries, run) : undefined;
+      const last = Array.isArray(read?.entries) && read.entries.at(-1);
+      const bare = isStandaloneQuota(report?.summary) || (!report && last?.role === 'assistant' &&
+        !last.shortened && isStandaloneQuota(last.text));
+      if (bare && report?.quota !== false && (settled || read?.state === 'done') && read?.orcaSessionId && run.sessionId &&
+          last === lastAssistantReply(read.entries) && retryableProviderLimit(run, read.error)) {
+        return { state: 'idle', report, sessionId: run.sessionId, quota: true, quotaSource: 'session_error',
+          ...(!report && { detail: last.text }) };
+      }
       if (report) return { state: 'idle', report, sessionId: address };
       // The gateway echoes the rejected term, which may itself look like a quota error.
-      const last = Array.isArray(read?.entries) && read.entries.at(-1);
       if (run.kind === 'chat' && sessionAddress(read?.orcaSessionId) === address &&
           (read.state === 'done' || (read.state == null && (settled || run.dispatchId || places?.length))) &&
           last?.kind === 'error' && !last.shortened && isProviderRejection(last.text)) {
@@ -696,7 +732,10 @@ export class Orca {
         if (hasReportMarker(lastAssistantReply(read?.entries)?.text)) {
           return { state: 'idle', sessionId: address, invalidReport: true };
         }
-        if (last?.role === 'assistant' && !last.shortened && isStandaloneQuota(last.text) && !quotaFromError(read?.error)) {
+        if (last?.role === 'assistant' && !last.shortened && isStandaloneQuota(last.text) &&
+            (!quotaFromError(read?.error) || read.error.quota === false || read.error.data?.quota === false ||
+              read.error.data?.retrySafe !== undefined || read.error.data?.executionStarted !== undefined ||
+              isProviderRejection(read.error.message))) {
           return { state: 'idle', sessionId: address, detail: last.text };
         }
       }
