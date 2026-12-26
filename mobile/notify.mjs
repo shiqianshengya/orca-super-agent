@@ -7,6 +7,64 @@ import {
   hkdfSync,
   randomBytes,
 } from 'node:crypto'
+import { lookup } from 'node:dns'
+import { request } from 'node:https'
+import { BlockList, isIP } from 'node:net'
+
+const defaultHosts = new Set([
+  'web.push.apple.com', 'fcm.googleapis.com', 'updates.push.services.mozilla.com',
+  ...(process.env.ORCA_PUSH_HOSTS || '').split(',').map(name => name.trim().toLowerCase()).filter(Boolean),
+])
+
+export function allowedPushEndpoint(value, hosts = defaultHosts) {
+  if (typeof value !== 'string' || value.length > 2048 || !URL.canParse(value)) return false
+  const url = new URL(value)
+  return url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.hash &&
+    url.href === value && url.hostname.includes('.') && !url.hostname.startsWith('[') &&
+    !isIP(url.hostname) && hosts.has(url.hostname)
+}
+
+const excluded = new BlockList()
+for (const range of ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+  '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
+  '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3',
+  '2001::/23', '2001:db8::/32', '2002::/16', '3fff::/20']) {
+  const [address, prefix] = range.split('/')
+  excluded.addSubnet(address, Number(prefix), isIP(address) === 6 ? 'ipv6' : 'ipv4')
+}
+const globalV6 = new BlockList()
+globalV6.addSubnet('2000::', 3, 'ipv6')
+
+// Validate the exact addresses passed to the socket, without a second DNS lookup.
+export function lookupPushHost(hostname, options, callback, resolve = lookup) {
+  resolve(hostname, { family: options.family, all: true }, (error, records) => {
+    if (error) return callback(error)
+    const allowed = records.filter(({ address, family }) => {
+      if (family !== isIP(address) || address.includes('%')) return false
+      if (family === 4) return !excluded.check(address)
+      return family === 6 && globalV6.check(address, 'ipv6') && !excluded.check(address, 'ipv6')
+    })
+    if (!allowed.length) return callback(new Error('Push destination unavailable'))
+    if (options.all) return callback(null, allowed)
+    callback(null, allowed[0].address, allowed[0].family)
+  })
+}
+
+function postPush(endpoint, { headers, body, signal }) {
+  return new Promise((resolve, reject) => {
+    // One TLS request. No shared socket or redirect following.
+    const req = request(endpoint, {
+      method: 'POST', headers: { ...headers, 'Content-Length': body.length }, signal,
+      agent: false, lookup: lookupPushHost, rejectUnauthorized: true,
+    }, res => {
+      const status = res.statusCode
+      res.destroy()
+      resolve({ status, ok: status >= 200 && status < 300 })
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
 
 const ALLOWED_AUDIT_FIELDS = new Set([
   'action',
@@ -141,8 +199,9 @@ export function encryptWebPush(subscription, payloadText, vapid, nowSec) {
   }
 }
 
-export async function sendWebPush(subscription, payload, vapid, fetchImpl = fetch) {
+export async function sendWebPush(subscription, payload, vapid, fetchImpl = postPush, hosts = defaultHosts) {
   try {
+    if (!allowedPushEndpoint(subscription.endpoint, hosts)) throw new Error('Push destination unavailable')
     const { body, headers } = encryptWebPush(subscription, JSON.stringify(payload), vapid)
     const res = await fetchImpl(subscription.endpoint, {
       method: 'POST',
@@ -156,12 +215,12 @@ export async function sendWebPush(subscription, payload, vapid, fetchImpl = fetc
       status: res.status,
       expired: res.status === 404 || res.status === 410,
     }
-  } catch (err) {
+  } catch {
     return {
       ok: false,
       status: 0,
       expired: false,
-      error: err?.message || 'Push request failed',
+      error: 'Push request failed',
     }
   }
 }

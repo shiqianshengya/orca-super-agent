@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {brotliCompressSync,gzipSync} from 'node:zlib'
 import QRCode from 'qrcode'
 import {Problem} from './queue.mjs'
-import {sendWebPush} from './notify.mjs'
+import {allowedPushEndpoint,sendWebPush} from './notify.mjs'
 
 const digest = s => createHash('sha256').update(s).digest()
 const lifetime = 7 * 86400
@@ -98,7 +98,7 @@ function handler(originFor,assets,api) {
   })
 }
 
-export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,onStop=()=>{},fetchImpl=fetch,pushIntervalMs=15000}={}) {
+export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,onStop=()=>{},fetchImpl,pushHosts,pushIntervalMs=15000}={}) {
   let publicOrigin, pairedOrigin, adminOrigin, qr, secret, expires=0, attempts=0, closed=false, pushTimer=null
   const devices=new Map()
   const cursors=new Map()
@@ -163,7 +163,7 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
       if(!c || c.id!==sub.deviceId || sub.origin!==publicOrigin)continue
       for(const {seq,...note} of queue.noticesAfter(c.seq)){
         if(closed || cursors.get(sub.endpoint)!==c || sub.origin!==publicOrigin || c.expires<=clock())break
-        const res=await sendWebPush(sub,note,vapid,fetchImpl)
+        const res=await sendWebPush(sub,note,vapid,fetchImpl,pushHosts)
         if(closed || cursors.get(sub.endpoint)!==c)break
         if(res.expired){
           cursors.delete(sub.endpoint)
@@ -215,7 +215,8 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
     }
     if(q.op==='session') return identity(session)
     if(q.op==='push_subscribe'){
-      const binding=cursors.get(q.subscription?.endpoint)
+      if (!allowedPushEndpoint(q.subscription?.endpoint,pushHosts)) fail('推送地址未获电脑授权，请使用站内通知。',403)
+      const binding=cursors.get(q.subscription.endpoint)
       if(binding && binding.id!==session.id)fail('该推送订阅已绑定其他设备。',409)
     }
     const payload = (q.op==='push_subscribe' || q.op==='push_unsubscribe')
