@@ -815,3 +815,33 @@ test('typed Orca receipts cannot turn malformed output or assistant prose into a
     assert.equal(result.writes, 1);
   }
 });
+
+test('a quota flag cannot replay success or a report with work or a question after restart', async t => {
+  for (const kind of [undefined, 'chat']) for (const signal of ['transport', 'report']) {
+    for (const patch of [{ outcome: 'success' }, { files: ['writes.txt'] }, { checks: [{ name: 'write', status: 'passed' }] },
+      { question: 'Confirm the previous write?' }]) {
+      const queue = temporaryQueue(t);
+      const store = queue.open();
+      const { id } = store.create('Append once');
+      const run = { kind, taskId: id, version: 1, attempt: 1, workerId: 'first', sessionId: 'original' };
+      const task = store.change(id, { run, state: 'running', phase: 'implement', workerId: 'first', runVersion: 1, attempt: 1 });
+      const report = { taskId: id, version: 1, attempt: 1, outcome: 'failed', summary: 'quota exceeded', ...patch };
+      const observation = { state: 'idle', report };
+      if (signal === 'report') report.quota = true;
+      else observation.quota = true;
+      const workers = ['first', 'backup'].map(id => ({ id, family: id, agent: 'codex', roles: ['any'] }));
+      const settings = { dataDir: queue.dataDir, workers, maxParallel: 1, maxAttempts: 8 };
+      let launches = 0;
+      const executor = { inspect: async () => observation, launch: async () => { launches++; return run; } };
+      await new Controller(settings, store, executor).observe(task);
+      const after = queue.restart();
+      await runTick(settings, after, executor);
+      assert.equal(after.get(id).state, 'needs_input');
+      assert.equal(after.get(id).evidence.quotaUnconfirmed, true);
+      assert.equal(after.history(id, 10, 'worker_report').length, 1);
+      assert.equal(after.history(id, 10, 'worker_reassign').length, 0);
+      assert.equal(after.quotaPaused('first'), false);
+      assert.equal(launches, 0);
+    }
+  }
+});

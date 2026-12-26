@@ -35,7 +35,8 @@ const failedChecks = (report) => array(report?.checks).filter((check) => check?.
 const phaseAction = (phase) => phase === 'verify' ? 'review' : 'dispatch'
 
 function currentEvidence(evidence, task) {
-  return evidence?.taskId === task.id && evidence.version === task.version && PHASES.includes(evidence.phase)
+  return evidence?.taskId === task.id && !evidence.quotaUnconfirmed &&
+    evidence.version === task.version && PHASES.includes(evidence.phase)
 }
 
 export function hasVerification(evidence, task) {

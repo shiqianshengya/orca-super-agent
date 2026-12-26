@@ -1481,12 +1481,18 @@ export class Controller {
     const invalidReport = !report && (observed.invalidReport === true || observed.report != null ||
       (observed.emptyOutput === true && observed.quota !== true));
     const signaled = observed.quota === true || report?.quota === true;
-    const quota = signaled && !rejected && !denied && !invalidReport;
+    const simpleFailure = report?.outcome === 'failed' && !report.files.length && !report.checks.length &&
+      !report.question && !report.collaboration;
     const bareFailure = observed.report
-      ? legacy && report?.outcome === 'failed' && !report.files.length && !report.checks.length &&
-        !report.question && !report.collaboration && isStandaloneQuota(report.summary)
+      ? legacy && simpleFailure && isStandaloneQuota(report.summary)
       : isStandaloneQuota(observed.detail);
-    if (denied && report?.quota) delete report.quota;
+    // A positive signal cannot authorize replay over a receipt that already shows work.
+    const conflict = signaled && (denied || (report && !simpleFailure));
+    const quota = signaled && !rejected && !conflict && !invalidReport;
+    if (conflict && report) {
+      delete report.quota;
+      report.quotaUnconfirmed = true;
+    }
     let healingCheck;
     await store.commitChange(task.id, (current) => {
       if (current.state === 'cancel_pending' || !current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
@@ -1544,14 +1550,16 @@ export class Controller {
       }
       current.run = null;
       current.stopAttempted = false;
-      store.settleDispatch(current,quota ? 'quota' : report?.outcome ?? 'unconfirmed',observed.usage);
+      const settlement = conflict ? 'unconfirmed' : quota ? 'quota' : report?.outcome ?? 'unconfirmed';
+      store.settleDispatch(current, settlement, observed.usage);
       recordReport(store, current, report, task.run.dispatchId, { quota });
-      if (!quota && !invalidReport && !rejected && current.version === task.runVersion && (bareFailure || (denied && signaled))) {
+      if (!quota && !invalidReport && !rejected && current.version === task.runVersion && (bareFailure || conflict)) {
         current.state = 'needs_input';
         current.retryPhase = null;
         current.detail = '执行器的额度信息无法确认来源。请核对本轮报告和工作区已有改动，再决定是否继续。';
         store.event(task.id, 'quota_unconfirmed', { version: task.runVersion, attempt: task.attempt,
-          workerId: task.workerId, conflictingFlags: Boolean(denied && signaled) });
+          workerId: task.workerId, conflictingFlags: Boolean(denied && signaled),
+          progressReported: Boolean(report && !simpleFailure) });
         return;
       }
       if (this.config.selfHeal?.enabled === true && current.version === task.runVersion &&
