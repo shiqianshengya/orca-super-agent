@@ -434,6 +434,60 @@ test('business quota text retains evidence while a simulated transport quota fai
   }
 });
 
+test('legacy quota replay requires a positive flag and no veto, even after reopen', async t => {
+  for (const transport of [undefined, false, true]) for (const envelope of ['none', undefined, false, true]) {
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const { id } = db.create('Apply a single update');
+    const workers = ['first', 'backup'].map(id => ({ id, agent: 'codex', family: id, roles: ['any'] }));
+    const settings = { projectPath: queue.dataDir, dataDir: queue.dataDir, workers, maxParallel: 1, maxAttempts: 8 };
+    const run = { taskId: id, version: 1, attempt: 1, workerId: 'first', sessionId: 'original' };
+    const task = db.change(id, { state: 'running', phase: 'implement', run, runVersion: 1, attempt: 1,
+      workerId: 'first', worktreeId: 'fixture', worktreePath: queue.dataDir, acceptance: [{ id: 'C1', text: 'One write' }] });
+    const observed = { state: 'exited' };
+    if (transport !== undefined) observed.quota = transport;
+    if (envelope === 'none') observed.detail = 'quota exceeded';
+    else {
+      observed.report = { taskId: id, version: 1, attempt: 1, outcome: 'failed', summary: 'quota exceeded' };
+      if (envelope !== undefined) observed.report.quota = envelope;
+    }
+    const flags = [transport, envelope];
+    const replay = flags.includes(true) && !flags.includes(false);
+    const writes = join(queue.dataDir, 'writes.txt');
+    writeFileSync(writes, replay ? '' : 'x');
+    const launches = [];
+    const executor = {
+      inspect: async receipt => receipt.sessionId === 'original' ? observed : { state: 'running' },
+      launch: async ({ task, worker, attempt }) => {
+        launches.push([worker.id, task.phase, attempt]);
+        if (task.phase === 'implement') appendFileSync(writes, 'x');
+        return { ...run, workerId: worker.id, attempt, sessionId: 'fallback', worktreeId: task.worktreeId, worktreePath: queue.dataDir };
+      },
+    };
+    await Promise.all([db, queue.open()].map(store => new Controller(settings, store, executor).observe(task)));
+    for (let i = 0; i < 2; i++) {
+      const reopened = queue.restart();
+      await runTick(settings, reopened, executor);
+      const after = reopened.get(id);
+      assert.equal(after.state, replay ? 'running' : 'needs_input');
+      assert.equal(after.attempt, replay ? 2 : 1);
+      assert.deepEqual(after.acceptance, task.acceptance);
+      assert.equal(after.worktreePath, task.worktreePath);
+      assert.equal(reopened.quotaPaused('first'), replay);
+      const reports = reopened.history(id, 5, 'worker_report');
+      assert.equal(reports.length, Number(Boolean(observed.report)));
+      if (observed.report) {
+        assert.equal(Boolean(reports[0].payload.quota), replay);
+        if (!replay) assert.equal(after.evidence.summary, observed.report.summary);
+      }
+      assert.equal(reopened.history(id, 5, 'quota_unconfirmed').length, Number(!replay));
+      assert.deepEqual(reopened.history(id, 5, 'worker_reassign').map(e => e.payload.reason), replay ? ['provider_quota'] : []);
+      assert.deepEqual(launches, replay ? [['backup', 'implement', 2]] : []);
+      assert.equal(readFileSync(writes, 'utf8'), 'x');
+    }
+  }
+});
+
 test('a session limit is a quota signal on a bound provider status only', async () => {
   const run = supervisedRun();
   const text = 'Codex hit its session limit.';

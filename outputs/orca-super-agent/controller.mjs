@@ -1472,12 +1472,17 @@ export class Controller {
     const verification = checkReportCommit(report, task, this.config);
     if (verification) await verification;
     const rejected = observed.providerRejected === true && !report && !observed.completion;
-    // Only legacy untyped executors used a bare status in place of a quota flag.
-    const legacyQuota = !task.run.kind && (observed.report
+    // A legacy failure can quote the product under test after a successful write.
+    // Only structured quota signals authorize replay. A negative flag vetoes a conflicting one.
+    const legacy = !task.run.kind;
+    const denied = legacy && (observed.quota === false || (report && observed.report.quota === false));
+    const signaled = observed.quota === true || report?.quota === true;
+    const quota = !rejected && !denied && signaled;
+    const bareFailure = legacy && (observed.report
       ? report?.outcome === 'failed' && !report.files.length && !report.checks.length &&
         !report.question && !report.collaboration && isStandaloneQuota(report.summary)
       : isStandaloneQuota(observed.detail));
-    const quota = !rejected && (observed.quota === true || report?.quota === true || legacyQuota);
+    if (denied && report?.quota) delete report.quota;
     let healingCheck;
     await store.commitChange(task.id, (current) => {
       if (current.state === 'cancel_pending' || !current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
@@ -1537,6 +1542,14 @@ export class Controller {
       current.stopAttempted = false;
       store.settleDispatch(current,quota ? 'quota' : report?.outcome ?? 'unconfirmed',observed.usage);
       recordReport(store, current, report, task.run.dispatchId, { quota });
+      if (!quota && !rejected && (bareFailure || (denied && signaled)) && current.version === task.runVersion) {
+        current.state = 'needs_input';
+        current.retryPhase = null;
+        current.detail = '旧执行器的额度信息无法确认来源。请核对本轮报告和工作区已有改动，再决定是否继续。';
+        store.event(task.id, 'quota_unconfirmed', { version: task.runVersion, attempt: task.attempt,
+          workerId: task.workerId, conflictingFlags: Boolean(denied && signaled) });
+        return;
+      }
       if (this.config.selfHeal?.enabled === true && current.version === task.runVersion &&
           !quota && !report?.collaboration && report?.outcome === 'failed') {
         healingCheck = report.checks.find((check) => check.status === 'failed' && check.details &&
