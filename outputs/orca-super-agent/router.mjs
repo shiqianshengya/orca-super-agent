@@ -216,7 +216,7 @@ function taskSignals(scopeText, task, latest) {
   return signals
 }
 
-function decisionContext({ task, workers, history, evidence, feedback, adaptive }) {
+function decisionContext({ task, workers, history, evidence, feedback, adaptive, originalWorkers }) {
   const reports = recentReports(history, evidence, task)
   const failures = reports.filter((report) => unsuccessfulReport(report, task))
   const latest = currentEvidence(evidence, task) ? evidence : reports.at(-1) ?? null
@@ -240,8 +240,11 @@ function decisionContext({ task, workers, history, evidence, feedback, adaptive 
   } : null
   const reportText = [latest?.summary, ...array(latest?.blockers)].join('\n')
   const uncertain = traits.failed || traits.blocked || traits['failed-checks'] || NO_PROGRESS.test(reportText)
-  const producerId = producerReport(reports)?.workerId
-  const producer = workers.find((worker) => worker.id === producerId) ?? (producerId ? { id: producerId } : null)
+  const produced = producerReport(reports)
+  const producerId = produced?.workerId
+  const profile = (originalWorkers ?? workers).find(worker => worker.id === producerId)
+  const producer = originalWorkers && producerId ? { ...profile, id: producerId, model: produced.model ?? profile?.model }
+    : profile ?? (producerId ? { id: producerId } : null)
   // Ordinary local decisions only need one phase ranking. Model planning can ask for more.
   const rankings = Object.create(null)
   const rank = (phase) => rankings[phase] ??= workerRanking({ workers, phase, preference: preferenceFor(phase, traits, uncertain),
@@ -475,7 +478,7 @@ export function inspectRoutingReplay(report) {
 }
 
 export async function decide({ task, workers = [], history = [], evidence = null, config = {}, workspaceNotes = [], feedback = {} }) {
-  const context = decisionContext({ task, workers, history, evidence, feedback, adaptive: config.adaptiveRouting })
+  const context = decisionContext({ task, workers, history, evidence, feedback, adaptive: config.adaptiveRouting, originalWorkers: config.reviewProfiles })
   const fallback = localDecision(task, context)
   const router = config.router
   const conclude = (decision, source, planner) => ({

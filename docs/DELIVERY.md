@@ -25,3 +25,9 @@ Windows 实际启动多个监督进程，先终止隔离总控，再终止隔离
 53 项通过。初次派工遇到全部合资格模型冷却时保存恢复时间，重开数据库不抢跑。原工作区缺依赖只允许一次只读核对，凭据缺失和无报告实现均未重派。包括跨进程回执、额度及取消回归。执行器使用本地夹具，未改变上游模型限制。
 
 运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs outputs/orca-super-agent/worker-failure.test.mjs`。
+
+## P4 Bind automatic acceptance and bounded repairs to independent receipts
+
+57 项通过。控制器配合合成报告复现失败、修正、重开数据库、跨家族复核通过。工作区与 C1 保持不变。同家族、运行时切换、缺项、反复失败均未放行。验收依据仍是 Worker 提供的证据与原有校验器，未证明其每一条描述在现实中为真。
+
+运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs outputs/orca-super-agent/routing.test.mjs outputs/orca-super-agent/rework.test.mjs outputs/orca-super-agent/acceptance.test.mjs`。

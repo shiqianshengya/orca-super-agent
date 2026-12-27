@@ -1261,6 +1261,7 @@ export class Controller {
       return;
     }
     const history = store.history(task.id);
+    const autonomous = delegated(store,config,claimed);
     const sample = reviewSample(claimed, claimed.evidence, history, config.workers);
     if (policy.pilot && sample && !sample.passed) {
       const producer = store.history(task.id,config.maxAttempts,'dispatch_intent')
@@ -1274,7 +1275,7 @@ export class Controller {
     try {
       const unavailable = new Set(claimed.failedWorkerIds ?? []);
       const workers = config.workers.filter((item) => !unavailable.has(item.id) && !store.quotaPaused(providerFor(item)));
-      let router = config.router;
+      let router = autonomous && claimed.evidence?.phase==='verify' ? null : config.router;
       if (router?.provider === 'gemini-cli' && store.quotaPaused('gemini')) router = null;
       if (router && this.modelBudget) {
         if (!this.modelBudget.routerUnits) router = null;
@@ -1286,7 +1287,7 @@ export class Controller {
         })) router=null;
       }
       const args = { task: claimed, workers, history, evidence: claimed.evidence, feedback,
-        config: { ...config, router },
+        config: { ...config, router, ...(autonomous && {reviewProfiles:config.workers}) },
         workspaceNotes: notes.map(({ text }) => text) };
       decision = await decide(args);
       let candidates = workers;
@@ -1312,7 +1313,7 @@ export class Controller {
           }
         }
       }
-      if (config.independentReview === true && decision.action === 'review' &&
+      if ((autonomous || config.independentReview === true) && decision.action === 'review' &&
           decision.routing.candidates.find(item => item.id === decision.workerId)?.independence !== 'different-family') {
         decision = {action:'needs_input', reason:'缺少已确认的跨模型家族复核者，保留原证据。'};
       }
@@ -1359,6 +1360,26 @@ export class Controller {
         }
       }
       current.detail = decision.reason;
+      if (autonomous && (!delegated(store,config,current) || current.attempt !== claimed.attempt)) {
+        Object.assign(current,{state:'needs_input',detail:'委托授权或派工轮次已改变，保留原报告。'});
+        return;
+      }
+      if (autonomous && current.evidence?.phase==='verify' &&
+          (decision.action==='finish' || decision.phase==='implement' && decision.action==='dispatch')) {
+        const passed = decision.action==='finish';
+        const reviews = store.audit(current.id,config.maxAttempts).filter(a=>a.intent.version===current.version);
+        const hasReceipt = (attempt,id,phase) => reviews.some(a=>a.intent.attempt===attempt &&
+          a.intent.workerId===id && a.intent.phase===phase && a.receipt && a.usage?.outcome &&
+          a.receipt.worktreeId===current.worktreeId);
+        if (!sample || sample.passed!==passed || sample.reviewedAttempt!==current.attempt ||
+            !hasReceipt(sample.producerAttempt,sample.workerId,sample.phase) ||
+            !hasReceipt(sample.reviewedAttempt,sample.reviewerId,'verify')) {
+          Object.assign(current,{state:'needs_input',detail:'缺少同一工作区的独立复核证据，保留报告。'});
+          return;
+        }
+        store.event(current.id,passed?'dispatcher_verified':'dispatcher_rework',
+          {version:current.version,...sample},'review-decision:'+current.id+':'+current.version+':'+current.attempt);
+      }
       if (decision.action === 'needs_input') {
         if (environmentProbe(store,config,current)) {
           Object.assign(current,{state:'queued',retryPhase:'investigate',probeAttempt:current.attempt+1,

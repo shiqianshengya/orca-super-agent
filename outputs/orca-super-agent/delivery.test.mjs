@@ -131,3 +131,46 @@ test('P3 only one environment probe, never redo missing-report writes or request
     }finally{c.close()}
   }
 });
+
+const verified = (ok=true) => ({outcome:ok?'success':'failed',checks:[{criterionId:'C1',
+  name:'visual',status:ok?'passed':'failed',details:ok?'no overflow':'overflow 12px'}]});
+test('P4 independent review drives one repair and keeps the original criteria through reopen',async t=>{
+  const {store,config}=fixture(t);team(config);
+  const prompts=[],ex=transport(prompts,run=>verified(run.attempt!==2));
+  const task=store.create('实现界面');
+  const criteria=[{id:'C1',text:'无溢出'}];
+  store.change(task.id,row=>{row.acceptance=criteria});
+  const c=new Controller(config,store,ex);c.start();
+  try{for(let i=0;i<4;i++)await c.tick()}finally{c.close()}
+  const second=new Store(config.dataDir),cc=new Controller(config,second,ex);
+  try{
+    cc.start();for(let i=0;i<8;i++)await cc.tick();
+    const done=store.get(task.id);
+    assert.equal(done.state,'completed',done.detail);
+    assert.deepEqual(done.acceptance,criteria);
+    assert.deepEqual(prompts.map(p=>p.worker),['author','review','author','review']);
+    for(const kind of ['dispatcher_verified','dispatcher_rework'])assert.equal(store.history(task.id,50,kind).length,1);
+    assert.equal(done.version,1);
+  }finally{cc.close();second.close()}
+});
+test('P4 same family, swapped runtime profile, missing criterion or endless failure cannot pass',async t=>{
+  for(const scenario of ['same-family','swapped','incomplete','endless']){
+    const {store,config}=fixture(t);team(config);
+    config.maxAttempts=6;
+    if(scenario==='same-family')config.workers[1].model='gpt-6';
+    const task=store.create('实现界面');
+    store.change(task.id,row=>{row.acceptance=[{id:'C1',text:'无溢出'}]});
+    const prompts=[],ex=transport(prompts,run=>scenario==='incomplete'?{outcome:'success',checks:[]}:
+      verified(scenario!=='endless'||run.attempt%2===1));
+    const launch=ex.launch;
+    if(scenario==='swapped')ex.launch=async args=>({...await launch(args),effectiveModel:'gpt'});
+    const c=new Controller(config,store,ex);c.start();
+    try{
+      for(let i=0;i<14;i++)await c.tick();
+      assert.equal(store.get(task.id).state,'needs_input',scenario);
+      assert.equal(store.history(task.id,50,'dispatcher_verified').length,0);
+      assert.ok(prompts.length<=config.maxAttempts);
+      if(scenario==='same-family')assert.equal(prompts.length,1);
+    }finally{c.close()}
+  }
+});

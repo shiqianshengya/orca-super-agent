@@ -170,3 +170,16 @@
 (assert (and useFirst useSecond))
 (check-sat) ; expect unsat
 (pop)
+
+; P69. Alias profiles can name the same underlying family.
+(push)
+(declare-const author Int)
+(declare-const verifier Int)
+(declare-fun family (Int) Int)
+(assert (distinct author verifier))
+(assert (= (family author) (family verifier)))
+(check-sat) ; expect sat
+(get-value (author verifier (family author) (family verifier)))
+(assert (distinct (family author) (family verifier)))
+(check-sat) ; expect unsat
+(pop)
