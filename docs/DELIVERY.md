@@ -7,3 +7,9 @@
 Windows 实际启动多个监督进程，先终止隔离总控，再终止隔离 Watchdog。两次恢复均通过，维护暂停有效，任务与派工回执均为零。另做三轮双进程争抢、心跳过期和死亡接管，223 项通过。P66 验证写事务串行时的互斥，并给出仅看心跳会误判的反例。此试验不含真实模型或挂死且仍持有进程的强杀。
 
 运行 `node --no-warnings --test --test-concurrency=4 outputs/orca-super-agent/*.test.mjs mobile/test/*.test.mjs distribution/*.test.mjs` 和 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File distribution/check-guard.ps1`。
+
+## P1 Scope delegated decisions to new work and recheck local handoffs
+
+14 项通过，含 128 个边界组合和真实隔离 Git worktree。外部项目、旧任务和不明回执不进入委托。交接要求本地策略文件、明确允许的项目规则、有效审批保护和原有提交核验。执行前撤销授权不会创建分支。生产部署、建仓、凭证和合并等已有审批约束保持。
+
+运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs`。

@@ -6,6 +6,7 @@ import { dirname, join, normalize, resolve } from 'node:path';
 import { approvalTaskId, commitPattern as sha, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
 import { hasVerification } from './router.mjs';
 import { taskQuestion } from './worker-report.mjs';
+import { handoffRules } from './delivery.mjs';
 
 const exec = promisify(execFile);
 const stamp = () => new Date().toISOString();
@@ -146,7 +147,7 @@ export class Approvals {
   handoffPolicy(task, source, target) {
     const action = { type: 'local_handoff', projectPath: this.config.projectPath,
       taskId: task.id, taskVersion: task.version, source, target };
-    return evaluateActionPolicy(this.config.actionPolicy, action, {
+    return evaluateActionPolicy(handoffRules(this.store,this.config,task), action, {
       ...action, origin: 'controller', cleanWorkspace: true,
       verificationPassed: hasVerification(task.result, task), verifiedCommit: task.result?.verifiedCommit,
     });

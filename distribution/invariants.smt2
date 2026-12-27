@@ -147,3 +147,15 @@
 (check-sat) ; expect sat
 (get-value (late alive))
 (pop)
+
+; P67. Exact task cutoff, scope, and evidence. Revocation before applying a new ref.
+(push)
+(declare-const created Int)
+(declare-const cutoff Int)
+(declare-const localGrant Bool)
+(declare-const approved Bool)
+(declare-const verified Bool)
+(define-fun applyRef () Bool (and approved verified localGrant (> created cutoff)))
+(assert (and applyRef (or (<= created cutoff) (not localGrant) (not verified))))
+(check-sat) ; expect unsat
+(pop)
