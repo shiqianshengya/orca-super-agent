@@ -25,11 +25,15 @@ export function continuityProfile(source, plugin, projects) {
   const finish = '# Orca continuity end';
   const first = lines.indexOf(begin);
   const last = lines.indexOf(finish);
+  let quotaRoute;
   if (first !== -1 || last !== -1) {
-    if (first < 0 || last !== first + 6 || lines[first + 2] !== '    - id: orca-continuity') {
+    if (first >= 0 && last === first + 7 && lines[first + 6].startsWith('        quotaRoute: ')) {
+      quotaRoute = lines[first + 6];
+    }
+    if (first < 0 || last !== first + (quotaRoute ? 7 : 6) || lines[first + 2] !== '    - id: orca-continuity') {
       throw new Error('Review the existing Orca continuity entry.');
     }
-    lines.splice(first, 7);
+    lines.splice(first, last - first + 1);
   }
   if (lines.some(line => /id: orca-continuity/.test(line))) throw new Error('Duplicate Orca continuity entry.');
   if (lines.at(-1) === '') lines.pop();
@@ -37,7 +41,7 @@ export function continuityProfile(source, plugin, projects) {
   if (!projectFiles.length) throw new Error('At least one project is required.');
   return [...lines, begin, '- insert:', '    - id: orca-continuity',
     `      name: ${JSON.stringify(pathToFileURL(plugin).href)}`, '      config:',
-    `        projects: ${JSON.stringify(projectFiles)}`, finish, ''].join(newline);
+    `        projects: ${JSON.stringify(projectFiles)}`, ...(quotaRoute ? [quotaRoute] : []), finish, ''].join(newline);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

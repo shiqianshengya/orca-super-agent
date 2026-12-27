@@ -33,6 +33,19 @@ const refusal = 'user sensitive words detected: synthetic-fixture (request id: l
 let scenario;
 let taskId;
 const server = createServer(async (req, res) => {
+  if (scenario === 'quota' && req.url.endsWith('/chat/completions')) {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    const payload = JSON.parse(Buffer.concat(parts));
+    calls.push({ alternate: payload.model, effort: payload.reasoning_effort,
+      prompt: JSON.stringify(payload.messages).includes('Synthetic quota test') });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = (delta, finish_reason) => res.write('data: ' + JSON.stringify({ id: 'fixture',
+      model: payload.model, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
+    send({ role: 'assistant', content: 'OK' }, null);
+    send({}, 'stop');
+    return res.end('data: [DONE]\n\n');
+  }
   if (!req.url.endsWith('/messages')) return res.writeHead(404).end();
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -42,6 +55,11 @@ const server = createServer(async (req, res) => {
     retained: raw.includes('retained-prefix') && raw.includes('retained-suffix'),
     archived: raw.includes('Original status in audit msg_fixture'), old: raw.includes('archived-fixture'), current: raw.includes('refusal-fixture'),
     continued: raw.includes('达到输出限制'), replan: raw.includes('重新规划') });
+  if (scenario === 'quota') {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ type: 'error', error: { type: 'api_error',
+      message: "no usable account for realm 'cn': every candidate is disabled, cooling down, expired, out of upstream quota or parked by a local limit" } }));
+  }
   if (scenario === 'in-flight' && calls.length === 2) {
     writeFileSync(join(work, 'request-received'), '2');
     return; // Lose the response after receiving the entire request.
@@ -418,6 +436,32 @@ try {
   console.log('PASS two restarts, old excluded, current visible, original audit row retained, projection once');
   await testStatusHistory();
   console.log('PASS ACP window 240000 -> 1048576 on resumed session');
+  const model = 'deepseek/deepseek-v4.1-flash-1017';
+  const route = JSON.stringify({ provider: 'fixture', model });
+  const withRoute = continuityProfile(base, plugin, [project]).replace('# Orca continuity end',
+    '        quotaRoute: ' + route + '\n# Orca continuity end');
+  assert.equal(continuityProfile(withRoute, plugin, [project]), withRoute);
+  writeFileSync(patch, withRoute + `- id: llm-pi-ai
+  config:
+    providers:
+      fixture:
+        api: openai-completions
+        baseURL: "http://127.0.0.1:${server.address().port}/v1"
+        apiKeyEnv: DEEPSEEK_API_KEY
+        models:
+          - id: ${model}
+            contextWindow: 1048576
+            maxTokens: 393216
+            reasoningEfforts: { high: high, max: max }
+`);
+  scenario = 'quota';
+  calls.length = 0;
+  const result = await prompt('Synthetic quota test');
+  assert.equal(result.report, 'OK');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].alternate, model);
+  assert.equal(calls[1].prompt, true);
+  console.log('PASS quota: one primary 503, one backup completion, same ACP turn');
   for (const mode of ['refusal-400', 'refusal-500', 'transient', 'resume', 'replan', 'exhausted', 'budget',
       'crash', 'pre-inject', 'unflushed', 'consumed', 'admitted', 'in-flight']) await testReport(mode);
 } finally {

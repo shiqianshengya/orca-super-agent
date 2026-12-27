@@ -14,6 +14,41 @@ import { continuityProfile } from '../../distribution/configure-continuity.mjs';
 
 const inbox = messages => JSON.stringify({ ok: true, result: { messages, cursor: 'next' } });
 
+test('an explicit pool failure may switch only an untouched request, preserving the turn and budget', async () => {
+  const quotaRoute = { provider: 'backup', model: 'deepseek/deepseek-v4.1-flash-1017' };
+  const failure = { code: 'RATE_LIMIT', status: 429, message: 'upstream rate limit reached for this model; retry in 59s' };
+  const finish = { type: 'finish', reason: { kind: 'error', failure } };
+  const denied = { type: 'finish', reason: { kind: 'error', failure: {
+    code: 'SERVER', status: 503, message: 'user sensitive words detected: fixture' } } };
+  const partial = { type: 'text-delta', text: 'partial' };
+  for (const route of [undefined, { ...quotaRoute, model: 'different' }, quotaRoute]) {
+    const hooks = {}, received = [];
+    apply({ logger: { info() {} }, on: (key, handler) => { hooks[key] = handler; },
+      llm: { stream(request) { received.push(request); return [denied]; } } }, { quotaRoute: route });
+    const req = { provider: 'deepseek-official', model: 'deepseek-v4.1-flash', sessionId: randomUUID(),
+      messages: [{ role: 'user', content: 'unchanged' }], maxTokens: 65536, reasoningEffort: 'high' };
+    async function run(chunks, override = {}) {
+      const request = { ...req, signal: new AbortController().signal, ...override };
+      const result = [];
+      for await (const chunk of hooks['llm/stream']?.(request, () => chunks) ?? chunks) result.push(chunk);
+      return result;
+    }
+    for (const chunks of [[denied], [partial, finish], [partial], []]) assert.deepEqual(await run(chunks), chunks);
+    for (const override of [{ signal: AbortSignal.abort() }, { purpose: 'summary' }, { provider: 'other' },
+      { model: 'other' }, { sessionId: undefined }]) assert.deepEqual(await run([finish], override), [finish]);
+    assert.equal(received.length, 0);
+    const { signal } = new AbortController();
+    if (route !== quotaRoute) {
+      assert.deepEqual(await run([finish], { signal }), [finish]);
+      assert.equal(received.length, 0);
+      continue;
+    }
+    assert.deepEqual(await run([finish], { signal }), [denied]);
+    assert.deepEqual(received, [{ ...req, ...quotaRoute, signal }]);
+    assert.equal(await hooks['agent/request-error']({ failure: denied.reason.failure, signal }, assert.fail), undefined);
+  }
+});
+
 test('only a verified historical error from another chat becomes an audit reference in diagnostic output', t => {
   const profile = mkdtempSync(join(tmpdir(), 'orca-diagnostic-'));
   const db = new DatabaseSync(join(profile, 'agent-session-domain.db'));

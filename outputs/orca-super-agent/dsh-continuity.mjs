@@ -7,7 +7,46 @@ import { parseWorkerReport } from './worker-report.mjs';
 import { budgetQuote, isProviderRejection, normalizeBudget } from './quota.mjs';
 
 export const name = 'orca-continuity';
-export const inject = ['tokenMeter', 'sessions'];
+export const inject = ['tokenMeter', 'sessions', 'llm'];
+
+function poolUnavailable(failure) {
+  if (!failure || typeof failure.message !== 'string' || isProviderRejection(failure.message)) return false;
+  const message = failure.message;
+  if (failure.status === 503 && failure.code === 'SERVER') {
+    return /^no usable account for realm '[\w-]+': every candidate is disabled, cooling down, expired, out of upstream quota or parked by a local limit/.test(message);
+  }
+  return failure.status === 429 && failure.code === 'RATE_LIMIT' &&
+    /^upstream rate limit reached for this model; retry in \d+s/.test(message);
+}
+
+// Only an explicitly configured second route for this model can take over.
+// No new agent, prompt, dispatch, tool invocation or continuation is created.
+function installQuotaRoute(ctx, route, routed) {
+  if (!route || !/^[a-z][a-z0-9-]*$/.test(route.provider) || route.provider === 'deepseek-official' ||
+      !/^(?:deepseek\/)?deepseek-v4\.1-flash(?:-\d{4})?$/i.test(route.model)) return;
+  ctx.on('llm/stream', async function* (request, next) {
+    const { provider, model, signal, sessionId, purpose } = request;
+    if (provider !== 'deepseek-official' || model !== 'deepseek-v4.1-flash' || purpose || !signal || !sessionId) {
+      yield* next();
+      return;
+    }
+    if (!routed.has(signal)) {
+      let started = false;
+      for await (const chunk of next()) {
+        if (!started && !signal.aborted && chunk.type === 'finish' &&
+            chunk.reason?.kind === 'error' && poolUnavailable(chunk.reason.failure)) {
+          ctx.logger.info('Orca quota fallback: %s to %s (%s)', provider, route.provider, chunk.reason.failure.status);
+          routed.add(signal);
+          break;
+        }
+        started = true;
+        yield chunk;
+      }
+    }
+    if (!routed.has(signal) || signal.aborted) return;
+    yield* ctx.llm.stream({ ...request, provider: route.provider, model: route.model });
+  });
+}
 
 function mailOrHistory(block) {
   if (block.type !== 'tool-call' || !['pwsh', 'bash', 'powershell'].includes(block.name)) return;
@@ -399,9 +438,12 @@ const pendingWrites = new Set();
 
 export function apply(ctx, config = {}) {
   const states = new WeakMap();
+  const routed = new WeakSet();
+  installQuotaRoute(ctx, config.quotaRoute, routed);
   // A gateway can wrap a policy refusal in HTTP 500. End the retry waterfall
   // and let the agent propagate the original failure unchanged.
-  ctx.on('agent/request-error', async ({ failure }, next) => {
+  ctx.on('agent/request-error', async ({ failure, signal }, next) => {
+    if (routed.has(signal)) return;
     if (!isProviderRejection(failure?.message)) return next();
   }, true);
   async function admit(agent, source, signal, reply, restoredId) {
