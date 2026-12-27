@@ -202,3 +202,53 @@ test('P5 project preferences require explicit feedback plus final human acceptan
     assert.match(prompts[2].prompt,/已验收的项目偏好.*抽屉导航/);
   }finally{c.close()}
 });
+
+import {checkedPair} from './delivery.mjs';
+test('P7 confirmed cumulative regressions roll back, shadow and unbound receipts cannot change policy',async t=>{
+  for(const enabled of [false,true]){
+    const {store,config}=fixture(t);team(config);
+    config.adaptiveRouting='shadow';config.routingAutoRollback={enabled:true,threshold:2};
+    if(enabled)store.changeRoutingPolicy('shadow',0,'enabled','1'.repeat(64));
+    const prompts=[],ex=transport(prompts,run=>verified(run.attempt%2===1||run.attempt>=6));
+    const task=store.create('实现界面');
+    const c=new Controller(config,store,ex);c.start();
+    try{
+      for(let i=0;i<12;i++)await c.tick();
+      const done=store.get(task.id);
+      assert.equal(done.state,'completed',done.detail);
+      assert.equal(store.routingPolicy('shadow').mode,'shadow');
+      assert.equal(store.history(null,10,'routing_replay').length,enabled?2:0);
+      assert.equal(prompts.length,6);
+      const sample=store.history(task.id,1,'dispatcher_verified')[0].payload;
+      const audit=store.audit(task.id);
+      for(let mask=0;mask<64;mask++){
+        const rows=structuredClone(audit);
+        const source=rows.at(-2),review=rows.at(-1);
+        if(mask&1)source.receipt=null;
+        if(mask&2)review.usage.dispatchKey='old';
+        if(mask&4)source.intent.criteriaHash='old';
+        if(mask&8)source.receipt && (source.receipt.worktreeId='alien');
+        if(mask&16)review.intent.version++;
+        if(mask&32)review.intent.workerId=source.intent.workerId;
+        assert.equal(Boolean(checkedPair({audit:()=>rows},done,sample,10)),mask===0);
+      }
+    }finally{c.close()}
+  }
+});
+test('P7 all four-verdict traces respect replay identity and reset after a verified pass',t=>{
+  for(let bits=0;bits<16;bits++){
+    const {store,config}=fixture(t);
+    config.adaptiveRouting='shadow';config.routingAutoRollback={enabled:true,threshold:2};
+    const policy=store.changeRoutingPolicy('shadow',0,'enabled','2'.repeat(64));
+    let streak=0;
+    for(let i=0;i<4;i++){
+      const failed=Boolean(bits&(1<<i));
+      const sample={hash:String(i),verdict:failed?'regressed':'verified'};
+      const receipt=store.recordRoutingReplay(config,policy.revision,sample);
+      streak=failed?streak+1:0;
+      assert.equal(receipt.policy.mode,streak===2?'shadow':'enabled');
+      if(streak===2)break;
+      assert.equal(store.recordRoutingReplay(config,policy.revision,sample).recorded,false);
+    }
+  }
+});

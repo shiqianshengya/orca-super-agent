@@ -105,7 +105,16 @@ try {
     if (Test-Path -LiteralPath $paused) { return }
     $botName = Join-Path $root 'dispatcher-name.txt'
     $connected = Join-Path $root 'dispatcher-connected.txt'
-    if ((Test-Path -LiteralPath $botName) -and !(Test-Path -LiteralPath $connected)) {
+    # A retained secondary installation must not rebind the primary queue's MCP bridge.
+    $preserveBinding = $false
+    $policyFile = Join-Path $root 'delivery-policy.json'
+    if (Test-Path -LiteralPath $policyFile -PathType Leaf) {
+        try {
+            $policy = Get-Content -LiteralPath $policyFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            $preserveBinding = $policy.preserveBinding -is [bool] -and $policy.preserveBinding
+        } catch { $preserveBinding = $true }
+    }
+    if (!$preserveBinding -and (Test-Path -LiteralPath $botName) -and !(Test-Path -LiteralPath $connected)) {
         $setup = Start-Job -ArgumentList $root,$settings.orcaPath,$node -ScriptBlock {
             param($Root, $OrcaPath, $Node)
             $ErrorActionPreference = 'Stop'

@@ -14,7 +14,7 @@ import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } fro
 import { matchesWorkerReport, taskQuestion } from './worker-report.mjs';
 import { handoffFor, projectNotes } from './handoff.mjs';
 import { applyDependency, dependencyProposal, dependents, siblings } from './collaboration.mjs';
-import { technicalAnswer, delegated, environmentProbe, preferenceHints } from './delivery.mjs';
+import { technicalAnswer, delegated, environmentProbe, preferenceHints, checkedPair } from './delivery.mjs';
 
 const observableStates = ['running', 'cancel_pending', 'report_pending'];
 const activeStates = ['routing', 'launching', ...observableStates];
@@ -440,7 +440,7 @@ export class Store {
         `routing-replay:${revision}:${sample.hash}`);
       if (!recorded) return receipt;
       receipt.recorded = true;
-      if (sample.verdict === 'improved') return receipt;
+      if (['improved','verified'].includes(sample.verdict)) return receipt;
       const threshold = policy.pilot && sample.verdict==='regressed' ? 1 : (settings?.threshold ?? 3);
       const rows = this.statement(`
         SELECT at, payload FROM events
@@ -448,7 +448,7 @@ export class Store {
         ORDER BY seq DESC LIMIT ?
       `).all(revision, threshold);
       const samples = rows.map(({ at, payload }) => ({ at, ...JSON.parse(payload) }));
-      if (samples.length < threshold || samples.some(({ verdict }) => verdict === 'improved')) return receipt;
+      if (samples.length < threshold || samples.some(({ verdict }) => ['improved','verified'].includes(verdict))) return receipt;
       // Follow the restored version's history so a second rollback cannot reactivate the failed version.
       const restored = policy.autoRollback && this.statement(
         "SELECT seq, payload FROM events WHERE kind = 'routing_policy' AND task_id IS NULL AND seq = ?"
@@ -1263,7 +1263,16 @@ export class Controller {
     }
     const history = store.history(task.id);
     const autonomous = delegated(store,config,claimed);
-    const sample = reviewSample(claimed, claimed.evidence, history, config.workers);
+    const proposed = reviewSample(claimed, claimed.evidence, history, config.workers);
+    const pair = autonomous && checkedPair(store,claimed,proposed,config.maxAttempts);
+    const sample = autonomous && !pair ? null : proposed;
+    if (pair && !policy.pilot && policy.mode==='enabled' && this.config.routingAutoRollback?.enabled &&
+        pair.source.adaptiveRevision===policy.revision && pair.review.adaptiveRevision===policy.revision &&
+        store.routingPolicy(config.adaptiveRouting).revision===policy.revision) {
+      // One independent verdict per producer, across crashes. A pass resets the failure streak.
+      store.recordRoutingReplay(this.config,policy.revision,{verdict:sample.passed?'verified':'regressed',
+        hash:digest([task.id,task.version,pair.source.dispatchKey]),method:'live-review'});
+    }
     if (policy.pilot && sample && !sample.passed) {
       const producer = store.history(task.id,config.maxAttempts,'dispatch_intent')
         .find(({payload})=>payload.attempt===sample.producerAttempt)?.payload;
@@ -1369,13 +1378,7 @@ export class Controller {
       if (autonomous && current.evidence?.phase==='verify' &&
           (decision.action==='finish' || decision.phase==='implement' && decision.action==='dispatch')) {
         const passed = decision.action==='finish';
-        const reviews = store.audit(current.id,config.maxAttempts).filter(a=>a.intent.version===current.version);
-        const hasReceipt = (attempt,id,phase) => reviews.some(a=>a.intent.attempt===attempt &&
-          a.intent.workerId===id && a.intent.phase===phase && a.receipt && a.usage?.outcome &&
-          a.receipt.worktreeId===current.worktreeId);
-        if (!sample || sample.passed!==passed || sample.reviewedAttempt!==current.attempt ||
-            !hasReceipt(sample.producerAttempt,sample.workerId,sample.phase) ||
-            !hasReceipt(sample.reviewedAttempt,sample.reviewerId,'verify')) {
+        if (!sample || sample.passed!==passed || !checkedPair(store,current,sample,config.maxAttempts)) {
           Object.assign(current,{state:'needs_input',detail:'缺少同一工作区的独立复核证据，保留报告。'});
           return;
         }
@@ -1409,6 +1412,7 @@ export class Controller {
         const operationId = digest([config.projectPath, current.id, current.version, decision.phase, criteriaHash]);
         const dispatchKey = digest([operationId, current.attempt]);
         intent = { operationId, dispatchKey, criteriaHash,
+          ...(autonomous && !policy.pilot && config.adaptiveRouting==='enabled' && {adaptiveRevision:policy.revision}),
           ...(policy.pilot && config.adaptiveRouting==='enabled' && {pilotRevision:policy.revision}), version: current.version, attempt: current.attempt,
           phase: decision.phase, workerId: worker.id, effort: worker.effort, worktreeId: current.worktreeId,
           worktreePath: current.worktreePath, startedAt: Date.now() };

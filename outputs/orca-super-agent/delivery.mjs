@@ -120,3 +120,18 @@ export function preferenceHints(store,config,task) {
   }
   return hints.join('、');
 }
+
+// Feedback, completion and rework use the same pair of ledger entries.
+export function checkedPair(store,task,sample,limit) {
+  if(!sample || task.attempt!==sample.reviewedAttempt || !task.worktreeId)return;
+  const rows=store.audit(task.id,limit);
+  const pick=(attempt,id,phase,outcome)=>rows.find(({intent,receipt,usage})=>
+    intent.attempt===attempt && intent.version===task.version && intent.phase===phase && intent.workerId===id &&
+    receipt?.worktreeId===task.worktreeId && usage?.outcome===outcome && usage.dispatchKey===intent.dispatchKey);
+  const source=pick(sample.producerAttempt,sample.workerId,sample.phase,'success');
+  const review=pick(sample.reviewedAttempt,sample.reviewerId,'verify',task.evidence?.outcome);
+  if(!source || !review || !source.intent.criteriaHash ||
+     source.intent.criteriaHash!==review.intent.criteriaHash ||
+     source.intent.dispatchKey===review.intent.dispatchKey)return;
+  return {source:source.intent,review:review.intent};
+}

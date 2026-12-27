@@ -205,3 +205,29 @@
 (assert (and filesOK peerOK (not pendingHandoff)))
 (check-sat) ; expect unsat
 (pop)
+
+; P72. Closed form of two-consecutive-fail rollback with idempotent receipt processing.
+(push)
+(declare-const originalKey Int)
+(declare-const otherKey Int)
+(declare-const previousFail Bool)
+(declare-const nextFail Bool)
+(define-fun streakAfter () Int
+  (ite (= otherKey originalKey) (ite previousFail 1 0)
+       (ite nextFail (+ 1 (ite previousFail 1 0)) 0)))
+(assert (>= streakAfter 2))
+(assert (or (= originalKey otherKey) (not previousFail) (not nextFail)))
+(check-sat) ; expect unsat
+(pop)
+; P73. A field projected out of a receipt key permits cross-version collisions.
+(push)
+(declare-const v1 Int)
+(declare-const v2 Int)
+(declare-const a1 Int)
+(declare-const a2 Int)
+(assert (and (> v1 0) (> v2 0) (distinct v1 v2) (= a1 a2) (> a1 0)))
+(check-sat) ; expect sat
+(get-value (v1 v2 a1 a2))
+(assert (and (= v1 v2) (= a1 a2)))
+(check-sat) ; expect unsat
+(pop)

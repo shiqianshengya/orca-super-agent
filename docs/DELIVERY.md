@@ -43,3 +43,13 @@ Windows 实际启动多个监督进程，先终止隔离总控，再终止隔离
 56 项通过。手机通过配对后的本地 HTTP 读取同一份根任务交付清单。工作进行中合并消息，收尾时区分已通过和部分交付，系统故障通告仍可见。Chromium 与 WebKit 浏览器 4 项通过，含 320 像素宽。Orca 验收卡原有 5 项通过。未在鸿蒙或 iOS 真机上运行。
 
 运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs mobile/test/*.test.mjs`、`node --test mobile/test/browser.mjs` 和 `orca plugin test outputs/orca-approval-card --json`。
+
+## P7 Validate feedback against both dispatches and roll back on consecutive failures
+
+Node 26.14.0 与 22.13.1 各 235 项通过，零跳过。16 种四轮结果序列与两组各 64 种回执扰动验证失败计数、重复回放、隔离策略和恢复。沿用已有策略，影子模式只观察，不自动升级到启用状态。策略已启用时仅接受同一策略版本和验收指纹的复核反馈，通过一次会打断连续失败计数。真实 DSH 子进程和本地模型、Orca 接口夹具共 32 条 PASS 日志，包含进程崩溃、恢复和当前拒绝直传到 ACP。在已准入和请求发送中的不确定窗口，保留证据并停止，未重发。未测真实在线模型和服务商拒绝的最终聊天画面。
+
+已用 `node distribution/repair-history.mjs` 在对应旧版本重现 18 项失败并在候选版验证通过。用 `node distribution/compare-queue.mjs <6f54d2e 的 controller.mjs>` 比对 8 个快照、5 次派工、48 条事件，结果相同。再跑 Windows 双进程故障注入，恢复总控和监督进程，无合成派工。执行 `node distribution/trace-repairs.mjs` 从初版到 P6 索引 51 个非合并提交和 32 个测试文件。索引包括功能和文档提交，不能用提交数代替故障数。已知故障性质、条件和来源见 AUDIT.md、trace-repairs.mjs 与分阶段用例。未穷尽未记录的历史缺陷。
+
+形式化范围详见 distribution/invariants.smt2，含连续失败、通知游标、预算、拓扑、交付状态、身份、回滚等局部模型以及反例。未证明整个实现与模型等价，未证明外部系统在无幂等回执时恰好执行一次。用户环境里的账号、原有任务、模型额度、远程设备不作为隔离测试材料。
+
+运行 `node --no-warnings --test --test-concurrency=4 outputs/orca-super-agent/*.test.mjs mobile/test/*.test.mjs distribution/*.test.mjs`、`powershell.exe -NoProfile -ExecutionPolicy Bypass -File distribution/check-guard.ps1`、`node distribution/check-acp.mjs <DSH lib/bin.js>`。
