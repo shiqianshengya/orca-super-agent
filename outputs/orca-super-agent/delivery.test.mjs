@@ -95,3 +95,39 @@ test('P2 technical answers keep scope and one receipt through reopen, repeated o
     }
   }finally{next.close();reopened.close()}
 });
+
+test('P3 all eligible models cooling before first dispatch wait through database reopen',async t=>{
+  const {store,config}=fixture(t);team(config);
+  const prompts=[],executor=transport(prompts,()=>({outcome:'success'}));
+  const task=store.create('实现导航');
+  const until=Date.now()+600000;
+  store.pauseQuota('codex',until);
+  const controller=new Controller(config,store,executor);
+  controller.start();await controller.tick();controller.close();
+  assert.equal(store.get(task.id).quotaRetryAt,until);
+  const db=new Store(config.dataDir),resumed=new Controller(config,db,executor);
+  try{
+    resumed.start();await resumed.tick();assert.equal(prompts.length,0);
+    db.db.exec('DELETE FROM quota_pauses');
+    db.change(task.id,row=>{row.quotaRetryAt=1});
+    await resumed.tick();assert.equal(prompts.length,1);
+    assert.equal(store.get(task.id).attempt,1);
+  }finally{resumed.close();db.close()}
+});
+test('P3 only one environment probe, never redo missing-report writes or request credentials',async t=>{
+  for(const [summary,limit] of [['缺少依赖',2],['缺少依赖及登录令牌',1],['no receipt',1]]){
+    const {store,config}=fixture(t);team(config);
+    config.workers.push({id:'second',agent:'dsh',roles:['implement']});
+    const prompts=[],ex=transport(prompts,()=>({outcome:'blocked',summary}));
+    if(summary==='no receipt')ex.inspect=async()=>({state:'idle'});
+    const task=store.create('实现界面');
+    const c=new Controller(config,store,ex);c.start();
+    try{
+      for(let i=0;i<6;i++)await c.tick();
+      assert.equal(prompts.length,limit,summary);
+      if(limit===2)assert.match(prompts[1].prompt,/只读核对原检出/);
+      assert.equal(store.get(task.id).state,'needs_input');
+      assert.equal(store.audit(task.id).filter(a=>a.intent.phase==='implement').length,1);
+    }finally{c.close()}
+  }
+});

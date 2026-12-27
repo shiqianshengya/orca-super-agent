@@ -14,7 +14,7 @@ import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } fro
 import { matchesWorkerReport, taskQuestion } from './worker-report.mjs';
 import { handoffFor, projectNotes } from './handoff.mjs';
 import { applyDependency, dependencyProposal, dependents, siblings } from './collaboration.mjs';
-import { technicalAnswer } from './delivery.mjs';
+import { technicalAnswer, delegated, environmentProbe } from './delivery.mjs';
 
 const observableStates = ['running', 'cancel_pending', 'report_pending'];
 const activeStates = ['routing', 'launching', ...observableStates];
@@ -134,6 +134,7 @@ function revise(task, instruction, requiresGitHub) {
   task.result = null;
   task.workerReceipt = null;
   delete task.answers;
+  delete task.probeAttempt;
   delete task.lateReport;
   delete task.quotaRetryAt;
   task.attemptsThisVersion = 0;
@@ -892,6 +893,7 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
     `你是本地项目任务 ${task.id} 的 Worker。任务版本 ${task.version}，执行轮次 ${task.attempt}。`,
     `用户目标：${task.goal.slice(0, 8000)}`,
     ...(guidance ? ['调度者技术决定，仅在用户约束内适用：'+guidance] : []),
+    ...(task.probeAttempt===task.attempt ? ['调度者要求本轮只读核对原检出、已授权前置成果、项目锁文件和现有本机工具。识别可复用的真实输入和隔离验证入口。不得重做已完成动作、越权取用外部资源或把替身结果当真实证据。仍缺材料请报告确切缺口。'] : []),
     ...(task.nodeProof?.version===task.version ? ['远端只读清单，须独立核验，不能替代验收。',JSON.stringify(task.nodeProof)] : []),
     ...(handoff.sourceHandoff ? ['本任务含另一现场的来源指纹，请按本地证据复核。', JSON.stringify(handoff.sourceHandoff)] : []),
     ...(task.constraints ? [`总任务共同约束：${task.constraints}`] : []),
@@ -1343,19 +1345,26 @@ export class Controller {
         return;
       }
       delete current.quotaRetryAt;
-      if (!worker && current.retryPhase && decision.action === 'needs_input' &&
-          decision.phase === current.retryPhase && (current.attemptsThisVersion ?? 0) < config.maxAttempts) {
-        const until = nextQuotaRetry(current, config, history, w => store.quotaUntil(providerFor(w)));
+      const coldStart = !current.retryPhase && !current.evidence && current.attempt === 0 &&
+        ['implement','investigate','verify'].includes(decision.phase) && delegated(store,config,current);
+      if (!worker && decision.action === 'needs_input' && (coldStart ||
+          (current.retryPhase && decision.phase === current.retryPhase)) && (current.attemptsThisVersion ?? 0) < config.maxAttempts) {
+        const until = nextQuotaRetry(coldStart ? {...current,retryPhase:decision.phase} : current, config, history, w => store.quotaUntil(providerFor(w)));
         if (until > Date.now()) {
           current.state = 'queued';
           current.quotaRetryAt = until;
           current.detail = '符合本阶段要求的模型都在冷却，将于 ' + new Date(until).toLocaleString() + ' 自动重试。';
-          store.event(current.id, 'quota_wait', { until, version: current.version, phase: current.retryPhase });
+          store.event(current.id, 'quota_wait', { until, version: current.version, phase: decision.phase });
           return;
         }
       }
       current.detail = decision.reason;
       if (decision.action === 'needs_input') {
+        if (environmentProbe(store,config,current)) {
+          Object.assign(current,{state:'queued',retryPhase:'investigate',probeAttempt:current.attempt+1,
+            detail:'调度者安排一次只读环境核对，保留原工作区、证据和验收条件。'});
+          return;
+        }
         const answer = technicalAnswer(store,config,current);
         if (answer && store.event(current.id,'dispatcher_answered',answer,'delegate:'+current.id+':'+answer.questionId)) {
           (current.answers ??= []).push(answer);
@@ -1679,6 +1688,7 @@ export class Controller {
       } else if (report?.collaboration && !quota && current.version === task.runVersion) {
         applyDependency(store, current, report.collaboration, this.config.teamPlanning);
       } else if (quota || (!report && current.version === task.runVersion &&
+          !(current.phase==='implement' && delegated(store,this.config,current)) &&
           this.config.workers.some((worker) => worker.id !== task.workerId && worker.enabled !== false &&
             !(current.failedWorkerIds ?? []).includes(worker.id)))) {
         const provider = providerFor(this.config.workers.find((item) => item.id === task.workerId));

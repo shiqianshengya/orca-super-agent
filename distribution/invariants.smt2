@@ -159,3 +159,14 @@
 (assert (and applyRef (or (<= created cutoff) (not localGrant) (not verified))))
 (check-sat) ; expect unsat
 (pop)
+
+; P68. A one-shot key is shared by all observers of a blocker in a single version.
+(push)
+(declare-const blockers Int)
+(declare-const alreadyProbe Bool)
+(define-fun useFirst () Bool (and (> blockers 0) (not alreadyProbe)))
+(define-fun usedAfter () Bool (or alreadyProbe useFirst))
+(define-fun useSecond () Bool (and (> blockers 1) (not usedAfter)))
+(assert (and useFirst useSecond))
+(check-sat) ; expect unsat
+(pop)

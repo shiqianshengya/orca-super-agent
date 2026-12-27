@@ -60,3 +60,21 @@ export function technicalAnswer(store, config, task) {
   return {by:'dispatcher',topic,version:task.version,questionId:'v'+task.version+'-r'+task.attempt,
     workerId:report.workerId,text:'仅限原目标和读写范围。'+text+' 不新增权限，先核对现场，已完成的操作不得重做。'};
 }
+
+// A local blocker permits one read-only diagnosis, never a repeat of an external action.
+export function environmentProbe(store,config,task) {
+  const r=task.evidence;
+  if (!r || r.outcome!=='blocked' || r.phase!==task.phase || r.workerId!==task.workerId ||
+      r.attempt!==task.attempt || r.taskId!==task.id || r.version!==task.version || r.quota ||
+      r.quotaUnconfirmed || r.collaboration || task.workerReceipt?.replayBlocked || task.workerReceipt?.providerRejected ||
+      task.runVersion!==task.version || !task.worktreeId || task.requiresGitHub ||
+      task.attemptsThisVersion>=config.maxAttempts || task.retryPhase || !delegated(store,config,task)) return false;
+  const description=[r.summary,r.question].join(' ');
+  if (!/缺少依赖|缺少工具|缺少源码|工作区找不到|本地预览不可用|missing (?:dependency|tool)|module not found/i.test(description)
+      ||protectedChoice.test(description.replaceAll('缺少',''))) return false;
+  const last=store.audit(task.id,1).at(-1);
+  return last?.usage?.outcome==='blocked' && last.intent.version===task.version &&
+    last.intent.attempt===task.attempt && last.receipt?.worktreeId===task.worktreeId &&
+    store.event(task.id,'dispatcher_environment_probe',{attempt:task.attempt,version:task.version},
+      'env-probe:'+task.id+':'+task.version)===1;
+}

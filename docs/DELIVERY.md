@@ -19,3 +19,9 @@ Windows 实际启动多个监督进程，先终止隔离总控，再终止隔离
 15 项通过。隔离控制器接收合成阻塞报告，重开 SQLite 后按同一工作区恢复，重复问题只答一次。10 类越权组合没有自动答复。仅对界面、布局、测试和实现选择下达固定指导，避免把 Worker 原文变成授权。真实模型能否按指导完成仍需另验。
 
 运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs`。
+
+## P3 Wait for eligible providers and fence diagnostic retries
+
+53 项通过。初次派工遇到全部合资格模型冷却时保存恢复时间，重开数据库不抢跑。原工作区缺依赖只允许一次只读核对，凭据缺失和无报告实现均未重派。包括跨进程回执、额度及取消回归。执行器使用本地夹具，未改变上游模型限制。
+
+运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs outputs/orca-super-agent/worker-failure.test.mjs`。
