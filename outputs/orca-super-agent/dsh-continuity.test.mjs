@@ -71,7 +71,9 @@ test('only a verified historical error from another chat becomes an audit refere
   const add = db.prepare('INSERT INTO journal_items VALUES (?,1,?,?,?,?,?,?,?)');
   add.run(chat, 'turn', null, 5, 0, 'turn', 50, JSON.stringify({ body: { outcome: 'failure' } }));
   add.run(chat, item.itemId, 'turn', 6, 0, 'status', null, JSON.stringify(item));
-  for (const [line, path] of [[journal, 'journal'], [end, source], [attempt, source]]) {
+  const payload = JSON.stringify(item);
+  const lines = ['  payload_json ', 'payload_json = ', 'payload_json: ', '  payload_json\t=\t', 'payload_json=', ''];
+  for (const [line, path] of [...lines.map(prefix => [prefix + payload, 'journal']), [end, source], [attempt, source]]) {
     const text = 'prefix\r\n' + line + '\r\ncurrent refusal: ' + error;
     const projected = diagnosticHistory(text, path, 51, current, profile);
     assert.equal(projected, text.replace(line, '[Orca: prior request failed. Original error in journal status #6.]'));
@@ -84,6 +86,15 @@ test('only a verified historical error from another chat becomes an audit refere
       [randomUUID(), 51, current], [path, 51, null]]) {
       assert.equal(diagnosticHistory(text, origin, at, session, profile), text);
     }
+  }
+  const row = JSON.stringify({ sequence: 6, payload_json: payload, current: error });
+  const ref = '[Orca: prior request failed. Original error in journal status #6.]';
+  const output = 'sequence = 6\r\npayload_json = ' + payload + '\r\n' + row + '\r\n' + journal;
+  const projected = 'sequence = 6\r\n' + ref + '\r\n' + row.replace(JSON.stringify(payload), JSON.stringify(ref)) + '\r\n' + ref;
+  assert.equal(diagnosticHistory(output, 'journal', 51, current, profile), projected);
+  for (const invalid of [row.slice(0, -1), row.replace('payload_json', 'note'), row.replace('original-fixture', 'altered'),
+    'business: ' + row, 'payload_json = ' + payload + ' unverified', JSON.stringify({ payload_json: row })]) {
+    assert.equal(diagnosticHistory(invalid, 'journal', 51, current, profile), invalid);
   }
   db.exec("UPDATE journal_items SET turn_completed_at=NULL WHERE kind='turn'");
   assert.equal(diagnosticHistory(end, source, 51, current, profile), end);

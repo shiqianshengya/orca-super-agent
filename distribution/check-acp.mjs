@@ -30,6 +30,8 @@ const settings = { dataDir: root, projectPath: work, workers: [worker], orcaRunI
 writeFileSync(project, JSON.stringify(settings));
 const calls = [];
 const refusal = 'user sensitive words detected: synthetic-fixture (request id: local-fixture)';
+const policyRefusal = '请求触发内容安全策略（合成测试），已被拦截。';
+const rejection = mode => mode.startsWith('refusal-zh-') ? policyRefusal : refusal;
 let scenario;
 let taskId;
 const server = createServer(async (req, res) => {
@@ -65,8 +67,8 @@ const server = createServer(async (req, res) => {
     return; // Lose the response after receiving the entire request.
   }
   if (scenario?.startsWith('refusal-') || (scenario === 'transient' && calls.length === 1)) {
-    const status = scenario === 'refusal-400' ? 400 : 500;
-    const message = scenario === 'transient' ? 'temporary service failure' : refusal;
+    const status = scenario.endsWith('-400') ? 400 : 500;
+    const message = scenario === 'transient' ? 'temporary service failure' : rejection(scenario);
     res.writeHead(status, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ type: 'error', error: { type: status === 400 ? 'invalid_request_error' : 'api_error', message } }));
   }
@@ -149,7 +151,7 @@ export function apply(ctx, { point }) {
   });
 }`);
 
-async function prompt(text, sessionId, crash = false) {
+async function prompt(text, sessionId, crash = false, followUp) {
   const proc = spawn(process.execPath, [bin, '--profile', 'acp'], { cwd: work, windowsHide: true,
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, HOME: root, USERPROFILE: root,
       APPDATA: root, DSH_HOME: root, DEEPSEEK_API_KEY: 'local-fixture', NO_PROXY: 'localhost,127.0.0.1' }, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -191,6 +193,9 @@ async function prompt(text, sessionId, crash = false) {
       return { sessionId };
     }
     const result = await request;
+    if (followUp) await followUp(sessionId, value => rpc('session/prompt', {
+      sessionId, prompt: [{ type: 'text', text: value }],
+    }));
     assert.doesNotMatch(stderr, /did not activate|failed to import/i);
     // An already admitted continuation must produce no request or usage after restart.
     assert.equal(sizes.length > 0, calls.length > previousCalls);
@@ -268,6 +273,26 @@ async function testStatusHistory() {
   assert.equal(rows.filter(row => row.type === 'compaction/prune').length, 1);
   assert.equal(rows.filter(row => row.type === 'user/message' && row.data.content[0]?.text === text).length, 1);
   console.log('PASS completed status only, current and unverified inputs preserved, two ACP restarts, one projection, original audit intact');
+  calls.length = 0;
+  const journal = new DatabaseSync(join(folder, 'agent-session-domain.db'));
+  try {
+    journal.exec("UPDATE journal_items SET turn_completed_at=NULL WHERE kind='turn'");
+    const observedAt = Date.now();
+    await prompt(text, undefined, false, async (nativeId, send) => {
+      assert.ok(calls.at(-1).receipt && !calls.at(-1).archived);
+      journal.prepare('UPDATE agent_session_records SET record_json=?').run(
+        JSON.stringify({ provider: 'dsh', providerHandleChain: [{ handle: { nativeId } }] }));
+      journal.prepare("UPDATE journal_items SET payload_json=? WHERE kind='message'").run(
+        JSON.stringify({ ...payload, observedAt }));
+      await send('New input before the previous receipt was committed.');
+      assert.ok(calls.at(-1).receipt && !calls.at(-1).archived);
+      journal.prepare("UPDATE journal_items SET turn_completed_at=? WHERE kind='turn'").run(Date.now());
+      await send('Independent input after the previous receipt was committed.');
+      assert.ok(!calls.at(-1).receipt && calls.at(-1).archived && calls.at(-1).retained);
+      assert.equal(calls.length, 3);
+    });
+  } finally { journal.close(); }
+  console.log('PASS same ACP process, old status preserved until receipt commits, then archived on next turn');
 }
 
 async function testReport(mode) {
@@ -289,8 +314,8 @@ async function testReport(mode) {
   const initial = `Your Orca session ID is: ${run.sessionId}\n${workerMarker(task)}\nFixture SUPER_AGENT_REPORT`;
   if (mode.startsWith('refusal-')) {
     await assert.rejects(prompt(initial), error => {
-      assert.equal(error.message, 'Internal error: turn failed: ' + refusal);
-      console.log('PASS synthetic', mode, JSON.stringify({ providerMessage: refusal, acpMessage: error.message }));
+      assert.equal(error.message, 'Internal error: turn failed: ' + rejection(mode));
+      console.log('PASS synthetic', mode, JSON.stringify({ providerMessage: rejection(mode), acpMessage: error.message }));
       return true;
     });
     assert.equal(calls.length, 1);
@@ -462,7 +487,8 @@ try {
   assert.equal(calls[1].alternate, model);
   assert.equal(calls[1].prompt, true);
   console.log('PASS quota: one primary 503, one backup completion, same ACP turn');
-  for (const mode of ['refusal-400', 'refusal-500', 'transient', 'resume', 'replan', 'exhausted', 'budget',
+  for (const mode of ['refusal-400', 'refusal-500', 'refusal-zh-400', 'refusal-zh-500',
+      'transient', 'resume', 'replan', 'exhausted', 'budget',
       'crash', 'pre-inject', 'unflushed', 'consumed', 'admitted', 'in-flight']) await testReport(mode);
 } finally {
   server.close();

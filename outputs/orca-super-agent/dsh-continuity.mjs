@@ -159,15 +159,27 @@ export function historicalNotice(event, sessionId, profile) {
 // A diagnostic tool can echo a different chat's terminal error. Reference
 // only complete log records that match the original, already settled failure.
 export function diagnosticHistory(text, source, eventTime, sessionId, profile) {
-  if (!profile || !sessionId || !Number.isSafeInteger(eventTime) || !text.includes('"error"')) return text;
+  if (!profile || !sessionId || !Number.isSafeInteger(eventTime) || !text.includes('error')) return text;
+  const journal = source === 'journal';
+  // Columns printed by a shell, plain payloads and serialized SQLite rows
+  // all need the identical byte-for-byte payload check below.
+  const rows = journal
+    ? /^[ \t]*(?:payload_json(?:[ \t]+|[ \t]*[=:][ \t]*))?(\{[^\r\n]+\})[ \t]*$/gm
+    : /^(?:assistant\/attempt |turn\/end )(\{[^\r\n]+\})$/gm;
   let db;
   try {
-    return text.replace(/^(?:[ \t]*payload_json |assistant\/attempt |turn\/end )(\{[^\r\n]+\})$/gm, (line, json) => {
-      let record;
-      try { record = JSON.parse(json); } catch { return line; }
-      const journal = source === 'journal';
-      const native = /^assistant\/attempt /.test(line) || /^turn\/end /.test(line);
-      if (journal === native) return line;
+    return text.replace(rows, (line, json) => {
+      let record, nested;
+      try {
+        record = JSON.parse(json);
+        if (journal && typeof record.payload_json === 'string') {
+          nested = /"payload_json"[ \t]*:[ \t]*("(?:[^"\\]|\\.)*")/g;
+          const fields = [...json.matchAll(nested)];
+          if (fields.length !== 1 || JSON.parse(fields[0][1]) !== record.payload_json) return line;
+          json = record.payload_json;
+          record = JSON.parse(json);
+        }
+      } catch { return line; }
       let error;
       if (journal) {
         if (record.body?.kind !== 'status' || record.body.tone !== 'error') return line;
@@ -195,7 +207,8 @@ export function diagnosticHistory(text, source, eventTime, sessionId, profile) {
         AND (? IS NULL OR s.payload_json=?) LIMIT 2`)
         .all(handle, sessionId, eventTime, error, journal ? json : null, journal ? json : null);
       if (match.length !== 1) return line;
-      return '[Orca: prior request failed. Original error in journal status #' + match[0].sequence + '.]';
+      const ref = '[Orca: prior request failed. Original error in journal status #' + match[0].sequence + '.]';
+      return nested ? line.replace(nested, (field, value) => field.slice(0, -value.length) + JSON.stringify(ref)) : ref;
     });
   } catch {
     return text;
@@ -207,7 +220,16 @@ function projectInbox(session, meter, state) {
   const start = state.through == null ? 0 : nodes.lastIndexOf(state.through) + 1;
   const calls = state.calls ??= new Map();
   const profile = process.env.APPDATA && resolve(process.env.APPDATA, 'Orca');
-  for (const seq of nodes.slice(start)) {
+  // A receipt may commit after the cursor passed its message. Check those
+  // messages once on a later turn, without re-counting tools or replaying mail.
+  const deferred = state.deferred ??= new Set();
+  const pending = nodes.slice(start);
+  if (state.checkedTurn !== state.turn) {
+    state.checkedTurn = state.turn;
+    if (deferred.size) pending.unshift(...nodes.slice(0, start).filter(seq => deferred.has(seq)));
+    deferred.clear();
+  }
+  for (const seq of pending) {
     const event = session.eventAt(seq);
     if (event.type === 'assistant/message') {
       for (const block of event.data.message.content) {
@@ -220,6 +242,9 @@ function projectInbox(session, meter, state) {
       if (event.data.message.isError) state.errors++;
     }
     const notice = event.type === 'user/message' ? historicalNotice(event, session.id, profile) : undefined;
+    if (!notice && event.type === 'user/message' && event.surfaceOp === 'append' &&
+        event.data.content?.[0]?.text?.includes(' (status) ────') &&
+        event.data.content[0].text.includes("'s turn failed: ")) deferred.add(seq);
     const callId = event.type === 'tool/result' && event.data.message.toolCallId;
     const source = calls.get(callId);
     if (!notice && !source) continue;

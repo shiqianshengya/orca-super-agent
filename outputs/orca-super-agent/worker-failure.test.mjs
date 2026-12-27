@@ -255,9 +255,10 @@ test('provider rejections bind only to the current failed chat even when state i
   const direct = { ...supervised, kind: 'chat', dispatchId: undefined };
   for (const run of [direct, supervised]) {
     for (const readState of [undefined, 'done']) {
-      for (const word of ['document-term', 'quota exceeded', 'usageLimitReached']) {
+      for (const word of ['document-term', 'quota exceeded', 'usageLimitReached', '额度不足']) {
         const prefix = word === 'usageLimitReached' ? 'Internal error: turn failed: ' : '';
-        const text = prefix + 'user sensitive words detected: ' + word + ' (request id: fixture)';
+        const text = word === '额度不足' ? '请求触发内容安全策略（额度不足），已被拦截。'
+          : prefix + 'user sensitive words detected: ' + word + ' (request id: fixture)';
         const failure = { kind: 'error', text };
         const inspect = (entries, options) => limitedChat(run, 'fixture', null, { entries, readState, ...options }).inspect(run);
         const result = await inspect([failure]);
