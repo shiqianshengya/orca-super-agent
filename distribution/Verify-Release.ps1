@@ -8,11 +8,16 @@
 
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
-$fingerprint = (Get-FileHash -LiteralPath $ManifestPath).Hash.ToLowerInvariant()
-if ($PSBoundParameters.ContainsKey('TrustedManifestSHA256') -and $fingerprint -ne $TrustedManifestSHA256) {
+$pinned = $PSBoundParameters.ContainsKey('TrustedManifestSHA256')
+$manifestFile = (Get-Item -LiteralPath $ManifestPath -Force).FullName
+$raw = [IO.File]::ReadAllBytes($manifestFile)
+$stream = [IO.MemoryStream]::new($raw, $false)
+try { $fingerprint = (Get-FileHash -InputStream $stream).Hash.ToLowerInvariant() }
+finally { $stream.Dispose() }
+if ($pinned -and $fingerprint -ne $TrustedManifestSHA256) {
     throw 'Manifest does not match the independently trusted digest.'
 }
-$manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$manifest = [Text.UTF8Encoding]::new($false, $true).GetString($raw).TrimStart([char]0xfeff) | ConvertFrom-Json
 if ($manifest.schemaVersion -ne 2 -or !$manifest.runtimeFiles.Count) { throw '这个版本没有可核对的运行文件清单。' }
 $records = @{}
 foreach ($file in $manifest.files) {
@@ -38,6 +43,23 @@ if ($Bundle) {
     foreach ($required in 'install.ps1','bootstrap-deps.ps1','setup-dispatcher.ps1','Verify-Release.ps1','vendor/packages.json') {
         if (!$records.ContainsKey($required)) { throw "Missing installer input: $required" }
     }
+    # Only a staged bundle is a closed inventory. An installed root also holds local project data.
+    if ($pinned) {
+        $base = Get-Item -LiteralPath $Root -Force
+        $folders = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+        $folders.Push($base)
+        while ($folders.Count) {
+            $folder = $folders.Pop()
+            if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked bundle directory.' }
+            foreach ($item in $folder.EnumerateFileSystemInfos()) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked bundle entry.' }
+                if ($item -is [IO.DirectoryInfo]) { $folders.Push($item); continue }
+                if ($item.FullName -ceq $manifestFile) { continue }
+                $relative = $item.FullName.Substring($base.FullName.Length).TrimStart('\','/').Replace('\','/')
+                if ($relative -cnotin $records.Keys) { throw "Unlisted bundle file: $relative" }
+            }
+        }
+    }
 }
 $names = if ($Bundle) { $records.Keys } else { $manifest.runtimeFiles }
 $issues = foreach ($name in $names) {
@@ -55,4 +77,4 @@ $issues = foreach ($name in $names) {
 }
 if ($issues) { throw ($issues -join "`n") }
 if ($fingerprint -ne (Get-FileHash -LiteralPath $ManifestPath).Hash) { throw 'Manifest changed during verification.' }
-[pscustomobject]@{ Version = $manifest.version; RuntimeFiles = $manifest.runtimeFiles.Count; ReleaseSHA256 = $fingerprint }
+[pscustomobject]@{ Version = $manifest.version; RuntimeFiles = $manifest.runtimeFiles.Count; ReleaseSHA256 = $fingerprint; ManifestPinned = $pinned }

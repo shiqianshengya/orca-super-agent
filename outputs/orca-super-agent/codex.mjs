@@ -233,7 +233,11 @@ export class Codex {
     }
     if (finished?.status === 'finished') {
       const reportFile = run.kind === 'direct-peer' ? 'events.jsonl' : 'last-message.txt';
-      const output = finished.code === 0 ? loadReport(join(runDir, reportFile), run) : {};
+      // A failing process can already have written files and emitted a receipt.
+      // Keep that output for inspection without accepting it as success or replaying it.
+      const hasOutput = name => (statSync(join(runDir, name), { throwIfNoEntry: false })?.size ?? 0) > 0;
+      const output = finished.code === 0 ? loadReport(join(runDir, reportFile), run)
+        : { invalidReport: hasOutput(reportFile) || (reportFile !== 'events.jsonl' && hasOutput('events.jsonl')) };
       return {
         state: output.report ? 'idle' : 'exited', ...output,
         detail: finished.code !== 0 ? 'Codex exited without a successful run. See stderr.log.'

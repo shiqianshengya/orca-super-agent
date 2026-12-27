@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { decide, hasVerification, nextQuotaRetry, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
-import { budgetQuote, normalizeBudget, isQuotaError, isStandaloneQuota, providerFor, providerUsage } from './quota.mjs';
+import { budgetQuote, normalizeBudget, isProviderRejection, isQuotaError, isStandaloneQuota, providerFor, providerUsage } from './quota.mjs';
 import { evaluateActionPolicy } from './action-policy.mjs';
 import { effortFor, independentChecks, inferTaskPlan, parseTaskPlan, teamSize } from './task-plan.mjs';
 import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } from './approvals.mjs';
@@ -939,8 +939,49 @@ function normalizeReport(report, task) {
   };
 }
 
-function recordReport(store, current, report, dispatchId, { quota, late } = {}) {
+function replayBlocked(task) {
+  const receipt = task.workerReceipt;
+  return receipt && receipt.attempt === task.attempt && receipt.version === task.runVersion &&
+    (!receipt.unconfirmed || receipt.providerRejected || receipt.replayBlocked);
+}
+
+// Decide before discarding malformed fields. Normalization is for display, not proof
+// that a worker did no work. Recheck persisted vetoes inside each write transaction.
+function quotaDecision(task, observed, report) {
+  const raw = observed.report;
+  const flags = [observed.quota, raw?.quota];
+  const signaled = flags.includes(true);
+  const denied = flags.includes(false);
+  const invalidReport = !report && (observed.invalidReport === true || raw != null ||
+    (observed.emptyOutput === true && observed.quota !== true));
+  const emptyList = value => value === undefined || (Array.isArray(value) && value.length === 0);
+  const simpleFailure = report?.outcome === 'failed' && !report.question && raw.collaboration == null &&
+    emptyList(raw.files) && emptyList(raw.checks);
+  const bareFailure = raw ? !task.run?.kind && simpleFailure && isStandaloneQuota(report.summary)
+    : isStandaloneQuota(observed.detail);
+  const conflict = observed.quotaUnconfirmed === true || (signaled && (denied ||
+    flags.some(flag => flag !== undefined && typeof flag !== 'boolean') ||
+    observed.invalidReport === true || observed.providerRejected === true || Boolean(observed.completion) ||
+    replayBlocked(task) || Boolean(report && !simpleFailure)));
+  return { signaled, denied, invalidReport, bareFailure, conflict, progressReported: Boolean(report && !simpleFailure),
+    quota: signaled && !conflict && !invalidReport };
+}
+
+function holdQuota(store, task, decision) {
+  task.state = 'needs_input';
+  task.retryPhase = null;
+  task.detail = '执行器的额度信息无法确认来源。请核对本轮报告和工作区已有改动，再决定是否继续。';
+  store.event(task.id, 'quota_unconfirmed', { version: task.runVersion, attempt: task.attempt,
+    workerId: task.workerId, conflictingFlags: decision.denied && decision.signaled,
+    progressReported: decision.progressReported });
+}
+
+function recordReport(store, current, report, dispatchId, { quota, late, conflict } = {}) {
   if (!report) return;
+  if (conflict) {
+    delete report.quota;
+    report.quotaUnconfirmed = true;
+  }
   if (!quota && current.version === report.version) current.evidence = report;
   store.event(current.id, 'worker_report', { ...report, ...(quota && { quota: true }),
     ...(dispatchId && { dispatchId }), ...(late && { late: true }) });
@@ -1340,7 +1381,8 @@ export class Controller {
     } catch (error) {
       const detail = fact(error);
       const uncertain = error.uncertain !== false;
-      const quota = isQuotaError(detail) || isQuotaError(error.code);
+      const quota = error.quota !== false && !error.replayDenied && !isProviderRejection(detail) &&
+        (isQuotaError(detail) || isQuotaError(error.code));
       store.change(task.id, (current) => {
         if (current.launchToken !== next.launchToken || current.run) return false;
         if (!uncertain) store.settleDispatch(current,quota?'quota':'launch_rejected');
@@ -1387,7 +1429,7 @@ export class Controller {
       if (!['running', 'report_pending'].includes(current.state) || current.version !== task.runVersion ||
           current.runVersion !== task.runVersion || current.attempt !== task.attempt || current.launchToken !== task.launchToken ||
           current.run?.dispatchId !== run.dispatchId || current.run.sessionId !== run.sessionId || this.store.pausedBy(current) ||
-          (current.state === 'report_pending' && !current.workerReceipt?.unconfirmed) ||
+          replayBlocked(current) || (current.state === 'report_pending' && !current.workerReceipt?.unconfirmed) ||
           (current.run.quotaStop && at - current.run.quotaStop.at < 45000)) return false;
       const provider = providerFor(this.config.workers.find(worker => worker.id === current.workerId));
       if (!provider) return false;
@@ -1480,10 +1522,19 @@ export class Controller {
     try { observed = await executor.inspect(task.run); }
     catch (error) { observed = { state: 'unknown', detail: fact(error) }; }
     if (task.state === 'cancel_pending') return this.observeCancellation(task, observed);
-    const denied = observed?.quota === false || observed?.report?.quota === false;
-    if (observed?.quotaStop && !denied && !observed.invalidReport && !observed.report) {
+    if (!observed) return;
+    if (observed.quotaStop && !observed.report && quotaDecision(task, observed, null).quota) {
       if (!await this.stopLimitedWorker(task, observed)) return;
-      observed = { ...observed, state: 'exited', quotaStopped: true };
+      // A report or refusal may have arrived while worker-stop was in flight.
+      // Re-read the same dispatch. An uncertain read leaves the stop intent durable.
+      const pinned = store.get(task.id)?.run;
+      if (!pinned?.quotaStop || pinned.dispatchId !== task.run.dispatchId || pinned.sessionId !== task.run.sessionId) return;
+      const latest = await executor.inspect(pinned).catch(() => null);
+      if (!latest || !['idle', 'exited'].includes(latest.state) ||
+          (latest.dispatchId && latest.dispatchId !== pinned.dispatchId) ||
+          (latest.sessionId && latest.sessionId !== observed.sessionId)) return;
+      observed = latest.quotaStop && latest.quota && latest.dispatchId === pinned.dispatchId &&
+        latest.sessionId === observed.sessionId ? { ...latest, state: 'exited', quotaStopped: true } : latest;
     }
     if (observed?.quotaStopped && (observed.dispatchId !== task.run.dispatchId ||
         (observed.sessionId && task.run.sessionId && observed.sessionId !== task.run.sessionId))) return;
@@ -1507,26 +1558,6 @@ export class Controller {
     const verification = checkReportCommit(report, task, this.config);
     if (verification) await verification;
     const rejected = observed.providerRejected === true && !report && !observed.completion;
-    // A legacy failure can quote the product under test after a successful write.
-    // Only structured quota signals authorize replay. A negative flag vetoes a conflicting one.
-    const legacy = !task.run.kind;
-    // A verified empty transport output can accompany a provider error. A malformed
-    // receipt may follow a write, even if another source signals a quota failure.
-    const invalidReport = !report && (observed.invalidReport === true || observed.report != null ||
-      (observed.emptyOutput === true && observed.quota !== true));
-    const signaled = observed.quota === true || report?.quota === true;
-    const simpleFailure = report?.outcome === 'failed' && !report.files.length && !report.checks.length &&
-      !report.question && !report.collaboration;
-    const bareFailure = observed.report
-      ? legacy && simpleFailure && isStandaloneQuota(report.summary)
-      : isStandaloneQuota(observed.detail);
-    // A positive signal cannot authorize replay over a receipt that already shows work.
-    const conflict = signaled && (denied || (report && !simpleFailure));
-    const quota = signaled && !rejected && !conflict && !invalidReport;
-    if (conflict && report) {
-      delete report.quota;
-      report.quotaUnconfirmed = true;
-    }
     let healingCheck;
     await store.commitChange(task.id, (current) => {
       if (current.state === 'cancel_pending' || !current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
@@ -1535,8 +1566,11 @@ export class Controller {
         current.detail = '完成回执属于其他派工，等待原回执。';
         return;
       }
-      if (current.run?.quotaStop && !observed.quotaStopped && !report) return false;
-      if ((rejected || signaled || bareFailure) && (current.run.sessionId !== task.run.sessionId ||
+      const decision = quotaDecision(current, observed, report);
+      const { signaled, conflict, quota, invalidReport, bareFailure } = decision;
+      if (current.run.quotaStop && !observed.quotaStopped && !report && !rejected &&
+          !observed.completion && !invalidReport && !conflict && !replayBlocked(current)) return false;
+      if ((rejected || signaled || conflict || invalidReport || bareFailure) && (current.run.sessionId !== task.run.sessionId ||
           current.launchToken !== task.launchToken || current.workerId !== task.workerId ||
           current.worktreeId !== task.worktreeId || current.worktreePath !== task.worktreePath ||
           current.run.operationId !== task.run.operationId)) return false;
@@ -1556,7 +1590,8 @@ export class Controller {
         const sameReceipt = current.state === 'report_pending' && current.workerReceipt?.attempt === task.attempt;
         const receivedAt = sameReceipt ? current.workerReceipt.receivedAt : now();
         if (observed.completion && sameReceipt) delete current.workerReceipt.unconfirmed;
-        current.workerReceipt = { ...current.workerReceipt, ...observed.completion,
+        current.workerReceipt = { ...(sameReceipt && current.workerReceipt), ...observed.completion,
+          ...((invalidReport || conflict || bareFailure) && { replayBlocked: true }),
           ...(!observed.completion && !sameReceipt && {unconfirmed:true}),
           version: task.runVersion, attempt: task.attempt, receivedAt };
         if (!current.workerReceipt.unconfirmed || (!sameReceipt && !rejected)) delete current.workerReceipt.providerRejected;
@@ -1591,14 +1626,9 @@ export class Controller {
       current.stopAttempted = false;
       const settlement = conflict ? 'unconfirmed' : quota ? 'quota' : report?.outcome ?? 'unconfirmed';
       store.settleDispatch(current, settlement, observed.usage);
-      recordReport(store, current, report, task.run.dispatchId, { quota });
+      recordReport(store, current, report, task.run.dispatchId, { quota, conflict });
       if (!quota && !invalidReport && !rejected && current.version === task.runVersion && (bareFailure || conflict)) {
-        current.state = 'needs_input';
-        current.retryPhase = null;
-        current.detail = '执行器的额度信息无法确认来源。请核对本轮报告和工作区已有改动，再决定是否继续。';
-        store.event(task.id, 'quota_unconfirmed', { version: task.runVersion, attempt: task.attempt,
-          workerId: task.workerId, conflictingFlags: Boolean(denied && signaled),
-          progressReported: Boolean(report && !simpleFailure) });
+        holdQuota(store, current, decision);
         return;
       }
       if (this.config.selfHeal?.enabled === true && current.version === task.runVersion &&
@@ -1655,28 +1685,41 @@ export class Controller {
     const { run, until } = task.lateReport;
     const expired = Date.now() >= until;
     const observed = expired ? null : await this.executor.inspect(run).catch(() => null);
-    const report = observed?.quota || observed?.report?.quota ? null : normalizeReport(observed?.report, task);
+    const report = normalizeReport(observed?.report, task);
     const verification = checkReportCommit(report, task, this.config);
     if (verification) await verification;
     this.store.change(task.id, (current) => {
       if (!sameVersion(current, run.version, 'needs_input') || current.attempt !== run.attempt ||
-          current.lateReport?.run.dispatchId !== run.dispatchId) return false;
-        if (observed?.quotaStop && current.workerReceipt?.unconfirmed && observed.dispatchId === current.lateReport.run.dispatchId) {
-          current.run = current.lateReport.run;
-          current.state = 'running';
-          delete current.lateReport;
-          return;
-        }
+          current.lateReport?.run.dispatchId !== run.dispatchId || current.lateReport.run.sessionId !== run.sessionId ||
+          current.launchToken !== task.launchToken || current.workerId !== task.workerId ||
+          current.worktreeId !== task.worktreeId || current.worktreePath !== task.worktreePath) return false;
+      if (expired) { delete current.lateReport; return; }
+      current.lateReport.checkAfter = Date.now() + lateReportRetryMs;
+      if (!observed || !['idle', 'exited'].includes(observed.state) ||
+          (observed.dispatchId && observed.dispatchId !== run.dispatchId) ||
+          (observed.sessionId && run.sessionId && observed.sessionId !== run.sessionId)) return;
+      const decision = quotaDecision(current, observed, report);
+      if (observed.quotaStop && decision.quota && !report && current.workerReceipt?.unconfirmed &&
+          observed.dispatchId === run.dispatchId && observed.sessionId) {
+        current.run = run;
+        current.state = 'running';
+        delete current.lateReport;
+        return;
+      }
+      if (current.workerReceipt && (decision.invalidReport || decision.conflict || observed.providerRejected)) {
+        current.workerReceipt.replayBlocked = true;
+      }
       if (report) {
+        delete current.lateReport;
+        const conflict = decision.conflict || decision.signaled;
+        this.store.settleDispatch(current, conflict ? 'unconfirmed' : report.outcome, observed.usage);
+        recordReport(this.store, current, report, run.dispatchId, { late: true, conflict });
+        if (conflict) return holdQuota(this.store, current, decision);
         current.state = 'queued';
         current.retryPhase = null;
         current.detail = '原 Worker 的迟到报告已接回，按现有结果继续。';
-        delete current.lateReport;
-        this.store.settleDispatch(current,report.outcome,observed.usage);
-        recordReport(this.store, current, report, run.dispatchId, { late: true });
         if (report.collaboration) applyDependency(this.store, current, report.collaboration, this.config.teamPlanning);
-      } else if (expired) delete current.lateReport;
-      else current.lateReport.checkAfter = Date.now() + lateReportRetryMs;
+      }
     });
   }
 
