@@ -13,7 +13,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import { Controller, Store } from '../outputs/orca-super-agent/controller.mjs';
 import { handoffFor } from '../outputs/orca-super-agent/handoff.mjs';
 import { Orca } from '../outputs/orca-super-agent/orca.mjs';
-import { historicalNotice, workerMarker } from '../outputs/orca-super-agent/dsh-continuity.mjs';
+import { historicalNotice, pendingMail, workerMarker } from '../outputs/orca-super-agent/dsh-continuity.mjs';
 import { continuityProfile } from './configure-continuity.mjs';
 
 // Real DSH ACP process. Both the Messages endpoint and the Orca CLI boundary are fixtures.
@@ -245,6 +245,27 @@ async function testStatusHistory() {
     add.run('chat', 'turn', null, 'end', JSON.stringify({ body: { userItemId: 'item' } }), 2, event.time + 11);
     const candidate = () => historicalNotice(event, first.sessionId, folder);
     assert.ok(candidate()?.includes('Original status in audit msg_fixture'));
+    const status = { id: 'msg_fixture', type: 'status', read: 1, subject, body,
+      run_id: 'run_test', from_handle: 'agent', to_handle: 'box' };
+    const summary = '[Orca: prior delivery failed. No answer received. Original status in audit msg_fixture.]';
+    const table = 'msg_fixture 12-27T01:08:22 read status | ' + subject + ' | ' + body;
+    const render = (input, at = event.time + 12) => pendingMail(input, first.sessionId, folder, at);
+    const raw = row => JSON.stringify({ ok: true, result: { messages: [row, { body, read: 0, type: 'question' }] } });
+    const mixed = table + '\r\ncurrent refusal: ' + body;
+    assert.equal(render(mixed), mixed.replace(body, summary));
+    assert.equal(render(raw(status)), raw({ ...status, body: summary }));
+    for (const input of [raw(status), table]) {
+      assert.equal(render(input, event.time + 11), input);
+      assert.equal(pendingMail(input, 'wrong-session', folder, event.time + 12), input);
+      const partial = input.slice(0, input.indexOf(body) + body.length - 1);
+      assert.equal(render(partial), partial);
+      assert.equal(render(render(input)), render(input));
+    }
+    for (const input of [table.replace('read', 'UNREAD'), table + ' extra', table.replace(subject, 'edited'),
+      table.replace('msg_fixture','msg_fake'), raw({ ...status, read: 0 }), raw({ ...status, handled: false }),
+      raw({ ...status, to_handle: 'unknown' }), raw({ ...status, type: 'question' }), raw({ ...status, body: 'other' })]) {
+      assert.equal(render(input), input);
+    }
     for (const [source, sql] of [
       [mail, 'UPDATE messages SET read=0'], [mail, 'UPDATE messages SET delivered_at=NULL'],
       [mail, "UPDATE messages SET type='question'"], [mail, "UPDATE messages SET body='other'"],
@@ -254,6 +275,8 @@ async function testStatusHistory() {
     ]) {
       source.exec(sql);
       assert.equal(candidate(), undefined, sql);
+      assert.equal(render(table), table, sql);
+      assert.equal(render(raw(status)), raw(status), sql);
       if (source === mail) mail.prepare('UPDATE messages SET read=1, delivered_at=1, type=?, body=?, from_handle=?, to_handle=?').run('status', body, 'agent', 'box');
       else {
         chats.exec('DELETE FROM agent_session_records');
@@ -265,6 +288,7 @@ async function testStatusHistory() {
     assert.equal(historicalNotice(event, 'different-session', folder), undefined);
     assert.equal(historicalNotice({ ...event, time: event.time + 60000 }, first.sessionId, folder), undefined);
   } finally { mail.close(); chats.close(); }
+  console.log('PASS native read status in raw and formatted inbox matches only an earlier verified delivery in this session');
   for (let i = 0; i < 2; i++) {
     await prompt('New independent input.', first.sessionId);
     assert.ok(!calls.at(-1).receipt && calls.at(-1).archived && calls.at(-1).retained);

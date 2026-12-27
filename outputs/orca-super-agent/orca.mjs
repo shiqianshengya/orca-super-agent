@@ -203,6 +203,31 @@ export class Orca {
     return (await this.#request(args, options)).result;
   }
 
+  async retiredWorkers() {
+    const run = this.config.orcaRunId;
+    if (!run) throw new Error('巡检缺少 Run。');
+    const pages = await Promise.all(['reclaimable', 'retained'].map(async state => {
+      const rows = [], seen = new Set();
+      let cursor;
+      do {
+        const page = await this.#result(['orchestration', 'worker-list', '--run', run,
+          '--terminal-state', state, '--full', ...(cursor ? ['--cursor', cursor] : [])]);
+        if (!Array.isArray(page.workers)) throw new Error('Orca 未返回终端列表。');
+        for (const row of page.workers) {
+          if (row.runId === run && row.terminalState === state && row.resource?.ownerDispatchId === row.dispatchId &&
+              row.resource?.retainedReason !== 'user_requested' && ['succeeded','failed','stopped'].includes(row.workerState)) {
+            rows.push(row.dispatchId);
+          }
+        }
+        cursor = page.nextCursor;
+        if (cursor && (typeof cursor !== 'string' || seen.has(cursor))) throw new Error('终端列表分页异常。');
+        seen.add(cursor);
+      } while (cursor);
+      return rows;
+    }));
+    return new Set(pages.flat());
+  }
+
   async #requestLaunch(args, retryFlag, requestIdField, condition) {
     const options = { timeout: 55_000, mutation: true };
     try { return await this.#request(args, options); }

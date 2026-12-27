@@ -63,9 +63,22 @@ function mailOrHistory(block) {
 
 // Only project complete rows with an explicit acknowledgement. Keep the original
 // bytes of pending mail and any incomplete tail, including current refusals.
-export function pendingMail(text) {
+export function pendingMail(text, sessionId, profile, at) {
+  const resolveStatus = id => verifiedNotice(id, sessionId, profile, at, true);
   const header = /^\s*\{\s*"ok"\s*:\s*true\s*,\s*"result"\s*:\s*\{\s*"messages"\s*:\s*\[/.exec(text);
-  if (!header) return text;
+  if (!header) {
+    // The CLI can be piped through a table formatter. A read flag, a date
+    // or a body alone is insufficient. Require the complete confirmed row.
+    if (!profile || !text.includes("'s turn failed: ")) return text;
+    return text.replace(/^(msg_[\w-]+)[ \t]+[\dT:.Z-]+[ \t]+read status \| [^\r\n]+$/gm, (line, id) => {
+      const match = resolveStatus(id);
+      if (!match) return line;
+      const body = match.notice.body.replace(/\s+/g, ' ');
+      const fields = ' | ' + match.notice.subject.slice(0, 80) + ' | ' + body;
+      if (line.slice(line.indexOf(' | ')) !== fields) return line;
+      return line.slice(0, -body.length) + match.summary;
+    });
+  }
   let start = header[0].length;
   let depth = 0;
   let quoted = false;
@@ -82,7 +95,17 @@ export function pendingMail(text) {
     const row = text.slice(start, i);
     if (row.trim()) {
       try {
-        if (JSON.parse(row)?.handled === true) handled++;
+        const item = JSON.parse(row);
+        if (item?.handled === true) handled++;
+        else if (item?.type === 'status' && item.handled == null && item.read === 1 &&
+            typeof item.body === 'string' && item.body.includes("'s turn failed: ")) {
+          const match = resolveStatus(item.id);
+          const notice = match?.notice;
+          if (notice && ['run_id','to_handle','from_handle','subject','body'].every(k => item[k] === notice[k])) {
+            pending.push(JSON.stringify({ ...item, body: match.summary }));
+            handled++;
+          } else pending.push(row);
+        }
         else pending.push(row);
       } catch { return text; }
     }
@@ -108,7 +131,15 @@ export function historicalNotice(event, sessionId, profile) {
   if (!text.includes(' (status) ────') || !text.includes("'s turn failed: ")) return;
   const ids = [...text.matchAll(/^\[Reply: orca orchestration reply --id (msg_[\w-]+) --body /gm)];
   if (ids.length !== 1) return;
-  const id = ids[0][1];
+  const match = verifiedNotice(ids[0][1], sessionId, profile, event.time, false);
+  if (!match || !text.endsWith(match.original)) return;
+  const offset = text.length - match.original.length;
+  const [start, end] = match.range;
+  return text.slice(0, offset + start) + match.summary + text.slice(offset + end);
+}
+
+function verifiedNotice(id, sessionId, profile, time, fromInbox) {
+  if (!profile || !sessionId || !Number.isSafeInteger(time) || !/^msg_[\w-]+$/.test(id)) return;
   let mail, chats;
   try {
     mail = new DatabaseSync(resolve(profile, 'orchestration.db'), { readOnly: true });
@@ -122,14 +153,19 @@ export function historicalNotice(event, sessionId, profile) {
       WHERE json_extract(record_json,'$.providerHandleChain[#-1].handle.nativeId')=?
       AND json_extract(record_json,'$.provider')='dsh' LIMIT 2`).all(sessionId);
     if (bindings.length !== 1) return;
-    const row = chats.prepare(`
+    const rows = fromInbox ? chats.prepare(`
       SELECT item_id, payload_json FROM journal_items
       WHERE session_id=? AND kind='message' AND message_role='user'
-      AND json_extract(payload_json,'$.observedAt')<=? ORDER BY ordinal DESC LIMIT 1`).get(bindings[0].session_id, event.time);
-    if (!row) return;
+      AND json_extract(payload_json,'$.body.from.orchestration.messages[0].messageId')=? LIMIT 2`)
+      .all(bindings[0].session_id, id) : chats.prepare(`
+      SELECT item_id, payload_json FROM journal_items
+      WHERE session_id=? AND kind='message' AND message_role='user'
+      AND json_extract(payload_json,'$.observedAt')<=? ORDER BY ordinal DESC LIMIT 1`).all(bindings[0].session_id, time);
+    if (rows.length !== 1) return;
+    const [row] = rows;
     const { body, observedAt } = JSON.parse(row.payload_json);
     const envelope = body.from?.orchestration;
-    if (!Number.isSafeInteger(observedAt) || !Number.isSafeInteger(event.time) || event.time - observedAt > 30000) return;
+    if (!Number.isSafeInteger(observedAt) || observedAt > time || (!fromInbox && time - observedAt > 30000)) return;
     if (body.from?.kind !== 'agent' || envelope?.message !== 'mail-notice' ||
         envelope.mailbox !== notice.to_handle || envelope.messages?.length !== 1 || body.blocks?.length !== 1) return;
     const entry = envelope.messages[0];
@@ -138,16 +174,14 @@ export function historicalNotice(event, sessionId, profile) {
     if (![entry.content?.body, entry.content?.subject].every(range => Array.isArray(range) && range.length === 2 &&
         range.every(Number.isSafeInteger) && range[0] >= 0 && range[0] < range[1] && range[1] <= original.length)) return;
     if (entry.messageId !== id || entry.runId !== notice.run_id || entry.from !== notice.from_handle ||
-        !text.endsWith(original) || original.slice(...entry.content.subject) !== notice.subject ||
+        original.slice(...entry.content.subject) !== notice.subject ||
         original.slice(...entry.content.body) !== notice.body) return;
     const ended = chats.prepare(`
-      SELECT 1 FROM journal_items WHERE session_id=? AND kind='turn'
-      AND turn_completed_at IS NOT NULL AND json_extract(payload_json,'$.body.userItemId')=?`).get(bindings[0].session_id, row.item_id);
-    if (!ended) return;
-    const offset = text.length - original.length;
-    const [start, end] = entry.content.body;
+      SELECT turn_completed_at FROM journal_items WHERE session_id=? AND kind='turn'
+      AND turn_completed_at IS NOT NULL AND json_extract(payload_json,'$.body.userItemId')=? LIMIT 2`).all(bindings[0].session_id, row.item_id);
+    if (ended.length !== 1 || ended[0].turn_completed_at < observedAt || (fromInbox && ended[0].turn_completed_at >= time)) return;
     const summary = '[Orca: prior delivery failed. No answer received. Original status in audit ' + id + '.]';
-    return text.slice(0, offset + start) + summary + text.slice(offset + end);
+    return { summary, original, notice, range: entry.content.body };
   } catch {
     return;
   } finally {
@@ -253,7 +287,7 @@ function projectInbox(session, meter, state) {
     if (!original) continue;
     const content = original.content.map(block => {
       if (block.type !== 'text') return block;
-      const text = notice ?? (source === 'inbox' ? pendingMail(block.text)
+      const text = notice ?? (source === 'inbox' ? pendingMail(block.text, session.id, profile, event.time)
         : diagnosticHistory(block.text, source, event.time, session.id, profile));
       return text === block.text ? block : { ...block, text };
     });

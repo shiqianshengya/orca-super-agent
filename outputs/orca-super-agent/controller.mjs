@@ -17,6 +17,40 @@ import { applyDependency, dependencyProposal, dependents, siblings } from './col
 
 const observableStates = ['running', 'cancel_pending', 'report_pending'];
 const activeStates = ['routing', 'launching', ...observableStates];
+
+// Scheduled checks need current receipts, never historical inbox bodies.
+// No Store initialization, controller lease or write on this read path.
+export function patrolSnapshot(config, retired) {
+  const db = new DatabaseSync(join(config.dataDir, 'tasks.sqlite'), { readOnly: true });
+  try {
+    db.exec('BEGIN');
+    const owner = db.prepare('SELECT pid,heartbeat FROM controller').get();
+    const age = Date.now() - Date.parse(owner?.heartbeat);
+    const healthy = age >= 0 && age <= config.staleMs && controllerAlive(owner);
+    const active = db.prepare(`SELECT data FROM tasks WHERE ${stateIn(activeStates)} ORDER BY id`).all(...activeStates)
+      .map(({ data }) => {
+        const { id, version, attempt, state, phase, workerId, updatedAt, run } = JSON.parse(data);
+        const dispatchId = run?.orcaRunId === config.orcaRunId && run?.taskId === id &&
+          run.version === version && run.attempt === attempt ? run.dispatchId : null;
+        return { id, version, attempt, state, phase, workerId, updatedAt, dispatchId: dispatchId ?? null };
+      });
+    const candidates = [];
+    if (healthy && retired.size) {
+      const rows = db.prepare(`SELECT a.task_id,a.receipt FROM dispatch_audit a JOIN tasks t ON t.id=a.task_id
+        WHERE a.receipt IS NOT NULL AND json_extract(t.data,'$.state') IN ('completed','cancelled')
+        AND json_type(t.data,'$.run') IS NOT 'object' AND NOT coalesce(json_extract(t.data,'$.launchUncertain'),0)`);
+      const busy = new Set(active.map(a => a.dispatchId));
+      for (const { task_id, receipt } of rows.iterate()) {
+        const { dispatchId } = JSON.parse(receipt);
+        if (dispatchId && retired.has(dispatchId) && !busy.has(dispatchId)) {
+          candidates.push({ id: task_id, dispatchId });
+          busy.add(dispatchId);
+        }
+      }
+    }
+    return { healthy, active, candidates };
+  } finally { db.close(); }
+}
 const endStates = ['completed', 'cancelled'];
 const recoverableStates = ['attention', 'cancel_pending'];
 const taskState = "json_extract(data, '$.state')";
