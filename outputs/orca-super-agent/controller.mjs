@@ -192,6 +192,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS events_by_task_kind ON events(task_id, kind, seq);
       CREATE TABLE IF NOT EXISTS controller (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
         owner TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS watchdog_owner (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        owner TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS subscriptions (
         thread TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id)
       );
@@ -818,6 +820,24 @@ export class Store {
     this.put(task, 'signal_assigned', { id, thread, source });
     this.statement('DELETE FROM pending_reviews WHERE thread = ?').run(thread);
     return task.id;
+  }
+
+  // A second shortcut, CLI or interactive login can point at this same queue.
+  // Only process death or explicit release permits a new supervisor to claim it.
+  claimWatchdog(owner) {
+    return this.transaction(() => {
+      const prior = this.statement('SELECT pid FROM watchdog_owner').get();
+      if (controllerAlive(prior)) return false;
+      this.statement('INSERT OR REPLACE INTO watchdog_owner VALUES (1, ?, ?, ?)').run(owner, process.pid, now());
+      return true;
+    });
+  }
+  renewWatchdog(owner) {
+    return this.statement('UPDATE watchdog_owner SET heartbeat=? WHERE owner=? AND pid=?')
+      .run(now(), owner, process.pid).changes === 1;
+  }
+  releaseWatchdog(owner) {
+    this.statement('DELETE FROM watchdog_owner WHERE owner=? AND pid=?').run(owner, process.pid);
   }
 
   acquire(owner) {

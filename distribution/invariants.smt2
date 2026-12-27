@@ -128,3 +128,22 @@
   (and p65Eligible (or p65ContentPrefix p65QuotedQuota))))
 (check-sat) ; expect unsat
 (pop)
+
+; P66. BEGIN IMMEDIATE serializes claims. Both processes live throughout this interval.
+(push)
+(declare-const occupied Bool)
+(declare-const priorLive Bool)
+(define-fun win1 () Bool (not (and occupied priorLive)))
+(define-fun liveAfter1 () Bool (or win1 (and occupied priorLive)))
+(define-fun win2 () Bool (not liveAfter1))
+(assert (and win1 win2))
+(check-sat) ; expect unsat
+(pop)
+; Counterexample to taking a live supervisor on heartbeat age alone.
+(push)
+(declare-const late Bool)
+(declare-const alive Bool)
+(assert (and late alive))
+(check-sat) ; expect sat
+(get-value (late alive))
+(pop)

@@ -66,7 +66,13 @@ if ($RegisterGuard -or $Ensure -or $GuardLoop) {
             }
         } catch { $state.action = 'read_failed' }
     }
-    if ($watch.Count -eq 0 -and !(Test-Path -LiteralPath $paused)) {
+    # The launcher mutex remains visible when WMI cannot read another process's command line.
+    $held = $false
+    try {
+        $existing = [Threading.Mutex]::OpenExisting("Local\OrcaSuperAgent-$hash")
+        try { $held = $true } finally { $existing.Dispose() }
+    } catch [Threading.WaitHandleCannotBeOpenedException] {}
+    if ($watch.Count -eq 0 -and !$held -and !(Test-Path -LiteralPath $paused)) {
         $state.action = 'restart_watchdog'
         Start-Process -FilePath $ps -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -WaitForOrca') -WindowStyle Hidden -WorkingDirectory $root
     } elseif ($watch.Count -gt 1 -or !$state.healthy) { $state.action = 'review' }

@@ -471,6 +471,8 @@ export async function main(args = process.argv.slice(2)) {
     } else if (command === 'serve' || command === 'watchdog') {
       const controller = command === 'watchdog' ? new Controller(config, store, null) : null;
       if (controller && !values.follow) return print({ controller: controller.watchdog(), notices: store.history(null, 15) });
+      const supervisor = randomUUID();
+      if (controller && !store.claimWatchdog(supervisor)) return print({alreadySupervised:true});
       const quit = new AbortController();
       const stop = () => quit.abort();
       process.on('SIGINT', stop).on('SIGTERM', stop);
@@ -482,6 +484,7 @@ export async function main(args = process.argv.slice(2)) {
       try {
         if (!controller) return await serve(config, store, await executorFor(config), quit.signal, values.once);
         await poll(() => {
+          if (!store.renewWatchdog(supervisor)) return stop();
           const status = controller.watchdog();
           if (child && child.pid === status?.pid && Date.now() - Date.parse(status.heartbeat) > config.staleMs) {
             // Only request a drain from our own child, never signal a PID from the database.
@@ -498,14 +501,16 @@ export async function main(args = process.argv.slice(2)) {
           child = fork(entryPath, ['serve', '--config', configPath], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
           nextRestart = Date.now() + 15000;
           store.event(null, 'controller_restart_requested', { previousPid: status?.pid ?? null, pid: child.pid });
-          child.once('error', (error) => {
+          const launched = child;
+          child.on('error', (error) => {
             console.error(error.message);
-            child = null;
+            if (!launched.pid && child === launched) child = null;
           });
-          child.once('exit', () => { child = null; });
+          launched.once('exit', () => { if (child === launched) child = null; });
         }, config.pollMs, quit.signal, values.once);
       } finally {
         if (child?.connected) child.send('stop', () => {});
+        if (controller) store.releaseWatchdog(supervisor);
         process.off('SIGINT', stop).off('SIGTERM', stop);
         process.off('message', parentMessage).off('disconnect', stop);
       }
