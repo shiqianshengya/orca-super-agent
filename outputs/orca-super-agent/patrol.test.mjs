@@ -6,6 +6,42 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { patrolSnapshot } from './controller.mjs';
 import { Orca } from './orca.mjs';
+import {spawnSync} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
+
+test('precheck skips only confirmed idle, reports bad config, stalled inventory and active work', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'guard-patrol-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const cfg=join(dir,'project.json'), entry=join(import.meta.dirname,'agent.mjs');
+  const run=()=>spawnSync(process.execPath,['--no-warnings','--input-type=module','-e',`
+    import {Orca} from '${new URL('./orca.mjs',import.meta.url).href}';
+    import {main} from '${new URL('./agent.mjs',import.meta.url).href}';
+    Orca.prototype.retiredWorkers=async()=>new Set();
+    await main(['patrol','--precheck','--json','--config',process.argv[1]]);
+  `,cfg],{windowsHide:true,encoding:'utf8',timeout:9000});
+  for(const file of [undefined,'{','{}']){
+    if(file)writeFileSync(cfg,file);
+    const r=run();
+    assert.equal(r.status,0,r.stderr);
+    assert.equal(JSON.parse(r.stdout).healthy,false);
+  }
+  writeFileSync(cfg,JSON.stringify({projectPath:'./test',dataDir:'.',orcaRunId:'test'}));
+  const db=new DatabaseSync(join(dir,'tasks.sqlite'));
+  try{
+    db.exec('CREATE TABLE controller(pid,heartbeat); CREATE TABLE tasks(id,data)');
+    db.prepare('INSERT INTO controller VALUES (?,?)').run(process.pid,new Date().toISOString());
+    const idle=run();
+    assert.equal(idle.status,3,idle.stderr);
+    assert.deepEqual(JSON.parse(idle.stdout),{healthy:true,active:0,candidates:0});
+    db.prepare('INSERT INTO tasks VALUES (?,?)').run('T',JSON.stringify({id:'T',state:'running',goal:'private'}));
+    const busy=run();
+    assert.equal(busy.status,0);
+    assert.deepEqual(JSON.parse(busy.stdout),{healthy:true,active:1,candidates:0});
+    const local=spawnSync(process.execPath,['--no-warnings',entry,'patrol','--local','--json','--config',cfg],{windowsHide:true,encoding:'utf8'});
+    assert.deepEqual(JSON.parse(local.stdout),{healthy:true,active:1});
+    await assert.rejects(new Orca({orcaRunId:'test'}).retiredWorkers(0),/分页超时/);
+  }finally{db.close()}
+});
 
 test('read-only patrol exposes only the active identity and confirmed retired receipts', t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'patrol-'));

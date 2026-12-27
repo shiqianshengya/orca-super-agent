@@ -1,4 +1,5 @@
-param([switch]$WaitForOrca, [string]$ConfigPath, [string]$AgentPath, [string]$NodePath)
+param([switch]$WaitForOrca, [string]$ConfigPath, [string]$AgentPath, [string]$NodePath,
+      [switch]$RegisterGuard, [switch]$Ensure, [switch]$GuardLoop)
 
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
@@ -16,20 +17,86 @@ foreach ($binary in @($settings.gitPath, $settings.ghPath)) {
 }
 $sha = [Security.Cryptography.SHA256]::Create()
 try {
-    $lockPath = if ($ConfigPath) { $config } else { $root }
+    $lockPath = if ($config -ieq (Join-Path $root 'project.json')) { $root } else { $config }
     $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($lockPath.ToUpperInvariant()))).Replace('-', '')
 } finally { $sha.Dispose() }
+$ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$paused = Join-Path $root 'watchdog.pause'
+if ($RegisterGuard -or $Ensure -or $GuardLoop) {
+    if ($AgentPath -or $ConfigPath -or $NodePath) { throw 'Guard requires the installed paths.' }
+    $vbs = Join-Path $root 'watchdog-guard.vbs'
+    if ($RegisterGuard) {
+        $line = 'CreateObject("WScript.Shell").Run """' + $ps + '"" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File ""' + $PSCommandPath + '"" -GuardLoop", 0, False'
+        [IO.File]::WriteAllText($vbs, $line, [Text.Encoding]::Unicode)
+        $link = Join-Path ([Environment]::GetFolderPath('Startup')) ('OrcaQueue-' + $hash.Substring(0,16) + '.lnk')
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+        $shortcut.TargetPath = "$env:WINDIR\System32\wscript.exe"
+        $shortcut.Arguments = '//B //NoLogo "' + $vbs + '"'
+        $shortcut.WorkingDirectory = $root
+        $shortcut.Save()
+        Start-Process -FilePath $shortcut.TargetPath -ArgumentList $shortcut.Arguments -WindowStyle Hidden
+        return
+    }
+    $role = if ($GuardLoop) { 'Loop' } else { 'Check' }
+    $guard = New-Object Threading.Mutex($false, "Local\OrcaHealth-$role-$hash")
+    $locked = $false
+    try {
+    try { $locked = $guard.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
+    if (!$locked) { return }
+    if ($GuardLoop) {
+        while (Test-Path -LiteralPath $vbs) {
+            try { & $PSCommandPath -Ensure }
+            catch { [IO.File]::WriteAllText((Join-Path $root 'guard-error.txt'), [DateTime]::UtcNow.ToString('o') + ' ' + $_.Exception.GetType().Name) }
+            Start-Sleep -Seconds 30
+        }
+        return
+    }
+    if ((Test-Path -LiteralPath $paused) -or !(Get-Process -Name Orca -ErrorAction SilentlyContinue)) { return }
+    $watch = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop | Where-Object {
+        $_.ExecutablePath -eq $node -and $_.CommandLine -and $_.CommandLine.Contains($agent) -and
+        $_.CommandLine.Contains($config) -and $_.CommandLine -match '\s+watchdog\s+--config\s' -and $_.CommandLine.EndsWith(' --follow --recover')
+    })
+    $state = [ordered]@{ at = [DateTime]::UtcNow.ToString('o'); watchdogs = $watch.Count; healthy = $false; active = $null; action = 'observe' }
+    if (Test-Path -LiteralPath (Join-Path $root 'project.json')) {
+        try {
+            $status = & $node --no-warnings $agent patrol --config $config --local --json 2>$null | ConvertFrom-Json
+            if ($LASTEXITCODE -eq 0 -and $null -ne $status) {
+                $state.healthy = $status.healthy
+                $state.active = $status.active
+            }
+        } catch { $state.action = 'read_failed' }
+    }
+    if ($watch.Count -eq 0 -and !(Test-Path -LiteralPath $paused)) {
+        $state.action = 'restart_watchdog'
+        Start-Process -FilePath $ps -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -WaitForOrca') -WindowStyle Hidden -WorkingDirectory $root
+    } elseif ($watch.Count -gt 1 -or !$state.healthy) { $state.action = 'review' }
+    $record = $state | ConvertTo-Json -Compress
+    $log = Join-Path $root 'guard-health.log'
+    if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1048576) {
+        [IO.File]::Copy($log, "$log.previous", $true)
+        [IO.File]::WriteAllText($log, '')
+    }
+    [IO.File]::AppendAllText($log, $record + [Environment]::NewLine)
+    if ($state.action -eq 'review') { exit 2 }
+    } finally {
+        if ($locked) { $guard.ReleaseMutex() }
+        $guard.Dispose()
+    }
+    return
+}
 $mutex = New-Object Threading.Mutex($false, "Local\OrcaSuperAgent-$hash")
 $acquired = $false
 try {
     try { $acquired = $mutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $acquired = $true }
     if (!$acquired) { return }
+    if (Test-Path -LiteralPath $paused) { return }
     if ($WaitForOrca) {
         while (!(Get-Process -Name Orca -ErrorAction SilentlyContinue)) {
             Start-Sleep -Seconds 5
         }
     }
+    if (Test-Path -LiteralPath $paused) { return }
     $botName = Join-Path $root 'dispatcher-name.txt'
     $connected = Join-Path $root 'dispatcher-connected.txt'
     if ((Test-Path -LiteralPath $botName) -and !(Test-Path -LiteralPath $connected)) {

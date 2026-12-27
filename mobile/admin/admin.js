@@ -29,7 +29,7 @@ async function run(op='status',id){
       row.append(b);return row
     }))
     if(!v.devices.length)el('devices').textContent='尚未配对设备'
-    el('info').textContent=v.url?'手机服务在线':'连接中'
+    el('info').textContent=v.url?(v.fixed?'固定网址在线':'临时网址在线，重连可能换址'):(v.fixed?'等待固定网址恢复':'临时网址连接中')
   }catch{
     el('info').textContent='无法访问配对服务，请重新启动。'
     el('digits').textContent=''

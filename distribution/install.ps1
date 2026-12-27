@@ -266,6 +266,8 @@ if (!$NoStartup) {
     $shortcut.WorkingDirectory = $root
     $shortcut.WindowStyle = 7
     $shortcut.Save()
+    try { & $runner -RegisterGuard }
+    catch { Write-Warning "独立保活未注册，原登录自启仍保留。 $($_.Exception.Message)" }
 }
 if ($existing) { Reload-IdleController $agent $configPath $node }
 Start-Process -FilePath $powershell -ArgumentList $runArgs -WindowStyle Hidden

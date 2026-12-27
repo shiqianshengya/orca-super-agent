@@ -213,13 +213,14 @@ export class Orca {
     return (await this.#request(args, options)).result;
   }
 
-  async retiredWorkers() {
+  async retiredWorkers(deadline = Infinity) {
     const run = this.config.orcaRunId;
     if (!run) throw new Error('巡检缺少 Run。');
     const pages = await Promise.all(['reclaimable', 'retained'].map(async state => {
       const rows = [], seen = new Set();
       let cursor;
       do {
+        if (Date.now() >= deadline) throw new Error('巡检分页超时。');
         const page = await this.#result(['orchestration', 'worker-list', '--run', run,
           '--terminal-state', state, '--full', ...(cursor ? ['--cursor', cursor] : [])]);
         if (!Array.isArray(page.workers)) throw new Error('Orca 未返回终端列表。');

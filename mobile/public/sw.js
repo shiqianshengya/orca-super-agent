@@ -2,8 +2,12 @@
 self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))
 self.addEventListener('fetch',e=>{
-  if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(()=>new Response(
-    '<meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Orca</title><h2>暂时离线</h2><p>请确认电脑上的手机服务正在运行。恢复连接后，请先核对原任务。</p><a href="/">重新连接</a>',
+  if(e.request.mode==='navigate' && e.request.method==='GET' && new URL(e.request.url).origin===self.location.origin)
+    e.respondWith(fetch(e.request,{redirect:'error'}).then(r=>{
+      if(r.status>=500)throw Error('offline')
+      return r
+    }).catch(()=>new Response(
+    '<meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="15"><title>Orca</title><h2>正在恢复连接</h2><p>每 15 秒重试原网址。不会重复提交操作，恢复后请核对原任务。</p><a href="/">立即重连</a>',
     {headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store'}})))
 })
 self.addEventListener('push',e=>{

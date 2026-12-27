@@ -36,12 +36,12 @@ async function api(op,fields={}){
   const controller=new AbortController()
   const timer=setTimeout(()=>controller.abort(),45000)
   try {
-    const res=await fetch('/api',{method:'POST',headers:{'content-type':'application/json','x-orca-client':'mobile-2'},
+    const res=await fetch('/api',{method:'POST',redirect:'error',headers:{'content-type':'application/json','x-orca-client':'mobile-2'},
       body:JSON.stringify({...fields,op}),cache:'no-store',signal:controller.signal})
     const data=await res.json()
     if(!res.ok){
       if(res.status===401 && op!=='pair')unpair()
-      throw Object.assign(Error(data.error),{known:true})
+      throw Object.assign(Error(data.error),{known:![502,503,504].includes(res.status)})
     }
     return data
   }catch(e){throw e.known ? e : Error('连接中断，未确认结果。请刷新核对后再试。')}
@@ -49,6 +49,7 @@ async function api(op,fields={}){
 }
 const install=$('.install').outerHTML,welcome=$('#welcome').innerHTML
 function unpair(){
+  retryRead=false
   epoch++;session=false;home=view=detail=action=handoff=null;back=[];dock.hidden=true;bell.hidden=true
   lastSubmission=null;lastUnread=null;pushEnabled=false;query='';page=0;tab='home'
   if(sheet.open)sheet.close()
@@ -196,9 +197,10 @@ function setStatus(){
   if(lastUnread!==null && unread>lastUnread)notify('有 '+(unread-lastUnread)+' 条新通知，点击右上角铃铛查看')
   lastUnread=unread
 }
-let loading=0
+let loading=0,retryRead=false,retryTimer
 async function refresh(quiet=false,initial){
   const ticket=++epoch
+  clearTimeout(retryTimer)
   loading++
   try {
     if(!session || tab==='home'&&!detail){
@@ -206,9 +208,11 @@ async function refresh(quiet=false,initial){
       if(ticket!==epoch)return
       home=h;session=true
     }
-    setStatus();nav()
+    nav()
     const result=detail ? initial || await api('detail',{id:detail}):tab==='tasks'||tab==='board'?await api(tab,{query,page,section}):tab==='notifications'?await api('notifications'):tab==='audit'?await api('audit',{page}):tab==='user'?await api('session'):home
     if(ticket!==epoch || (quiet&&(sheet.open || document.activeElement?.matches('input,textarea,select'))))return
+    retryRead=false
+    setStatus()
     if(result.pagination && !query){home.counts=result.pagination.counts;nav()}
     if(tab==='notifications' && typeof result.unreadCount==='number'){home.unreadNotifications=result.unreadCount;setStatus()}
     const old=view
@@ -217,8 +221,10 @@ async function refresh(quiet=false,initial){
     content.innerHTML=detail?detailView(view):tab==='home'?dashboard(home):tab==='add'?dispatch():tab==='user'?device(view):tab==='notifications'?notificationsView(view):tab==='audit'?auditView(view):listing(view)
   }catch(e){
     if(ticket!==epoch)return
-    signal.className='';signal.textContent='连接异常'
-    if(!quiet){content.innerHTML=noItems(html(e.message))+button('refresh','重试','primary fill')}
+    retryRead=!e.known
+    if(retryRead)retryTimer=setTimeout(()=>{if(ticket===epoch)auto()},3500)
+    signal.className='';signal.textContent=retryRead?'连接中断，正在自动重连':'连接异常'
+    if(!quiet){view=null;content.innerHTML=noItems(html(e.message))+button('refresh','重试','primary fill')}
   }finally{loading--}
 }
 function go(next,id=null,snapshot){
@@ -375,11 +381,12 @@ document.addEventListener('submit',async event=>{
 })
 sheet.addEventListener('cancel',e=>{if(busy)e.preventDefault()})
 const auto=()=>{
-  if(session && tab!=='add' && !loading && !busy && !sheet.open && !document.hidden && !document.activeElement?.matches('input,textarea,select'))refresh(true)
+  if((session || retryRead) && tab!=='add' && !loading && !busy && !sheet.open && !document.hidden && !document.activeElement?.matches('input,textarea,select'))refresh(true)
 }
 setInterval(auto,15000)
 document.addEventListener('visibilitychange',auto)
 window.addEventListener('online',auto)
+window.addEventListener('pageshow',auto)
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').then(r=>r.pushManager?.getSubscription()).then(s=>{pushEnabled=Boolean(s)}).catch(()=>{})
 if(document.documentElement.hasAttribute('data-pair'))unpair()
 else {content.innerHTML=noItems('正在连接控制中心…');refresh()}

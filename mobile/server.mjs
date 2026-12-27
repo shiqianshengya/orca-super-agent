@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs'
 import {brotliCompressSync,gzipSync} from 'node:zlib'
 import QRCode from 'qrcode'
 import {Problem} from './queue.mjs'
+import {fixedAddress} from './probe.mjs'
 import {allowedPushEndpoint,sendWebPush} from './notify.mjs'
 
 const digest = s => createHash('sha256').update(s).digest()
@@ -21,6 +22,7 @@ const style=files.get('/style.css').bytes.toString().replace('/ocean.svg',dataUr
 const styleHash="'sha256-"+digest(style.replaceAll('\r\n','\n')).toString('base64')+"'"
 const index=files.get('/index.html')
 const page=index.bytes.toString().replaceAll('/icon-192.png',mark)
+  .replace('src="/ui.js"', 'src="/ui.js?v='+digest(files.get('/ui.js').bytes).toString('hex').slice(0,16)+'"')
   .replace('<link rel="stylesheet" href="/style.css">',()=>'<style>'+style+'</style>')
 function bundle(content,mime=index.mime){
   const bytes=Buffer.from(content)
@@ -47,7 +49,7 @@ function send(res,status,object) {
 }
 function fail(message,status=403) { throw new Problem(message,status) }
 const marker=randomBytes(16).toString('hex')
-function handler(originFor,assets,api) {
+function handler(originFor,assets,api,testing=()=>undefined) {
   return createServer({maxHeaderSize:16384,requestTimeout:12000,headersTimeout:8000}, async (req,res)=>{
     const app=assets===files
     res.setHeader('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self' "+(app?styleHash:'')+"; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; img-src 'self' data:; connect-src 'self'")
@@ -57,11 +59,18 @@ function handler(originFor,assets,api) {
     res.setHeader('cache-control','no-store')
     res.setHeader('permissions-policy','geolocation=(), microphone=(), camera=()')
     try {
-      const origin=originFor()
+      const origin=originFor() || testing()
       if (!origin || req.headers.host !== new URL(origin).host ||
           (origin.startsWith('https:') && req.headers['x-forwarded-proto'] !== 'https')) fail('入口未启用。')
       if(origin.startsWith('https:')) res.setHeader('strict-transport-security','max-age=86400')
       const path=req.url.split('?')[0]
+      if(!originFor() && !(req.method==='HEAD' && req.url==='/')){
+        if(req.method==='GET' && ['/','/index.html'].includes(path)){
+          res.writeHead(503,{'content-type':'text/html; charset=utf-8','retry-after':'10'})
+          return res.end('<meta charset="utf-8"><meta http-equiv="refresh" content="10"><p>入口正在验证，10 秒后自动重连。</p>')
+        }
+        fail('入口未启用。')
+      }
       if (['GET','HEAD'].includes(req.method) && assets.has(path)) {
         if(req.method==='HEAD')res.setHeader('x-orca-center',marker)
         const asset=app && (path==='/' || path==='/index.html') && !req.headers.cookie ? first : assets.get(path)
@@ -98,7 +107,10 @@ function handler(originFor,assets,api) {
   })
 }
 
-export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,onStop=()=>{},fetchImpl,pushHosts,pushIntervalMs=15000}={}) {
+export async function gateway(queue,{adminPort=0,localOnly=false,fixedOrigin,phonePort=0,clock=Date.now,onStop=()=>{},fetchImpl,pushHosts,pushIntervalMs=15000}={}) {
+  if(fixedOrigin!==undefined)fixedAddress(fixedOrigin)
+  if(localOnly && fixedOrigin || phonePort && (!fixedOrigin || phonePort===adminPort))throw Error('Invalid phone listener')
+  let pending
   let publicOrigin, pairedOrigin, adminOrigin, qr, secret, expires=0, attempts=0, closed=false, pushTimer=null
   const devices=new Map()
   const cursors=new Map()
@@ -252,7 +264,7 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
       try { return {id,detail:queue.request({op:'detail',id})} } catch { return {id} }
     }
     return result
-  })
+  },()=>pending || fixedOrigin)
   const admin=handler(()=>adminOrigin,adminFiles,(q)=>{
     purge()
     if (['issue','revoke','set_role'].includes(q.op)) {
@@ -264,31 +276,40 @@ export async function gateway(queue,{adminPort=0,localOnly=false,clock=Date.now,
       setTimeout(onStop,100)
       return {stopped:true}
     } else if(q.op!=='status') fail('不支持的操作。',400)
-    return {url:publicOrigin,qr,code:secret && expires>clock() && attempts<6 ? secret : null,inviteRole:invitation?.role,expires,devices:roster()}
+    return {fixed:!!fixedOrigin,url:publicOrigin,qr,code:secret && expires>clock() && attempts<6 ? secret : null,inviteRole:invitation?.role,expires,devices:roster()}
   })
   // The local console and the tunnel have separate HTTP listeners and disjoint routes.
-  const internal=await bind(mobile,0)
+  const internal=await bind(mobile,phonePort)
   try { adminOrigin=await bind(admin,adminPort) } catch(e) { mobile.close(); throw e }
+  function validate(origin){
+    if(!(localOnly ? origin===internal : fixedOrigin ? origin===fixedOrigin :
+      /^https:\/\/[a-z0-9-]{8,63}\.app\.lhr\.life$/.test(origin))) throw Error('Invalid mobile origin')
+  }
+  function prepare(origin){
+    validate(origin)
+    if(publicOrigin && publicOrigin!==origin)unpublish()
+    pending=origin
+  }
   async function publish(origin) {
-    if(!(localOnly ? origin===internal : /^https:\/\/[a-z0-9-]{8,63}\.app\.lhr\.life$/.test(origin))) throw Error('Invalid mobile origin')
+    validate(origin)
     qr=await QRCode.toDataURL(origin,{width:296,margin:3,errorCorrectionLevel:'M'})
     if(pairedOrigin!==origin){
       secret=null;invitation=undefined
       for(const [key,d] of devices)revoke(key,d)
       pairedOrigin=origin
     }
-    publicOrigin=origin
+    publicOrigin=origin;pending=undefined
   }
   function unpublish(origin) {
-    if(origin && publicOrigin!==origin)return
-    publicOrigin=undefined;qr=undefined;secret=null;invitation=undefined
+    if(origin && publicOrigin!==origin && pending!==origin)return
+    publicOrigin=undefined;pending=undefined;qr=undefined;secret=null;invitation=undefined
   }
   if(localOnly) await publish(internal)
   if(pushIntervalMs > 0) {
     pushTimer = setInterval(()=>{ dispatchPush().catch(()=>{}) }, pushIntervalMs)
     pushTimer.unref()
   }
-  return {internal,adminOrigin,marker,publish,unpublish,dispatchPush,close() {
+  return {internal,adminOrigin,marker,prepare,publish,unpublish,dispatchPush,close() {
     if(closed)return
     closed=true
     if(pushTimer) clearInterval(pushTimer)

@@ -5,6 +5,6 @@
 <label>配对身份 <select id="role"><option value="owner">负责人</option><option value="member">成员（不可批准）</option></select></label>
 <button id="issue" disabled>生成配对码</button><output id="digits"></output><p id="expires"></p></div>
 <div class="qr"><img hidden id="qr" alt="在手机上打开控制中心"><a id="url">正在建立加密连接…</a></div></section>
-<p class="hint">配对后可查看原队列、派工、审批和返工。仅在自己的设备上输入，勿转发配对码。每部手机单独配对，关闭服务后所有设备自动失效。临时入口由 localhost.run 中继并终止 HTTPS，重启后地址会变。请勿通过此入口传输密钥或机密内容。</p>
+<p class="hint">配对后可查看原队列、派工、审批和返工。仅在自己的设备上输入，勿转发配对码。每部手机单独配对，关闭服务后所有设备自动失效。固定网址断线后原址重连，临时网址可能变更。中继会终止 HTTPS，请勿传输密钥或机密内容。</p>
 <h2>已配对设备</h2><div id="devices"></div><footer><span id="info"></span><button class="light" id="stop">关闭手机服务</button></footer></main>
 <script type="module" src="admin.js"></script></html>

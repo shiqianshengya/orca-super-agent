@@ -10,7 +10,8 @@ import {fixture} from './fixture.mjs'
 
 test('public HTTPS → isolated mobile → dispatcher → exactly one Worker',{timeout:240000},async t=>{
   const f=await fixture(t)
-  const p=spawn(process.execPath,['--no-warnings',fileURLToPath(new URL('../start.mjs',import.meta.url)),f.root],{windowsHide:true})
+  const p=spawn(process.execPath,['--no-warnings',fileURLToPath(new URL('../start.mjs',import.meta.url)),f.root,'--ephemeral-admin'],{windowsHide:true,
+    env:{...process.env,LOCALAPPDATA:f.root}})
   const exit=once(p,'exit')
   let publicUrl,admin,logs=''
   const host=async op=>{

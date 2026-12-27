@@ -29,3 +29,8 @@ GitHub 是可选项。需要时运行 `Install.cmd -ConfigureGitHub`，或使用
 ```powershell
 node .\configure-continuity.mjs $acpProfile .\orca-super-agent\dsh-continuity.mjs $projectJson
 ```
+## Watchdog 独立保活
+
+启用登录自启的安装会注册当前用户的隐藏登录保活，每 30 秒核对一次。已配置的手机健康任务也会拉起缺失的保活进程。旧安装可在安装目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\run-queue.ps1 -RegisterGuard`。本地结果写入 `guard-health.log`，仅记录时间、心跳、活动数量和处理方式。计划维护前可在安装目录建立空文件 `watchdog.pause` 阻止拉起，移除后下次检查恢复。文件不会停止正在运行的进程。只有 Orca 打开且守护进程缺失才会拉起。总控仍以 SQLite 原租约和派工回执为准，心跳过期或 PID 存疑不强杀、不重派。
+
+聊天巡检使用 `agent.mjs patrol --precheck --json --config <配置文件>` 作为 Orca 定时预检。退出码 3 表示健康且无待查项，历史显示 skipped_precheck。存在活动任务、可回收终端、心跳异常或读取异常时继续原巡检。推荐每次新建巡检会话并将结果发回原聊天，不要把旧交接正文带入下一轮。

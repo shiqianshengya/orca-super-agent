@@ -59,6 +59,8 @@ const help = `本地 Orca Super-agent
   node agent.mjs event <事件.json>        从受信的本地入口导入事件
   node agent.mjs watchdog [--follow]      独立记录停滞，避免重复派工
   node agent.mjs patrol                   只读巡检当前派工和可回收终端
+  node agent.mjs patrol --precheck        定时巡检，健康且空闲时以 3 退出，跳过模型
+  node agent.mjs patrol --local           本机只读核对心跳，不调用 Orca
   node agent.mjs watchdog --follow --recover
                                          总控进程退出后重新启动
 
@@ -201,7 +203,7 @@ export async function main(args = process.argv.slice(2)) {
     args, allowPositionals: true,
     options: { config: { type: 'string' }, json: { type: 'boolean' }, once: { type: 'boolean' },
       follow: { type: 'boolean' }, recover: { type: 'boolean' }, ensure: { type: 'boolean' }, help: { type: 'boolean' },
-      local: { type: 'boolean' }, gemini: { type: 'boolean' }, port: { type: 'string' }, 'request-id': { type: 'string' } },
+      local: { type: 'boolean' }, precheck: { type: 'boolean' }, gemini: { type: 'boolean' }, port: { type: 'string' }, 'request-id': { type: 'string' } },
   });
   if (!command || command === 'help' || values.help) { console.log(help); return; }
   const configPath = resolve(values.config ?? process.env.ORCA_SUPER_AGENT_CONFIG ?? join(dirname(entryPath), 'config.json'));
@@ -217,9 +219,25 @@ export async function main(args = process.argv.slice(2)) {
     print({ configPath, projectPath });
     return;
   }
+  if (command === 'patrol' && values.precheck) {
+    // Orca skips scheduled model calls on any nonzero exit. Errors must surface.
+    try {
+      const config = loadConfig(configPath);
+      if (config.mode !== 'orca' || !config.orcaRunId) throw new Error('Missing Orca Run');
+      const executor = await executorFor(config);
+      const retired = await executor.retiredWorkers(Date.now() + 25000);
+      const { healthy, active, candidates } = patrolSnapshot(config, retired);
+      if (healthy && !active.length && !candidates.length) process.exitCode = 3;
+      return print({ healthy, active: active.length, candidates: candidates.length });
+    } catch { return print({ healthy: false, reason: 'patrol_unavailable' }); }
+  }
   if (!existsSync(configPath)) throw new Error(`未找到配置 ${configPath}，请先运行 init。`);
   const config = loadConfig(configPath);
   if (command === 'patrol') {
+    if (values.local) {
+      const { healthy, active } = patrolSnapshot(config, new Set());
+      return print({ healthy, active: active.length });
+    }
     if (config.mode !== 'orca' || !config.orcaRunId) throw new Error('巡检需要明确的 Orca Run。');
     const executor = await executorFor(config);
     return print(patrolSnapshot(config, await executor.retiredWorkers()));
@@ -460,10 +478,22 @@ export async function main(args = process.argv.slice(2)) {
       if (process.send) process.on('message', parentMessage).once('disconnect', stop);
       let child;
       let nextRestart = 0;
+      let staleChild;
       try {
         if (!controller) return await serve(config, store, await executorFor(config), quit.signal, values.once);
         await poll(() => {
           const status = controller.watchdog();
+          if (child && child.pid === status?.pid && Date.now() - Date.parse(status.heartbeat) > config.staleMs) {
+            // Only request a drain from our own child, never signal a PID from the database.
+            // Busy or wedged processes remain visible for operator review.
+            if (staleChild?.owner !== status.owner || staleChild.heartbeat !== status.heartbeat) {
+              staleChild = { ...status, since: Date.now() };
+            } else if (child.connected && Date.now() - staleChild.since >= 15000 && !staleChild.requested &&
+                       !patrolSnapshot(config, new Set()).active.length) {
+              staleChild.requested = true;
+              child.send('stop', () => {});
+            }
+          } else staleChild = undefined;
           if (!values.recover || child || Date.now() < nextRestart || controllerAlive(status)) return;
           child = fork(entryPath, ['serve', '--config', configPath], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
           nextRestart = Date.now() + 15000;

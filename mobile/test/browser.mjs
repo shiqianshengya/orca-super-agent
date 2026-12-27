@@ -49,7 +49,31 @@ for(const [engine,options] of [[chromium,{channel:'msedge'}],[webkit,{executable
       await submit('pair')
       await find('.stats').waitFor()
       await pc.getByText('撤销',{exact:true}).waitFor()
+      // A failed initial home read used to leave session=false forever.
+      // WebKit routes may bypass Playwright interception once the SW activates.
+      await page.addInitScript(()=>{
+        if(!sessionStorage.getItem('simulateOffline'))return
+        window.missedOps=[]
+        const request=window.fetch
+        window.fetch=(url,opts)=>{
+          if(url==='/api' && sessionStorage.getItem('simulateOffline')){
+            window.missedOps.push(JSON.parse(opts.body).op)
+            return window.missedOps.length===1
+              ? Promise.resolve(new Response('{"error":"relay unavailable"}',{status:503}))
+              : Promise.reject(new TypeError('network unavailable'))
+          }
+          return request(url,opts)
+        }
+      })
+      await page.evaluate(()=>sessionStorage.setItem('simulateOffline','1'))
       await page.reload()
+      await page.getByText('重试',{exact:true}).waitFor()
+      await page.waitForFunction(()=>window.missedOps.length>1)
+      assert.deepEqual(await page.evaluate(()=>Array.from(new Set(window.missedOps))),['home'])
+      await page.evaluate(()=>{
+        sessionStorage.removeItem('simulateOffline')
+        window.dispatchEvent(new Event('online'))
+      })
       await find('.stats').waitFor()
       await fit();await capture('dashboard')
       await tab('board')
