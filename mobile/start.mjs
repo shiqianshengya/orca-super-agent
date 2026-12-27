@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { gateway } from './server.mjs'
 import { connectQueue } from './queue.mjs'
 import { probe,check,fixedAddress,relaySchedule } from './probe.mjs'
+import {identity,runRelay} from './relay-client.mjs'
 
 const folder = fileURLToPath(new URL('.', import.meta.url))
 const logDir = join(process.env.LOCALAPPDATA, 'OrcaMobileCenter')
@@ -31,7 +32,7 @@ function readFixed() {
   catch(error) {
     if(error.code!=='ENOENT')throw error
     try { readFileSync(join(logDir,'fixed-client.txt')) }
-    catch(e){ if(e.code==='ENOENT')return; throw e }
+    catch(e){ if(e.code==='ENOENT')return identity()?.origin; throw e }
     throw Error('Incomplete connector settings')
   }
   return fixedAddress(address)
@@ -179,7 +180,9 @@ function connector(onExit){
 async function watchFixed(origin) {
   const signal=shutdown.signal
   let online=false, schedule=relaySchedule(Date.now(),true)
-  const ensure=connector(()=>{
+  const device=identity()
+  const transport=device && device.origin===origin ? runRelay(device,center.internal,signal).catch(()=>note('Relay transport stopped')) : null
+  const ensure=transport ? null : connector(()=>{
     center.unpublish(origin)
     online=false
     schedule=relaySchedule(Date.now(),true)

@@ -1,5 +1,11 @@
 # Orca Super-Agent 2.0 移动控制中心
 
+## 朋友独立使用
+
+在自己的 Windows 电脑安装 Orca Super-Agent 并配置本机队列。解压此包，双击 Install-Relay.cmd，输入管理员单独提供的一次性邀请码，选择本机队列。随后在本机配对页为自己的手机生成配对码。每台电脑使用独立网址和凭据，任务留在该电脑。中继服务器会转发页面和操作内容，请仅在信任中继运营者时使用。电脑需联网且不休眠。安装要求 Node.js 22.13 或更新版本。登录后自动启动移动服务。
+
+管理员在中继服务器执行 `node /opt/orca-mobile-relay/relay-server.mjs invite` 生成 24 小时有效的一次性邀请码，通过可信渠道单独交给朋友。设备凭据保存在各自电脑的 OrcaMobileCenter 目录。需要撤销设备时由服务器管理员将 relay.sqlite 的 devices 表中对应记录设为 revoked=1。关闭手机服务不会停止桌面队列。
+
 这是挂接 Windows 电脑原有 Orca Super-Agent 队列的移动网页。可添加到手机桌面。电脑端压缩包只安装配对服务，不包含 iOS 或鸿蒙原生应用。官方 Orca 的 iPhone 配对单独进行，手机验收卡不依赖官方配对。
 
 ## 开始使用
