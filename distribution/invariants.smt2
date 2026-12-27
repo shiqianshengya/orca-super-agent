@@ -193,3 +193,15 @@
 (assert (= latest storedAt))
 (check-sat) ; expect unsat
 (pop)
+
+; P71. A finished child alone cannot certify a group during a pending handoff.
+(push)
+(declare-const filesOK Bool)
+(declare-const pendingHandoff Bool)
+(declare-const peerOK Bool)
+(assert (and filesOK pendingHandoff peerOK))
+(check-sat) ; expect sat
+(get-value (filesOK pendingHandoff peerOK))
+(assert (and filesOK peerOK (not pendingHandoff)))
+(check-sat) ; expect unsat
+(pop)

@@ -35,7 +35,10 @@ export function taskCommand(store, config, operation, input = {}) {
     case 'prepareMerge': return approvals.prepareMerge(id, version, input.branch);
     case 'prepareManual': return approvals.prepareManual(id, version, input.type, input.target, input);
     case 'rework': return store.rework(id, version, text, { childId: input.childId, all: input.all,
-      isAccepted: (taskId, taskVersion) => Boolean(approvals.byTask(taskId, taskVersion, 'review')) });
+      isAccepted: (taskId, taskVersion) => {
+        approvals.ensureDelivered(store.get(taskId));
+        return Boolean(approvals.byTask(taskId, taskVersion, 'review'));
+      } });
     default: throw new Error('未知任务操作。');
   }
 }

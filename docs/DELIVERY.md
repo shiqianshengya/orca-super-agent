@@ -37,3 +37,9 @@ Windows 实际启动多个监督进程，先终止隔离总控，再终止隔离
 23 项通过。补充或返工可单独写一行「项目偏好：抽屉导航」「项目偏好：紧凑导航」「项目偏好：清除导航偏好」，另有主题和测试顺序选项。仅在独立复核和用户最终验收均通过后记录。跨库重开、撤销偏好、重复点击、未授权文本和不同项目均已覆盖。策略 memory=false 可停用。不会执行历史文本中的命令。
 
 运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs outputs/orca-super-agent/handoff.test.mjs outputs/orca-super-agent/answer-recovery.test.mjs`。
+
+## P6 Share delivery receipts across cards and consolidate mobile alerts
+
+56 项通过。手机通过配对后的本地 HTTP 读取同一份根任务交付清单。工作进行中合并消息，收尾时区分已通过和部分交付，系统故障通告仍可见。Chromium 与 WebKit 浏览器 4 项通过，含 320 像素宽。Orca 验收卡原有 5 项通过。未在鸿蒙或 iOS 真机上运行。
+
+运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs mobile/test/*.test.mjs`、`node --test mobile/test/browser.mjs` 和 `orca plugin test outputs/orca-approval-card --json`。

@@ -6,7 +6,7 @@ import { dirname, join, normalize, resolve } from 'node:path';
 import { approvalTaskId, commitPattern as sha, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
 import { hasVerification } from './router.mjs';
 import { taskQuestion } from './worker-report.mjs';
-import { handoffRules, rememberPreferences } from './delivery.mjs';
+import { handoffRules, rememberPreferences, deliverySettings } from './delivery.mjs';
 
 const exec = promisify(execFile);
 const stamp = () => new Date().toISOString();
@@ -485,6 +485,7 @@ export class Approvals {
       if (!currentResult(task, version) || task.state !== 'completed') {
         throw new Error('只有当前版本已交付的成果可以验收。');
       }
+      this.ensureDelivered(task);
       const prior = this.byTask(task.id, version, 'review');
       if (prior) return prior;
       const card = { id: randomUUID(), kind: 'review', taskId: task.id, version, status: 'accepted', decidedAt: stamp() };
@@ -502,6 +503,57 @@ export class Approvals {
     });
   }
 
+  ensureDelivered(task) {
+    const state=this.delivery(task);
+    if(state && state.outcome!=='completed')throw new Error('交付流程尚未完成，请核对交接动作和原回执。');
+  }
+
+  deliveryMode() { return deliverySettings(this.config); }
+
+  inDelivery(task,policy=this.deliveryMode()) {
+    if(!policy || !task)return false;
+    const row=this.store.statement("SELECT min(seq) seq FROM events WHERE task_id=? AND kind='created'")
+      .get(task.parentId??task.id);
+    return row?.seq>policy.afterEvent;
+  }
+
+  // Both clients read this projection from the same snapshot, including in-flight approvals.
+  delivery(task,policy=this.deliveryMode()) {
+    if(!this.inDelivery(task,policy))return;
+    const root=task.parentId?this.store.get(task.parentId):task;
+    const rows=root.childIds?.map(id=>this.store.get(id))??[root];
+    const states=rows.map(t=>{
+      if(t.pausedAt || t.run || t.cancelRequested)return 'working';
+      if(t.state==='completed' && currentResult(t,t.version)){
+        const kind=mergeApprovalTarget(t)?'merge':approvalRequested(t)?'handoff':null;
+        if(kind && t.worktreePath && this.config.approvals) {
+          const card=this.byTask(t.id,t.version,kind);
+          if(!card || ['approved','applying'].includes(card.status))return 'working';
+          if(card.status!=='applied')return 'blocked';
+        }
+        return 'done';
+      }
+      if(t.state==='awaiting_approval' && this.activeForTask(t.id,t.version)?.status==='pending')return 'approval';
+      if(['attention','needs_input','cancelled'].includes(t.state))return 'blocked';
+      return t.state==='queued' && t.dependencies?.some(id=>rows.find(p=>p.id===id)?.state!=='completed')?'waiting':'working';
+    });
+    const complete=states.every(s=>s==='done') && root.state==='completed' && currentResult(root,root.version);
+    const stopped=!root.pausedAt && !root.cancelRequested && !states.includes('working') &&
+      states.some(s=>s==='blocked' || s==='approval');
+    const outcome=complete?'completed':stopped?'partial':'working';
+    const lines=rows.map((t,i)=>{
+      const r=t.result??t.evidence;
+      const report=this.store.history(t.id,1,'dispatcher_verified')[0]?.payload;
+      const pair=report && report.version===t.version && report.reviewedAttempt===r?.attempt ?
+        report.workerId+' → '+report.reviewerId : '';
+      return {id:t.id,version:t.version,attempt:t.attempt,status:states[i],pair,
+        passed:r?.checks?.filter(x=>x.status==='passed').length??0, checks:r?.checks?.length??0,
+        files:r?.files?.length??0};
+    });
+    return {outcome,lines,done:states.filter(s=>s==='done').length,approval:states.includes('approval'),
+      key:fingerprint([root.id,root.version,outcome,lines])};
+  }
+
   snapshot(input = {}) {
     return this.store.transaction(() => this.#readBoard(input), { deferred: true });
   }
@@ -509,14 +561,18 @@ export class Approvals {
   #readBoard(input) {
     const get = (id) => this.store.get(id);
     const title = (task, limit = 180) => task.goal.split(/\r?\n/, 1)[0].slice(0, limit);
-    const row = (task) => ({
-      id: task.id, version: task.version, title: title(task),
+    const row = (task,delivery=this.delivery(task)) => ({
+      id: task.id, version: task.version, title: title(task), delivery,
       detail: (task.detail ?? '').slice(0, 420), worktree: task.worktreePath,
       checks: (task.result?.checks ?? []).slice(0, 8).map(({ name, status, details }) =>
         ({ name, status, details: details?.slice(0, 400) })),
       files: task.result?.files?.slice(0, 10),
       canMerge: Boolean(task.worktreePath && currentResult(task, task.version) && sha.test(task.result?.verifiedCommit ?? '')),
-      summary: task.result?.summary?.slice(0, 1200),
+      summary: delivery && task.result ? [
+        (delivery.outcome==='completed'?'已交付':delivery.outcome==='partial'?'部分交付':'交接处理中')+
+          ' '+delivery.done+'/'+delivery.lines.length,
+        ...delivery.lines.map(r=>r.id+' · '+r.pair+' · 检查通过 '+r.passed+'/'+r.checks+' · 报告文件 '+r.files),
+        task.result.summary?.slice(0,1200)].filter(Boolean).join('\n') : task.result?.summary?.slice(0, 1200),
       workerReceipt: task.workerReceipt && task.workerReceipt.version === task.version ? {
         reportPath: task.workerReceipt.reportPath, summary: task.workerReceipt.summary?.slice(0, 800),
       } : undefined,

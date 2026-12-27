@@ -169,3 +169,28 @@ for(const [engine,options] of [[chromium,{channel:'msedge'}],[webkit,{executable
     }
   })
 }
+
+import {writeFileSync} from 'node:fs'
+for(const [engine,options] of [[chromium,{channel:'msedge'}],[webkit,{executablePath:process.env.WEBKIT_EXE}]]){
+  test(engine.name()+' delivery summary shows the shared result at 320px',async t=>{
+    const f=await fixture(t,{pushIntervalMs:0})
+    writeFileSync(join(f.root,'delivery-policy.json'),JSON.stringify({schema:1,mode:'delivery',
+      project:f.config.projectPath,queue:f.config.dataDir,afterEvent:0}))
+    const {group}=f.seed()
+    const browser=await engine.launch({...options,headless:true})
+    t.after(()=>browser.close())
+    const page=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:320,height:650}})
+    page.setDefaultTimeout(8500)
+    await page.goto(f.service.internal)
+    await page.locator('#pair input').fill((await f.admin('issue')).code)
+    await page.locator('#pair button:not([type=button])').first().tap()
+    await page.locator('.stats').waitFor()
+    await page.locator('[data-tab=board]').first().tap()
+    await page.locator('[data-section=reviews]').first().tap()
+    await page.locator('[data-id="'+group.id+'"]').first().tap()
+    await page.getByText('交付清单 · 3/3',{exact:true}).waitFor()
+    assert.ok(await page.locator('[data-act=all]').isVisible())
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+    if(dir)await page.screenshot({path:join(dir,engine.name()+'-delivery.png')})
+  })
+}

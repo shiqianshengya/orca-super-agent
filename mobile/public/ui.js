@@ -105,6 +105,8 @@ function detailView(t){
   const info=field('执行者',t.worker)+field('模型',[t.model,t.effort].filter(Boolean).join(' · '))+field('工作阶段',phases[t.phase])+field('前置任务',t.dependencies?.join('、'))
   return `<div class="line">${button('back',icon('back')+'返回','link')}${button('refresh',icon('refresh'),'icon','aria-label="刷新"')}</div>
     <section class="box"><div class="rowtitle"><b>${t.id}</b><small>v${t.version} · 第 ${t.attempt} 轮</small>${badge(t)}</div><h2 class="wrap">${html(t.goal)}</h2>
+    ${t.delivery?'<div class="callout"><b>'+({completed:'交付清单',partial:'部分交付，仍有未通过项',working:'调度者处理中'})[t.delivery.outcome]+' · '+t.delivery.done+'/'+t.delivery.lines.length+'</b>'+
+      t.delivery.lines.map(r=>'<p class="wrap">'+html(r.id)+' · v'+r.version+' · '+html(({working:'处理中',done:'已完成',approval:'待授权',waiting:'等待前置',blocked:'未通过'})[r.status])+' · 检查通过 '+r.passed+'/'+r.checks+' · 报告列出 '+r.files+' 个文件 '+html(r.pair)+'</p>').join('')+'</div>':''}
     ${info}${t.detail?'<p class="wrap">'+html(t.detail)+'</p>':''}
     ${t.question?'<div class="callout"><b>Worker 提问 · '+html(t.question.id)+'</b><p>'+html(t.question.text)+'</p></div>':''}
     ${c?'<div class="callout"><b>'+(c.kind==='merge'?'合入本地分支':c.kind==='handoff'?'本地交接分支':'负责人执行 · '+html(c.kind))+'</b>'+field('来源提交',c.source)+field('目标',c.target)+field('原目标',c.expected)+'<p class="wrap">'+html(c.description)+'</p></div>':''}

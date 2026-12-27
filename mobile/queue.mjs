@@ -119,10 +119,11 @@ export async function connectQueue(root, { pushHosts } = {}) {
     const c = latestCard(t)
     const question = taskQuestion(t)
     const reviewed = Boolean(approvals.byTask(t.id,t.version,'review'))
-    const reviewable = config.approvals && !t.parentId && t.state === 'completed' && t.result?.version === t.version && !reviewed
+    const delivery=approvals.delivery?.(t)
+    const reviewable = (!delivery || delivery.outcome==='completed') && config.approvals && !t.parentId && t.state === 'completed' && t.result?.version === t.version && !reviewed
     const prior = t.result ?? t.evidence
     return { ...summary(t), goal:cut(t.goal,12000), detail:cut(t.detail,2200), model:t.run?.effectiveModel ?? t.model,
-      reviewed, reviewable, question, summary:cut(prior?.summary ?? t.workerReceipt?.summary,4000),
+      delivery, reviewed, reviewable, question, summary:cut(prior?.summary ?? t.workerReceipt?.summary,4000),
       acceptance:t.acceptance?.map(({id,text})=>({id,text})),
       checks:prior?.checks?.map(({name,status,details,criterionId}) => ({name,status,details:cut(details,1200),criterionId})),
       files:prior?.files?.slice(0,30).map(x=>cut(x,320)), lastInstruction:cut(t.instructions?.at(-1)?.text,1200),
@@ -159,7 +160,21 @@ export async function connectQueue(root, { pushHosts } = {}) {
       if (res.changes > 0) inserted.push({ id, kind, taskId: taskId ?? null, version: version ?? null, title: cut(title, 80), body: cut(body, 160), createdAt: nowIso })
     }
     store.transaction(() => {
+      const policy=approvals.deliveryMode?.()
+      const seen=new Set()
       for (const t of store.queryTasks('SELECT data FROM mobile_dirty d CROSS JOIN tasks t ON t.id=d.id ORDER BY t.rowid')) {
+        if (policy && approvals.inDelivery(t,policy)) {
+          const root=t.parentId?get(t.parentId):t
+          if(seen.has(root.id))continue
+          seen.add(root.id)
+          const d=approvals.delivery(root,policy)
+          if(d.outcome==='working')continue
+          const ok=d.outcome==='completed'
+          emit(ok?'task_completed':d.approval?'approval_pending':'env_blocked',root.id,root.version,
+            root.id+(ok?' 已交付':' 部分交付，仍有未通过项'),
+            d.done+'/'+d.lines.length+' 已完成，打开查看交付清单与证据。','notify:delivery:'+d.key)
+          continue
+        }
         if (t.state === 'completed' && !t.parentId) {
           emit('task_completed', t.id, t.version, `${t.id} 已交付`, t.goal || '任务已完成', `notify:task_completed:${t.id}:v${t.version}`)
         } else if (t.state === 'awaiting_approval') {
@@ -186,6 +201,7 @@ export async function connectQueue(root, { pushHosts } = {}) {
         if (ev.kind === 'coordinator_blocked' || ev.kind === 'controller_stale') {
           emit('env_blocked', ev.task_id, null, ev.kind === 'coordinator_blocked' ? '总控环境阻塞' : '总控状态异常', payload.detail || payload.code || '请检查桌面总控与环境状态', `notify:env_blocked:sys:${ev.kind}:${ev.seq}`)
         } else if (ev.kind === 'router_quota' || (ev.kind === 'worker_report' && payload.quota === true)) {
+          if (policy && ev.task_id && approvals.inDelivery(store.get(ev.task_id),policy))continue
           const provider = payload.provider || '模型'
           emit('quota_exhausted', ev.task_id, payload.version ?? null, `${ev.task_id ? ev.task_id + ' ' : ''}额度不足`, `${provider} 触发额度限制`, `notify:quota_exhausted:${ev.task_id || provider}:${ev.seq}`)
         }
@@ -196,7 +212,7 @@ export async function connectQueue(root, { pushHosts } = {}) {
       }
       const nowMs = Date.now()
       const pauses = store.statement('SELECT provider, until_ms FROM quota_pauses WHERE until_ms > ?').all(nowMs)
-      for (const p of pauses) {
+      for (const p of policy ? [] : pauses) {
         emit('quota_exhausted', null, null, `额度不足 (${p.provider})`, `冷却至 ${new Date(p.until_ms).toLocaleTimeString()}`, `notify:quota_exhausted:pause:${p.provider}:${p.until_ms}`)
       }
     })

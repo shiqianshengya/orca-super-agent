@@ -4,7 +4,7 @@ $node=(Get-Command node.exe -CommandType Application).Source
 if($LASTEXITCODE){throw '请先安装 Node.js 22.13 或更新版本。'}
 $base=Join-Path $env:LOCALAPPDATA 'OrcaMobileCenter'
 $binding=Join-Path $base 'queue-root.txt'
-$dest=Join-Path $base '3.0.0-pilot.1'
+$dest=Join-Path $base '3.1.0-pilot.1'
 if((Test-Path -LiteralPath $dest) -and [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('') -ne [IO.Path]::GetFullPath($dest).TrimEnd('')){
     throw '该版本已存在，请先关闭手机服务并备份后更新。'
 }
