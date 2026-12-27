@@ -14,7 +14,7 @@ import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } fro
 import { matchesWorkerReport, taskQuestion } from './worker-report.mjs';
 import { handoffFor, projectNotes } from './handoff.mjs';
 import { applyDependency, dependencyProposal, dependents, siblings } from './collaboration.mjs';
-import { technicalAnswer, delegated, environmentProbe } from './delivery.mjs';
+import { technicalAnswer, delegated, environmentProbe, preferenceHints } from './delivery.mjs';
 
 const observableStates = ['running', 'cancel_pending', 'report_pending'];
 const activeStates = ['routing', 'launching', ...observableStates];
@@ -881,7 +881,7 @@ export class Store {
   close() { this.db.close(); }
 }
 
-function makePrompt(task, decision, history, handoff, prerequisites, peers, config) {
+function makePrompt(task, decision, history, handoff, prerequisites, peers, config, preference) {
   const request = task.instructions.at(-1)?.text ?? task.goal;
   const signals = history.filter(({ kind }) => kind === 'signal').slice(-4).map(({ payload }) => payload);
   const evidence = JSON.stringify({ priorReports: handoff.reports, artifacts: handoff.artifacts, signals }).slice(0, 6500);
@@ -892,6 +892,7 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
   const sections = [
     `你是本地项目任务 ${task.id} 的 Worker。任务版本 ${task.version}，执行轮次 ${task.attempt}。`,
     `用户目标：${task.goal.slice(0, 8000)}`,
+    ...(preference ? ['已验收的项目偏好仅供参考，当前指令和验收条件始终优先：'+preference] : []),
     ...(guidance ? ['调度者技术决定，仅在用户约束内适用：'+guidance] : []),
     ...(task.probeAttempt===task.attempt ? ['调度者要求本轮只读核对原检出、已授权前置成果、项目锁文件和现有本机工具。识别可复用的真实输入和隔离验证入口。不得重做已完成动作、越权取用外部资源或把替身结果当真实证据。仍缺材料请报告确切缺口。'] : []),
     ...(task.nodeProof?.version===task.version ? ['远端只读清单，须独立核验，不能替代验收。',JSON.stringify(task.nodeProof)] : []),
@@ -1271,6 +1272,7 @@ export class Controller {
       }
     }
     const notes = projectNotes(store);
+    const preference = autonomous ? preferenceHints(store,config,claimed) : null;
     let decision;
     try {
       const unavailable = new Set(claimed.failedWorkerIds ?? []);
@@ -1431,7 +1433,7 @@ export class Controller {
           files: (precedent.result?.files ?? []).slice(0, 12) };
       });
       const run = await this.executor.launch({ task: {...next,intent}, worker, attempt: next.attempt,
-        prompt: makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, peers, config) });
+        prompt: makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, peers, config, preference) });
       await store.commitChange(task.id, (current) => {
         if (!['launching', 'cancel_pending'].includes(current.state) || current.launchToken !== next.launchToken ||
             current.run || current.attempt !== intent.attempt || current.runVersion !== intent.version) return false;

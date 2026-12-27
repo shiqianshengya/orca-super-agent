@@ -6,7 +6,7 @@ import { dirname, join, normalize, resolve } from 'node:path';
 import { approvalTaskId, commitPattern as sha, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
 import { hasVerification } from './router.mjs';
 import { taskQuestion } from './worker-report.mjs';
-import { handoffRules } from './delivery.mjs';
+import { handoffRules, rememberPreferences } from './delivery.mjs';
 
 const exec = promisify(execFile);
 const stamp = () => new Date().toISOString();
@@ -491,6 +491,7 @@ export class Approvals {
       this.put(card);
       this.store.event(task.id, 'human_review_accepted', { version, id: card.id });
       for (const verified of task.childIds?.map((child) => this.store.get(child)) ?? [task]) {
+        rememberPreferences(this.store,this.config,verified,card);
         const report = verified.result;
         if (!report?.workerId || !hasVerification(report, verified)) continue;
         this.store.event(verified.id, 'routing_sample', { version: verified.version, phase: 'verify',

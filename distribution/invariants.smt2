@@ -183,3 +183,13 @@
 (assert (distinct (family author) (family verifier)))
 (check-sat) ; expect unsat
 (pop)
+
+; P70. Last-writer clearing must not resurrect an older preference.
+(push)
+(declare-const storedAt Int)
+(declare-const erasedAt Int)
+(define-fun latest () Int (ite (> storedAt erasedAt) storedAt erasedAt))
+(assert (< storedAt erasedAt))
+(assert (= latest storedAt))
+(check-sat) ; expect unsat
+(pop)

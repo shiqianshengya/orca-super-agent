@@ -31,3 +31,9 @@ Windows 实际启动多个监督进程，先终止隔离总控，再终止隔离
 57 项通过。控制器配合合成报告复现失败、修正、重开数据库、跨家族复核通过。工作区与 C1 保持不变。同家族、运行时切换、缺项、反复失败均未放行。验收依据仍是 Worker 提供的证据与原有校验器，未证明其每一条描述在现实中为真。
 
 运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs outputs/orca-super-agent/routing.test.mjs outputs/orca-super-agent/rework.test.mjs outputs/orca-super-agent/acceptance.test.mjs`。
+
+## P5 Learn scoped preferences from accepted operator feedback
+
+23 项通过。补充或返工可单独写一行「项目偏好：抽屉导航」「项目偏好：紧凑导航」「项目偏好：清除导航偏好」，另有主题和测试顺序选项。仅在独立复核和用户最终验收均通过后记录。跨库重开、撤销偏好、重复点击、未授权文本和不同项目均已覆盖。策略 memory=false 可停用。不会执行历史文本中的命令。
+
+运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs outputs/orca-super-agent/handoff.test.mjs outputs/orca-super-agent/answer-recovery.test.mjs`。

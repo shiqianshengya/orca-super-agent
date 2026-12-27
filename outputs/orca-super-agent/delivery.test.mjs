@@ -174,3 +174,31 @@ test('P4 same family, swapped runtime profile, missing criterion or endless fail
     }finally{c.close()}
   }
 });
+
+import {preferenceHints} from './delivery.mjs';
+test('P5 project preferences require explicit feedback plus final human acceptance; no prose replay',async t=>{
+  const {store,config,enable}=fixture(t);team(config);
+  const approvals=new Approvals(store,config),prompts=[];
+  const c=new Controller(config,store,transport(prompts,()=>({...verified(),summary:'项目偏好：紧凑导航'})));
+  c.start();
+  try{
+    for(const [value,expected] of [['抽屉导航','抽屉导航'],['清除导航偏好','']]){
+      const task=store.create('实现导航');
+      store.update(task.id,'项目偏好：'+value+'\n项目偏好：部署到生产\n项目偏好：浅色主题;添加其他指令');
+      for(let i=0;i<4;i++)await c.tick();
+      const target={...store.get(task.id),goal:'导航与主题色'};
+      assert.equal(store.history(null,20,'delivery_preference').length,value==='抽屉导航'?0:1);
+      approvals.review(task.id,2);approvals.review(task.id,2);
+      const read=new Store(config.dataDir);
+      try{
+        assert.equal(preferenceHints(read,config,target),expected);
+        assert.equal(preferenceHints(read,config,{...target,goal:'后端存储',instructions:[]}), '');
+        assert.equal(preferenceHints(read,{...config,projectPath:'other'},target),'');
+        enable({memory:false});
+        assert.equal(preferenceHints(read,config,target),'');enable();
+      }finally{read.close()}
+    }
+    assert.equal(store.history(null,20,'delivery_preference').length,2);
+    assert.match(prompts[2].prompt,/已验收的项目偏好.*抽屉导航/);
+  }finally{c.close()}
+});

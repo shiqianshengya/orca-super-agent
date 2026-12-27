@@ -78,3 +78,45 @@ export function environmentProbe(store,config,task) {
     store.event(task.id,'dispatcher_environment_probe',{attempt:task.attempt,version:task.version},
       'env-probe:'+task.id+':'+task.version)===1;
 }
+
+// Only structured preferences in accepted operator feedback survive across tasks.
+const preferences=new Map([
+  ['抽屉导航','navigation'],['紧凑导航','navigation'],['清除导航偏好','navigation'],
+  ['跟随系统主题','appearance'],['浅色主题','appearance'],['清除主题偏好','appearance'],
+  ['先单测后集成','testing'],['先复现后回归','testing'],['清除测试偏好','testing'],
+]);
+export function rememberPreferences(store,config,task,card) {
+  const policy=delegated(store,config,task);
+  if(!policy || policy.memory===false || card.kind!=='review' || card.status!=='accepted')return;
+  const decision=store.history(task.id,1,'dispatcher_verified')[0]?.payload;
+  if(!decision?.passed || decision.version!==task.version || decision.reviewedAttempt!==task.result?.attempt)return;
+  const input=task.instructions.at(-1);
+  if(input?.version!==task.version)return;
+  const picks=new Map();
+  for(const line of input.text.split(/\r?\n/)){
+    const value=line.match(/^项目偏好[：:]\s*(\S+)\s*$/u)?.[1];
+    if(preferences.has(value))picks.set(preferences.get(value),value);
+  }
+  for(const [topic,value] of picks)store.event(null,'delivery_preference',{
+    topic,value,project:fingerprint(config.projectPath),taskId:task.id,version:task.version,review:card.id,
+  },'delivery-preference:'+card.id+':'+topic);
+}
+
+export function preferenceHints(store,config,task) {
+  const p=delegated(store,config,task);
+  if(!p || p.memory===false)return '';
+  const request=[task.goal,task.constraints,task.instructions.at(-1)?.text].join(' ');
+  const hints=[];
+  for(const [topic,pattern] of technicalChoices){
+    if(!pattern.test(request) || ![...preferences.values()].includes(topic))continue;
+    const row=store.statement(`SELECT payload FROM events WHERE task_id IS NULL AND seq>?
+      AND kind='delivery_preference' AND json_extract(payload,'$.topic')=?
+      AND json_extract(payload,'$.project')=? ORDER BY seq DESC LIMIT 1`).get(p.afterEvent,topic,fingerprint(config.projectPath));
+    if(!row)continue;
+    const choice=JSON.parse(row.payload);
+    if(preferences.get(choice.value)!==topic || choice.value.startsWith('清除'))continue;
+    const source=store.get(choice.taskId);
+    if(source?.state==='completed' && source.version===choice.version)hints.push(choice.value);
+  }
+  return hints.join('、');
+}
