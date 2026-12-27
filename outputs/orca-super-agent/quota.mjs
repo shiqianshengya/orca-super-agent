@@ -1,5 +1,5 @@
 export function isProviderRejection(value) {
-  return typeof value === 'string' && /^(?:Internal error: turn failed: )?user sensitive words detected:/i.test(value);
+  return typeof value === 'string' && /^(?:Internal error: turn failed: )?(?:user sensitive words detected:|请求触发内容安全策略（[^）\r\n]+），已被拦截。)/i.test(value);
 }
 
 export function isStandaloneQuota(value) {

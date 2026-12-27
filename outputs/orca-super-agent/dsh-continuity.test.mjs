@@ -2,16 +2,103 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Orca } from './orca.mjs';
 import { Store } from './controller.mjs';
-import { apply, outputBudget, pendingMail, workerMarker } from './dsh-continuity.mjs';
+import { apply, diagnosticHistory, outputBudget, pendingMail, workerMarker } from './dsh-continuity.mjs';
 import { continuityProfile } from '../../distribution/configure-continuity.mjs';
 
 const inbox = messages => JSON.stringify({ ok: true, result: { messages, cursor: 'next' } });
+
+test('an explicit pool failure may switch only an untouched request, preserving the turn and budget', async () => {
+  const quotaRoute = { provider: 'backup', model: 'deepseek/deepseek-v4.1-flash-1017' };
+  const failure = { code: 'RATE_LIMIT', status: 429, message: 'upstream rate limit reached for this model; retry in 59s' };
+  const finish = { type: 'finish', reason: { kind: 'error', failure } };
+  const denied = { type: 'finish', reason: { kind: 'error', failure: {
+    code: 'SERVER', status: 503, message: 'user sensitive words detected: fixture' } } };
+  const partial = { type: 'text-delta', text: 'partial' };
+  for (const route of [undefined, { ...quotaRoute, model: 'different' }, quotaRoute]) {
+    const hooks = {}, received = [];
+    apply({ logger: { info() {} }, on: (key, handler) => { hooks[key] = handler; },
+      llm: { stream(request) { received.push(request); return [denied]; } } }, { quotaRoute: route });
+    const req = { provider: 'deepseek-official', model: 'deepseek-v4.1-flash', sessionId: randomUUID(),
+      messages: [{ role: 'user', content: 'unchanged' }], maxTokens: 65536, reasoningEffort: 'high' };
+    async function run(chunks, override = {}) {
+      const request = { ...req, signal: new AbortController().signal, ...override };
+      const result = [];
+      for await (const chunk of hooks['llm/stream']?.(request, () => chunks) ?? chunks) result.push(chunk);
+      return result;
+    }
+    for (const chunks of [[denied], [partial, finish], [partial], []]) assert.deepEqual(await run(chunks), chunks);
+    for (const override of [{ signal: AbortSignal.abort() }, { purpose: 'summary' }, { provider: 'other' },
+      { model: 'other' }, { sessionId: undefined }]) assert.deepEqual(await run([finish], override), [finish]);
+    assert.equal(received.length, 0);
+    const { signal } = new AbortController();
+    if (route !== quotaRoute) {
+      assert.deepEqual(await run([finish], { signal }), [finish]);
+      assert.equal(received.length, 0);
+      continue;
+    }
+    assert.deepEqual(await run([finish], { signal }), [denied]);
+    assert.deepEqual(received, [{ ...req, ...quotaRoute, signal }]);
+    assert.equal(await hooks['agent/request-error']({ failure: denied.reason.failure, signal }, assert.fail), undefined);
+  }
+});
+
+test('only a verified historical error from another chat becomes an audit reference in diagnostic output', t => {
+  const profile = mkdtempSync(join(tmpdir(), 'orca-diagnostic-'));
+  const db = new DatabaseSync(join(profile, 'agent-session-domain.db'));
+  t.after(() => { db.close(); rmSync(profile, { recursive: true, force: true }); });
+  db.exec(`
+    CREATE TABLE journal_chat_state(session_id,epoch);
+    CREATE TABLE agent_session_records(session_id,record_json);
+    CREATE TABLE journal_items(session_id,epoch,item_id,turn_item_id,sequence,hidden,kind,turn_completed_at,payload_json);
+  `);
+  const chat = randomUUID(), current = randomUUID(), source = randomUUID();
+  const error = 'user sensitive words detected: original-fixture (request id: historical-fixture)';
+  const item = { itemId: 'legacy:dsh:' + chat + ':error', body: { kind: 'status', tone: 'error', text: error } };
+  const journal = '  payload_json ' + JSON.stringify(item);
+  const reason = { kind: 'error', error: { message: error } };
+  const end = 'turn/end ' + JSON.stringify({ turn: 2, reason });
+  const attempt = 'assistant/attempt ' + JSON.stringify({ stream: [{ chunk: { reason } }] });
+  db.prepare('INSERT INTO agent_session_records VALUES (?,?)').run(chat,
+    JSON.stringify({ provider: 'dsh', providerHandleChain: [{ handle: { nativeId: source } }] }));
+  db.prepare('INSERT INTO journal_chat_state VALUES (?,1)').run(chat);
+  const add = db.prepare('INSERT INTO journal_items VALUES (?,1,?,?,?,?,?,?,?)');
+  add.run(chat, 'turn', null, 5, 0, 'turn', 50, JSON.stringify({ body: { outcome: 'failure' } }));
+  add.run(chat, item.itemId, 'turn', 6, 0, 'status', null, JSON.stringify(item));
+  const payload = JSON.stringify(item);
+  const lines = ['  payload_json ', 'payload_json = ', 'payload_json: ', '  payload_json\t=\t', 'payload_json=', ''];
+  for (const [line, path] of [...lines.map(prefix => [prefix + payload, 'journal']), [end, source], [attempt, source]]) {
+    const text = 'prefix\r\n' + line + '\r\ncurrent refusal: ' + error;
+    const projected = diagnosticHistory(text, path, 51, current, profile);
+    assert.equal(projected, text.replace(line, '[Orca: prior request failed. Original error in journal status #6.]'));
+    assert.equal(diagnosticHistory(projected, path, 51, current, profile), projected);
+    for (const candidate of [text.slice(0, line.length), text.replace('original-fixture', 'different'),
+      text.replace('historical-fixture', 'current'), text.replace(line, 'business: ' + line)]) {
+      assert.equal(diagnosticHistory(candidate, path, 51, current, profile), candidate);
+    }
+    for (const [origin, at, session] of [[path, 49, current], [path, 50, current], [path, 51, source],
+      [randomUUID(), 51, current], [path, 51, null]]) {
+      assert.equal(diagnosticHistory(text, origin, at, session, profile), text);
+    }
+  }
+  const row = JSON.stringify({ sequence: 6, payload_json: payload, current: error });
+  const ref = '[Orca: prior request failed. Original error in journal status #6.]';
+  const output = 'sequence = 6\r\npayload_json = ' + payload + '\r\n' + row + '\r\n' + journal;
+  const projected = 'sequence = 6\r\n' + ref + '\r\n' + row.replace(JSON.stringify(payload), JSON.stringify(ref)) + '\r\n' + ref;
+  assert.equal(diagnosticHistory(output, 'journal', 51, current, profile), projected);
+  for (const invalid of [row.slice(0, -1), row.replace('payload_json', 'note'), row.replace('original-fixture', 'altered'),
+    'business: ' + row, 'payload_json = ' + payload + ' unverified', JSON.stringify({ payload_json: row })]) {
+    assert.equal(diagnosticHistory(invalid, 'journal', 51, current, profile), invalid);
+  }
+  db.exec("UPDATE journal_items SET turn_completed_at=NULL WHERE kind='turn'");
+  assert.equal(diagnosticHistory(end, source, 51, current, profile), end);
+});
 
 test('inbox projection preserves current refusals, unacknowledged rows, outer fields and incomplete tails', () => {
   for (let mask = 0; mask < 64; mask++) {

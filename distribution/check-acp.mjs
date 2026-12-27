@@ -8,11 +8,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { zstdDecompressSync } from 'node:zlib';
 import { Controller, Store } from '../outputs/orca-super-agent/controller.mjs';
 import { handoffFor } from '../outputs/orca-super-agent/handoff.mjs';
 import { Orca } from '../outputs/orca-super-agent/orca.mjs';
-import { workerMarker } from '../outputs/orca-super-agent/dsh-continuity.mjs';
+import { historicalNotice, pendingMail, workerMarker } from '../outputs/orca-super-agent/dsh-continuity.mjs';
 import { continuityProfile } from './configure-continuity.mjs';
 
 // Real DSH ACP process. Both the Messages endpoint and the Orca CLI boundary are fixtures.
@@ -29,23 +30,45 @@ const settings = { dataDir: root, projectPath: work, workers: [worker], orcaRunI
 writeFileSync(project, JSON.stringify(settings));
 const calls = [];
 const refusal = 'user sensitive words detected: synthetic-fixture (request id: local-fixture)';
+const policyRefusal = '请求触发内容安全策略（合成测试），已被拦截。';
+const rejection = mode => mode.startsWith('refusal-zh-') ? policyRefusal : refusal;
 let scenario;
 let taskId;
 const server = createServer(async (req, res) => {
+  if (scenario === 'quota' && req.url.endsWith('/chat/completions')) {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    const payload = JSON.parse(Buffer.concat(parts));
+    calls.push({ alternate: payload.model, effort: payload.reasoning_effort,
+      prompt: JSON.stringify(payload.messages).includes('Synthetic quota test') });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = (delta, finish_reason) => res.write('data: ' + JSON.stringify({ id: 'fixture',
+      model: payload.model, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
+    send({ role: 'assistant', content: 'OK' }, null);
+    send({}, 'stop');
+    return res.end('data: [DONE]\n\n');
+  }
   if (!req.url.endsWith('/messages')) return res.writeHead(404).end();
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString();
   const body = JSON.parse(raw);
-  calls.push({ output: body.max_tokens, old: raw.includes('archived-fixture'), current: raw.includes('refusal-fixture'),
+  calls.push({ output: body.max_tokens, receipt: raw.includes('prior-failure-fixture'),
+    retained: raw.includes('retained-prefix') && raw.includes('retained-suffix'),
+    archived: raw.includes('Original status in audit msg_fixture'), old: raw.includes('archived-fixture'), current: raw.includes('refusal-fixture'),
     continued: raw.includes('达到输出限制'), replan: raw.includes('重新规划') });
+  if (scenario === 'quota') {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ type: 'error', error: { type: 'api_error',
+      message: "no usable account for realm 'cn': every candidate is disabled, cooling down, expired, out of upstream quota or parked by a local limit" } }));
+  }
   if (scenario === 'in-flight' && calls.length === 2) {
     writeFileSync(join(work, 'request-received'), '2');
     return; // Lose the response after receiving the entire request.
   }
   if (scenario?.startsWith('refusal-') || (scenario === 'transient' && calls.length === 1)) {
-    const status = scenario === 'refusal-400' ? 400 : 500;
-    const message = scenario === 'transient' ? 'temporary service failure' : refusal;
+    const status = scenario.endsWith('-400') ? 400 : 500;
+    const message = scenario === 'transient' ? 'temporary service failure' : rejection(scenario);
     res.writeHead(status, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ type: 'error', error: { type: status === 400 ? 'invalid_request_error' : 'api_error', message } }));
   }
@@ -128,12 +151,14 @@ export function apply(ctx, { point }) {
   });
 }`);
 
-async function prompt(text, sessionId, crash = false) {
+async function prompt(text, sessionId, crash = false, followUp) {
   const proc = spawn(process.execPath, [bin, '--profile', 'acp'], { cwd: work, windowsHide: true,
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, HOME: root, USERPROFILE: root,
-      DSH_HOME: root, DEEPSEEK_API_KEY: 'local-fixture', NO_PROXY: 'localhost,127.0.0.1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+      APPDATA: root, DSH_HOME: root, DEEPSEEK_API_KEY: 'local-fixture', NO_PROXY: 'localhost,127.0.0.1' }, stdio: ['pipe', 'pipe', 'pipe'] });
   let id = 0;
   let report = '';
+  const sizes = [];
+  const previousCalls = calls.length;
   let stderr = '';
   proc.stderr.on('data', data => { stderr += data; });
   const input = createInterface({ input: proc.stdout });
@@ -148,6 +173,7 @@ async function prompt(text, sessionId, crash = false) {
       assert.ok(!msg.error, `${method} failed ${msg.error?.message}`);
       if (msg.id === id && !msg.method) return msg.result;
       const update = msg.params?.update;
+      if (update?.sessionUpdate === 'usage_update') sizes.push(update.size);
       if (update?.sessionUpdate === 'agent_message_chunk') report += update.content.text;
     }
   }
@@ -167,13 +193,130 @@ async function prompt(text, sessionId, crash = false) {
       return { sessionId };
     }
     const result = await request;
+    if (followUp) await followUp(sessionId, value => rpc('session/prompt', {
+      sessionId, prompt: [{ type: 'text', text: value }],
+    }));
     assert.doesNotMatch(stderr, /did not activate|failed to import/i);
+    // An already admitted continuation must produce no request or usage after restart.
+    assert.equal(sizes.length > 0, calls.length > previousCalls);
+    assert.ok(sizes.every(n => n === (readFileSync(patch, 'utf8').includes('contextWindow: 1048576') ? 1048576 : 240000)));
     return { sessionId, stop: result.stopReason, report };
   } finally {
     proc.stdin.end();
     if (proc.exitCode === null) await once(proc, 'exit');
     clearTimeout(deadline);
   }
+}
+
+// Orca's mail-notice arrives via user/message. Only a completed, acknowledged
+// status belonging to this native session is eligible on a later turn.
+async function testStatusHistory() {
+  calls.length = 0;
+  const folder = join(root, 'Orca');
+  mkdirSync(folder);
+  const body = "Coordinator's turn failed: prior-failure-fixture It ended without answering your handoff, so check the item.";
+  const subject = 'Fixture status';
+  const original = '──── From: coordinator (status) ────\nSubject: ' + subject + '\n' + body +
+    "\n[Reply: orca orchestration reply --id msg_fixture --body '...']\nretained-suffix";
+  const text = 'retained-prefix' + original;
+  const first = await prompt(text);
+  assert.ok(calls.at(-1).receipt && !calls.at(-1).archived);
+  const sessionPath = readdirSync(join(root, 'sessions'), { recursive: true })
+    .find(path => path.endsWith('.zstd') && path.includes(first.sessionId));
+  const readRows = () => zstdDecompressSync(readFileSync(join(root, 'sessions', sessionPath)))
+    .toString().trim().split('\n').map(line => JSON.parse(line));
+  const event = readRows().find(row => row.type === 'user/message' && row.data.content[0]?.text === text);
+  assert.ok(event);
+  const mail = new DatabaseSync(join(folder, 'orchestration.db'));
+  const chats = new DatabaseSync(join(folder, 'agent-session-domain.db'));
+  const range = part => [original.indexOf(part), original.indexOf(part) + part.length];
+  const entry = { messageId: 'msg_fixture', runId: 'run_test', from: 'agent', content: { subject: range(subject), body: range(body) } };
+  const from = { kind: 'agent', orchestration: { message: 'mail-notice', mailbox: 'box', messages: [entry] } };
+  const payload = { observedAt: event.time - 10, body: { from, blocks: [{ type: 'text', text: original }] } };
+  const binding = { provider: 'dsh', providerHandleChain: [{ handle: { nativeId: first.sessionId } }] };
+  try {
+    mail.exec('CREATE TABLE messages(id, type, read, delivered_at, run_id, from_handle, to_handle, subject, body)');
+    mail.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('msg_fixture', 'status', 1, 1, 'run_test', 'agent', 'box', subject, body);
+    chats.exec('CREATE TABLE agent_session_records(session_id,record_json); CREATE TABLE journal_items(session_id,kind,message_role,item_id,payload_json,ordinal,turn_completed_at)');
+    chats.prepare('INSERT INTO agent_session_records VALUES (?,?)').run('chat', JSON.stringify(binding));
+    const add = chats.prepare('INSERT INTO journal_items VALUES (?,?,?,?,?,?,?)');
+    add.run('chat', 'message', 'user', 'item', JSON.stringify(payload), 1, null);
+    add.run('chat', 'turn', null, 'end', JSON.stringify({ body: { userItemId: 'item' } }), 2, event.time + 11);
+    const candidate = () => historicalNotice(event, first.sessionId, folder);
+    assert.ok(candidate()?.includes('Original status in audit msg_fixture'));
+    const status = { id: 'msg_fixture', type: 'status', read: 1, subject, body,
+      run_id: 'run_test', from_handle: 'agent', to_handle: 'box' };
+    const summary = '[Orca: prior delivery failed. No answer received. Original status in audit msg_fixture.]';
+    const table = 'msg_fixture 12-27T01:08:22 read status | ' + subject + ' | ' + body;
+    const render = (input, at = event.time + 12) => pendingMail(input, first.sessionId, folder, at);
+    const raw = row => JSON.stringify({ ok: true, result: { messages: [row, { body, read: 0, type: 'question' }] } });
+    const mixed = table + '\r\ncurrent refusal: ' + body;
+    assert.equal(render(mixed), mixed.replace(body, summary));
+    assert.equal(render(raw(status)), raw({ ...status, body: summary }));
+    for (const input of [raw(status), table]) {
+      assert.equal(render(input, event.time + 11), input);
+      assert.equal(pendingMail(input, 'wrong-session', folder, event.time + 12), input);
+      const partial = input.slice(0, input.indexOf(body) + body.length - 1);
+      assert.equal(render(partial), partial);
+      assert.equal(render(render(input)), render(input));
+    }
+    for (const input of [table.replace('read', 'UNREAD'), table + ' extra', table.replace(subject, 'edited'),
+      table.replace('msg_fixture','msg_fake'), raw({ ...status, read: 0 }), raw({ ...status, handled: false }),
+      raw({ ...status, to_handle: 'unknown' }), raw({ ...status, type: 'question' }), raw({ ...status, body: 'other' })]) {
+      assert.equal(render(input), input);
+    }
+    for (const [source, sql] of [
+      [mail, 'UPDATE messages SET read=0'], [mail, 'UPDATE messages SET delivered_at=NULL'],
+      [mail, "UPDATE messages SET type='question'"], [mail, "UPDATE messages SET body='other'"],
+      [mail, "UPDATE messages SET from_handle='other'"], [mail, "UPDATE messages SET to_handle='other'"],
+      [chats, 'UPDATE journal_items SET turn_completed_at=NULL'], [chats, 'DELETE FROM agent_session_records'],
+      [chats, "UPDATE journal_items SET payload_json=json_set(payload_json,'$.body.from.kind','human')"],
+    ]) {
+      source.exec(sql);
+      assert.equal(candidate(), undefined, sql);
+      assert.equal(render(table), table, sql);
+      assert.equal(render(raw(status)), raw(status), sql);
+      if (source === mail) mail.prepare('UPDATE messages SET read=1, delivered_at=1, type=?, body=?, from_handle=?, to_handle=?').run('status', body, 'agent', 'box');
+      else {
+        chats.exec('DELETE FROM agent_session_records');
+        chats.prepare('INSERT INTO agent_session_records VALUES (?,?)').run('chat', JSON.stringify(binding));
+        chats.prepare("UPDATE journal_items SET payload_json=? WHERE kind='message'").run(JSON.stringify(payload));
+        chats.prepare("UPDATE journal_items SET turn_completed_at=? WHERE kind='turn'").run(event.time + 11);
+      }
+    }
+    assert.equal(historicalNotice(event, 'different-session', folder), undefined);
+    assert.equal(historicalNotice({ ...event, time: event.time + 60000 }, first.sessionId, folder), undefined);
+  } finally { mail.close(); chats.close(); }
+  console.log('PASS native read status in raw and formatted inbox matches only an earlier verified delivery in this session');
+  for (let i = 0; i < 2; i++) {
+    await prompt('New independent input.', first.sessionId);
+    assert.ok(!calls.at(-1).receipt && calls.at(-1).archived && calls.at(-1).retained);
+  }
+  const rows = readRows();
+  assert.equal(rows.filter(row => row.type === 'compaction/prune').length, 1);
+  assert.equal(rows.filter(row => row.type === 'user/message' && row.data.content[0]?.text === text).length, 1);
+  console.log('PASS completed status only, current and unverified inputs preserved, two ACP restarts, one projection, original audit intact');
+  calls.length = 0;
+  const journal = new DatabaseSync(join(folder, 'agent-session-domain.db'));
+  try {
+    journal.exec("UPDATE journal_items SET turn_completed_at=NULL WHERE kind='turn'");
+    const observedAt = Date.now();
+    await prompt(text, undefined, false, async (nativeId, send) => {
+      assert.ok(calls.at(-1).receipt && !calls.at(-1).archived);
+      journal.prepare('UPDATE agent_session_records SET record_json=?').run(
+        JSON.stringify({ provider: 'dsh', providerHandleChain: [{ handle: { nativeId } }] }));
+      journal.prepare("UPDATE journal_items SET payload_json=? WHERE kind='message'").run(
+        JSON.stringify({ ...payload, observedAt }));
+      await send('New input before the previous receipt was committed.');
+      assert.ok(calls.at(-1).receipt && !calls.at(-1).archived);
+      journal.prepare("UPDATE journal_items SET turn_completed_at=? WHERE kind='turn'").run(Date.now());
+      await send('Independent input after the previous receipt was committed.');
+      assert.ok(!calls.at(-1).receipt && calls.at(-1).archived && calls.at(-1).retained);
+      assert.equal(calls.length, 3);
+    });
+  } finally { journal.close(); }
+  console.log('PASS same ACP process, old status preserved until receipt commits, then archived on next turn');
 }
 
 async function testReport(mode) {
@@ -195,8 +338,8 @@ async function testReport(mode) {
   const initial = `Your Orca session ID is: ${run.sessionId}\n${workerMarker(task)}\nFixture SUPER_AGENT_REPORT`;
   if (mode.startsWith('refusal-')) {
     await assert.rejects(prompt(initial), error => {
-      assert.equal(error.message, 'Internal error: turn failed: ' + refusal);
-      console.log('PASS synthetic', mode, JSON.stringify({ providerMessage: refusal, acpMessage: error.message }));
+      assert.equal(error.message, 'Internal error: turn failed: ' + rejection(mode));
+      console.log('PASS synthetic', mode, JSON.stringify({ providerMessage: rejection(mode), acpMessage: error.message }));
       return true;
     });
     assert.equal(calls.length, 1);
@@ -340,7 +483,36 @@ try {
   assert.equal(rows.filter(row => row.type === 'compaction/prune').length, 1);
   assert.equal(rows.filter(row => row.type === 'tool/result' && JSON.stringify(row).includes('archived-fixture')).length, 1);
   console.log('PASS two restarts, old excluded, current visible, original audit row retained, projection once');
-  for (const mode of ['refusal-400', 'refusal-500', 'transient', 'resume', 'replan', 'exhausted', 'budget',
+  await testStatusHistory();
+  console.log('PASS ACP window 240000 -> 1048576 on resumed session');
+  const model = 'deepseek/deepseek-v4.1-flash-1017';
+  const route = JSON.stringify({ provider: 'fixture', model });
+  const withRoute = continuityProfile(base, plugin, [project]).replace('# Orca continuity end',
+    '        quotaRoute: ' + route + '\n# Orca continuity end');
+  assert.equal(continuityProfile(withRoute, plugin, [project]), withRoute);
+  writeFileSync(patch, withRoute + `- id: llm-pi-ai
+  config:
+    providers:
+      fixture:
+        api: openai-completions
+        baseURL: "http://127.0.0.1:${server.address().port}/v1"
+        apiKeyEnv: DEEPSEEK_API_KEY
+        models:
+          - id: ${model}
+            contextWindow: 1048576
+            maxTokens: 393216
+            reasoningEfforts: { high: high, max: max }
+`);
+  scenario = 'quota';
+  calls.length = 0;
+  const result = await prompt('Synthetic quota test');
+  assert.equal(result.report, 'OK');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].alternate, model);
+  assert.equal(calls[1].prompt, true);
+  console.log('PASS quota: one primary 503, one backup completion, same ACP turn');
+  for (const mode of ['refusal-400', 'refusal-500', 'refusal-zh-400', 'refusal-zh-500',
+      'transient', 'resume', 'replan', 'exhausted', 'budget',
       'crash', 'pre-inject', 'unflushed', 'consumed', 'admitted', 'in-flight']) await testReport(mode);
 } finally {
   server.close();

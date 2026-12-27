@@ -7,22 +7,78 @@ import { parseWorkerReport } from './worker-report.mjs';
 import { budgetQuote, isProviderRejection, normalizeBudget } from './quota.mjs';
 
 export const name = 'orca-continuity';
-export const inject = ['tokenMeter', 'sessions'];
+export const inject = ['tokenMeter', 'sessions', 'llm'];
 
-function inboxCommand(block) {
-  if (block.type !== 'tool-call' || !['pwsh', 'bash', 'powershell'].includes(block.name)) return false;
+function poolUnavailable(failure) {
+  if (!failure || typeof failure.message !== 'string' || isProviderRejection(failure.message)) return false;
+  const message = failure.message;
+  if (failure.status === 503 && failure.code === 'SERVER') {
+    return /^no usable account for realm '[\w-]+': every candidate is disabled, cooling down, expired, out of upstream quota or parked by a local limit/.test(message);
+  }
+  return failure.status === 429 && failure.code === 'RATE_LIMIT' &&
+    /^upstream rate limit reached for this model; retry in \d+s/.test(message);
+}
+
+// Only an explicitly configured second route for this model can take over.
+// No new agent, prompt, dispatch, tool invocation or continuation is created.
+function installQuotaRoute(ctx, route, routed) {
+  if (!route || !/^[a-z][a-z0-9-]*$/.test(route.provider) || route.provider === 'deepseek-official' ||
+      !/^(?:deepseek\/)?deepseek-v4\.1-flash(?:-\d{4})?$/i.test(route.model)) return;
+  ctx.on('llm/stream', async function* (request, next) {
+    const { provider, model, signal, sessionId, purpose } = request;
+    if (provider !== 'deepseek-official' || model !== 'deepseek-v4.1-flash' || purpose || !signal || !sessionId) {
+      yield* next();
+      return;
+    }
+    if (!routed.has(signal)) {
+      let started = false;
+      for await (const chunk of next()) {
+        if (!started && !signal.aborted && chunk.type === 'finish' &&
+            chunk.reason?.kind === 'error' && poolUnavailable(chunk.reason.failure)) {
+          ctx.logger.info('Orca quota fallback: %s to %s (%s)', provider, route.provider, chunk.reason.failure.status);
+          routed.add(signal);
+          break;
+        }
+        started = true;
+        yield chunk;
+      }
+    }
+    if (!routed.has(signal) || signal.aborted) return;
+    yield* ctx.llm.stream({ ...request, provider: route.provider, model: route.model });
+  });
+}
+
+function mailOrHistory(block) {
+  if (block.type !== 'tool-call' || !['pwsh', 'bash', 'powershell'].includes(block.name)) return;
   let args = block.arguments;
   if (typeof args === 'string') {
-    try { args = JSON.parse(args); } catch { return false; }
+    try { args = JSON.parse(args); } catch { return; }
   }
-  return /^\s*orca(?:\.exe)?\s+orchestration\s+inbox\b[^\r\n;]*--json\b/i.test(args?.command);
+  const command = args?.command;
+  if (typeof command !== 'string') return;
+  if (/^\s*orca(?:\.exe)?\s+orchestration\s+inbox\b[^\r\n;]*--json\b/i.test(command)) return 'inbox';
+  if (/agent-session-domain\.db/i.test(command) && /\bjournal_items\b/i.test(command)) return 'journal';
+  return /([a-f0-9-]{36})[\\/]+session\.v4\.jsonl\.zstd/i.exec(command)?.[1];
 }
 
 // Only project complete rows with an explicit acknowledgement. Keep the original
 // bytes of pending mail and any incomplete tail, including current refusals.
-export function pendingMail(text) {
+export function pendingMail(text, sessionId, profile, at) {
+  const resolveStatus = id => verifiedNotice(id, sessionId, profile, at, true);
   const header = /^\s*\{\s*"ok"\s*:\s*true\s*,\s*"result"\s*:\s*\{\s*"messages"\s*:\s*\[/.exec(text);
-  if (!header) return text;
+  if (!header) {
+    // The CLI can be piped through a table formatter. A read flag, a date
+    // or a body alone is insufficient. Require the complete confirmed row.
+    if (!profile || !text.includes("'s turn failed: ")) return text;
+    return text.replace(/^(msg_[\w-]+)[ \t]+[\dT:.Z-]+[ \t]+read status \| [^\r\n]+$/gm, (line, id) => {
+      const match = resolveStatus(id);
+      if (!match) return line;
+      const body = match.notice.body.replace(/\s+/g, ' ');
+      const fields = ' | ' + match.notice.subject.slice(0, 80) + ' | ' + body;
+      if (line.slice(line.indexOf(' | ')) !== fields) return line;
+      return line.slice(0, -body.length) + match.summary;
+    });
+  }
   let start = header[0].length;
   let depth = 0;
   let quoted = false;
@@ -39,7 +95,17 @@ export function pendingMail(text) {
     const row = text.slice(start, i);
     if (row.trim()) {
       try {
-        if (JSON.parse(row)?.handled === true) handled++;
+        const item = JSON.parse(row);
+        if (item?.handled === true) handled++;
+        else if (item?.type === 'status' && item.handled == null && item.read === 1 &&
+            typeof item.body === 'string' && item.body.includes("'s turn failed: ")) {
+          const match = resolveStatus(item.id);
+          const notice = match?.notice;
+          if (notice && ['run_id','to_handle','from_handle','subject','body'].every(k => item[k] === notice[k])) {
+            pending.push(JSON.stringify({ ...item, body: match.summary }));
+            handled++;
+          } else pending.push(row);
+        }
         else pending.push(row);
       } catch { return text; }
     }
@@ -54,32 +120,182 @@ export function pendingMail(text) {
   return header[0] + [...pending, text.slice(start)].join(',');
 }
 
+// Orca also delivers agent mail as an ACP user message. Never infer delivery
+// from the text alone. Require both the acknowledged envelope and the exact
+// completed native turn in this session. Older Orca schemas keep the original.
+export function historicalNotice(event, sessionId, profile) {
+  const message = event.data;
+  if (!profile || !sessionId || event.surfaceOp !== 'append' || message.source?.kind !== 'user' ||
+      message.content?.length !== 1 || message.content[0].type !== 'text') return;
+  const text = message.content[0].text;
+  if (!text.includes(' (status) ────') || !text.includes("'s turn failed: ")) return;
+  const ids = [...text.matchAll(/^\[Reply: orca orchestration reply --id (msg_[\w-]+) --body /gm)];
+  if (ids.length !== 1) return;
+  const match = verifiedNotice(ids[0][1], sessionId, profile, event.time, false);
+  if (!match || !text.endsWith(match.original)) return;
+  const offset = text.length - match.original.length;
+  const [start, end] = match.range;
+  return text.slice(0, offset + start) + match.summary + text.slice(offset + end);
+}
+
+function verifiedNotice(id, sessionId, profile, time, fromInbox) {
+  if (!profile || !sessionId || !Number.isSafeInteger(time) || !/^msg_[\w-]+$/.test(id)) return;
+  let mail, chats;
+  try {
+    mail = new DatabaseSync(resolve(profile, 'orchestration.db'), { readOnly: true });
+    const notice = mail.prepare(`
+      SELECT run_id, from_handle, to_handle, subject, body FROM messages
+      WHERE id=? AND type='status' AND read=1 AND delivered_at IS NOT NULL`).get(id);
+    if (!notice || !/^.{1,120}'s turn failed: .+ It ended without answering your (?:handoff|question), /s.test(notice.body)) return;
+    chats = new DatabaseSync(resolve(profile, 'agent-session-domain.db'), { readOnly: true });
+    const bindings = chats.prepare(`
+      SELECT session_id FROM agent_session_records
+      WHERE json_extract(record_json,'$.providerHandleChain[#-1].handle.nativeId')=?
+      AND json_extract(record_json,'$.provider')='dsh' LIMIT 2`).all(sessionId);
+    if (bindings.length !== 1) return;
+    const rows = fromInbox ? chats.prepare(`
+      SELECT item_id, payload_json FROM journal_items
+      WHERE session_id=? AND kind='message' AND message_role='user'
+      AND json_extract(payload_json,'$.body.from.orchestration.messages[0].messageId')=? LIMIT 2`)
+      .all(bindings[0].session_id, id) : chats.prepare(`
+      SELECT item_id, payload_json FROM journal_items
+      WHERE session_id=? AND kind='message' AND message_role='user'
+      AND json_extract(payload_json,'$.observedAt')<=? ORDER BY ordinal DESC LIMIT 1`).all(bindings[0].session_id, time);
+    if (rows.length !== 1) return;
+    const [row] = rows;
+    const { body, observedAt } = JSON.parse(row.payload_json);
+    const envelope = body.from?.orchestration;
+    if (!Number.isSafeInteger(observedAt) || observedAt > time || (!fromInbox && time - observedAt > 30000)) return;
+    if (body.from?.kind !== 'agent' || envelope?.message !== 'mail-notice' ||
+        envelope.mailbox !== notice.to_handle || envelope.messages?.length !== 1 || body.blocks?.length !== 1) return;
+    const entry = envelope.messages[0];
+    if (body.blocks[0].type !== 'text') return;
+    const original = body.blocks[0].text;
+    if (![entry.content?.body, entry.content?.subject].every(range => Array.isArray(range) && range.length === 2 &&
+        range.every(Number.isSafeInteger) && range[0] >= 0 && range[0] < range[1] && range[1] <= original.length)) return;
+    if (entry.messageId !== id || entry.runId !== notice.run_id || entry.from !== notice.from_handle ||
+        original.slice(...entry.content.subject) !== notice.subject ||
+        original.slice(...entry.content.body) !== notice.body) return;
+    const ended = chats.prepare(`
+      SELECT turn_completed_at FROM journal_items WHERE session_id=? AND kind='turn'
+      AND turn_completed_at IS NOT NULL AND json_extract(payload_json,'$.body.userItemId')=? LIMIT 2`).all(bindings[0].session_id, row.item_id);
+    if (ended.length !== 1 || ended[0].turn_completed_at < observedAt || (fromInbox && ended[0].turn_completed_at >= time)) return;
+    const summary = '[Orca: prior delivery failed. No answer received. Original status in audit ' + id + '.]';
+    return { summary, original, notice, range: entry.content.body };
+  } catch {
+    return;
+  } finally {
+    chats?.close();
+    mail?.close();
+  }
+}
+
+// A diagnostic tool can echo a different chat's terminal error. Reference
+// only complete log records that match the original, already settled failure.
+export function diagnosticHistory(text, source, eventTime, sessionId, profile) {
+  if (!profile || !sessionId || !Number.isSafeInteger(eventTime) || !text.includes('error')) return text;
+  const journal = source === 'journal';
+  // Columns printed by a shell, plain payloads and serialized SQLite rows
+  // all need the identical byte-for-byte payload check below.
+  const rows = journal
+    ? /^[ \t]*(?:payload_json(?:[ \t]+|[ \t]*[=:][ \t]*))?(\{[^\r\n]+\})[ \t]*$/gm
+    : /^(?:assistant\/attempt |turn\/end )(\{[^\r\n]+\})$/gm;
+  let db;
+  try {
+    return text.replace(rows, (line, json) => {
+      let record, nested;
+      try {
+        record = JSON.parse(json);
+        if (journal && typeof record.payload_json === 'string') {
+          nested = /"payload_json"[ \t]*:[ \t]*("(?:[^"\\]|\\.)*")/g;
+          const fields = [...json.matchAll(nested)];
+          if (fields.length !== 1 || JSON.parse(fields[0][1]) !== record.payload_json) return line;
+          json = record.payload_json;
+          record = JSON.parse(json);
+        }
+      } catch { return line; }
+      let error;
+      if (journal) {
+        if (record.body?.kind !== 'status' || record.body.tone !== 'error') return line;
+        error = record.body.text;
+      } else {
+        const reason = record.reason ?? record.stream?.at(-1)?.chunk?.reason;
+        if (reason?.kind !== 'error') return line;
+        error = (reason.error ?? reason.failure)?.message;
+      }
+      if (typeof error !== 'string' || !/\(request id: [\w-]+\)$/.test(error)) return line;
+      db ??= new DatabaseSync(resolve(profile, 'agent-session-domain.db'), { readOnly: true });
+      const handle = journal ? /^legacy:dsh:([\da-f-]{36}):/i.exec(record.itemId)?.[1] : source;
+      if (!handle) return line;
+      const binding = journal ? 'a.session_id=?' : "json_extract(a.record_json,'$.providerHandleChain[#-1].handle.nativeId')=?";
+      const match = db.prepare(`
+        SELECT s.sequence FROM agent_session_records a
+        JOIN journal_chat_state chat ON chat.session_id=a.session_id
+        JOIN journal_items s ON s.session_id=chat.session_id AND s.epoch=chat.epoch
+        JOIN journal_items t ON t.session_id=s.session_id AND t.epoch=s.epoch AND t.item_id=s.turn_item_id
+        WHERE ${binding} AND json_extract(a.record_json,'$.provider')='dsh'
+        AND json_extract(a.record_json,'$.providerHandleChain[#-1].handle.nativeId')<>?
+        AND s.hidden=0 AND s.kind='status' AND t.kind='turn' AND t.turn_completed_at<?
+        AND json_extract(t.payload_json,'$.body.outcome')='failure'
+        AND json_extract(s.payload_json,'$.body.tone')='error' AND json_extract(s.payload_json,'$.body.text')=?
+        AND (? IS NULL OR s.payload_json=?) LIMIT 2`)
+        .all(handle, sessionId, eventTime, error, journal ? json : null, journal ? json : null);
+      if (match.length !== 1) return line;
+      const ref = '[Orca: prior request failed. Original error in journal status #' + match[0].sequence + '.]';
+      return nested ? line.replace(nested, (field, value) => field.slice(0, -value.length) + JSON.stringify(ref)) : ref;
+    });
+  } catch {
+    return text;
+  } finally { db?.close(); }
+}
+
 function projectInbox(session, meter, state) {
   const nodes = session.surface.nodes;
   const start = state.through == null ? 0 : nodes.lastIndexOf(state.through) + 1;
-  const calls = state.calls ??= new Set();
-  for (const seq of nodes.slice(start)) {
+  const calls = state.calls ??= new Map();
+  const profile = process.env.APPDATA && resolve(process.env.APPDATA, 'Orca');
+  // A receipt may commit after the cursor passed its message. Check those
+  // messages once on a later turn, without re-counting tools or replaying mail.
+  const deferred = state.deferred ??= new Set();
+  const pending = nodes.slice(start);
+  if (state.checkedTurn !== state.turn) {
+    state.checkedTurn = state.turn;
+    if (deferred.size) pending.unshift(...nodes.slice(0, start).filter(seq => deferred.has(seq)));
+    deferred.clear();
+  }
+  for (const seq of pending) {
     const event = session.eventAt(seq);
     if (event.type === 'assistant/message') {
-      for (const block of event.data.message.content) if (inboxCommand(block)) calls.add(block.id);
+      for (const block of event.data.message.content) {
+        const source = mailOrHistory(block);
+        if (source) calls.set(block.id, source);
+      }
     }
     if (event.type === 'tool/result' && state.binding && event.surfaceOp === 'append') {
       state.tools++;
       if (event.data.message.isError) state.errors++;
     }
-    if (event.type !== 'tool/result' || !calls.delete(event.data.message.toolCallId)) continue;
+    const notice = event.type === 'user/message' ? historicalNotice(event, session.id, profile) : undefined;
+    if (!notice && event.type === 'user/message' && event.surfaceOp === 'append' &&
+        event.data.content?.[0]?.text?.includes(' (status) ────') &&
+        event.data.content[0].text.includes("'s turn failed: ")) deferred.add(seq);
+    const callId = event.type === 'tool/result' && event.data.message.toolCallId;
+    const source = calls.get(callId);
+    if (!notice && !source) continue;
+    if (source) calls.delete(callId);
     const original = session.deriveEventMessage(event);
     if (!original) continue;
     const content = original.content.map(block => {
       if (block.type !== 'text') return block;
-      const text = pendingMail(block.text);
+      const text = notice ?? (source === 'inbox' ? pendingMail(block.text, session.id, profile, event.time)
+        : diagnosticHistory(block.text, source, event.time, session.id, profile));
       return text === block.text ? block : { ...block, text };
     });
     if (content.every((block, i) => block === original.content[i])) continue;
     session.append([
       ['compaction/prune', { shadowedRange: { start: seq, end: seq }, shadowedSeqs: [seq],
         shadowedTokenCount: meter.estimateMessage(original) }],
-      ['tool/result', { ...event.data, message: { ...original, content } },
+      [event.type, notice ? { ...event.data, content } : { ...event.data, message: { ...original, content } },
         { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }],
     ]);
   }
@@ -281,9 +497,12 @@ const pendingWrites = new Set();
 
 export function apply(ctx, config = {}) {
   const states = new WeakMap();
+  const routed = new WeakSet();
+  installQuotaRoute(ctx, config.quotaRoute, routed);
   // A gateway can wrap a policy refusal in HTTP 500. End the retry waterfall
   // and let the agent propagate the original failure unchanged.
-  ctx.on('agent/request-error', async ({ failure }, next) => {
+  ctx.on('agent/request-error', async ({ failure, signal }, next) => {
+    if (routed.has(signal)) return;
     if (!isProviderRejection(failure?.message)) return next();
   }, true);
   async function admit(agent, source, signal, reply, restoredId) {

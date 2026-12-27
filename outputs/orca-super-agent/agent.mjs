@@ -6,7 +6,7 @@ import { execFile, fork } from 'node:child_process';
 import { parseArgs, promisify } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { Store, Controller, controllerAlive } from './controller.mjs';
+import { Store, Controller, controllerAlive, patrolSnapshot } from './controller.mjs';
 import { taskCommand } from './task-commands.mjs';
 import { taskQuestion } from './worker-report.mjs';
 import { decide, summarizeRoutingReplay, inspectRoutingReplay } from './router.mjs';
@@ -58,6 +58,7 @@ const help = `本地 Orca Super-agent
   node agent.mjs bind A-001 <讨论串>      将后续环境事件关联到同一任务
   node agent.mjs event <事件.json>        从受信的本地入口导入事件
   node agent.mjs watchdog [--follow]      独立记录停滞，避免重复派工
+  node agent.mjs patrol                   只读巡检当前派工和可回收终端
   node agent.mjs watchdog --follow --recover
                                          总控进程退出后重新启动
 
@@ -218,6 +219,11 @@ export async function main(args = process.argv.slice(2)) {
   }
   if (!existsSync(configPath)) throw new Error(`未找到配置 ${configPath}，请先运行 init。`);
   const config = loadConfig(configPath);
+  if (command === 'patrol') {
+    if (config.mode !== 'orca' || !config.orcaRunId) throw new Error('巡检需要明确的 Orca Run。');
+    const executor = await executorFor(config);
+    return print(patrolSnapshot(config, await executor.retiredWorkers()));
+  }
   if (command === 'supervise') {
     if (config.mode !== 'orca') throw new Error('监督模式需要 Orca 执行器。');
     if (values.ensure && config.orcaRunId) {
