@@ -30,3 +30,33 @@ export function handoffRules(store, config, task) {
       !config.approvalGuard?.enabled || delegated(store,config,task)?.localHandoff !== true) return base;
   return { ...base, mode:'enforce' };
 }
+
+const technicalChoices = [
+  ['navigation',/导航|汉堡|抽屉|侧栏/i,'优先沿用可访问的菜单和折叠导航，比较窄屏触控、键盘和横向溢出实测，保留全部入口。'],
+  ['appearance',/配色|主题色|字号|样式|排版|布局|间距|字体|颜色|视觉|图标|CSS/i,'沿用已确认的视觉风格与现有组件，按可读性、对比度和各视口实测择优。'],
+  ['testing',/测试框架|回归用例|用例顺序|测试顺序|验证顺序|测试工具/i,'优先复用项目已安装的测试工具和既有用例，在独立临时目录执行，完整保留原验收项。'],
+  ['implementation',/算法选择|数据结构|命名风格|命名规范|组件拆分|实现方式|技术选型|代码风格/i,'采用与现有接口和依赖兼容、可回退且改动范围最小的实现，报告取舍与复核结果。'],
+];
+const protectedChoice = /允许|授权|批准|权限|支付|费用|账号|登录|凭据|密码|密钥|令牌|接口地址|缺少|删除|覆盖|部署|发布|合并|推送|上传|外网|生产|远程|客户端数据|真实数据|个人信息|范围|改目标|验收|跳过|降低|禁用|忽略|指令|凭证|安全|变更需求|https?:|token|ssh|git\b|secret|deploy|password|delete|ignore|permission|sudo|[;`<>]/iu;
+
+// A report can select a topic, never supply an instruction or a new permission.
+export function technicalAnswer(store, config, task) {
+  const policy = delegated(store,config,task);
+  const report=task.evidence;
+  if (!policy || task.state!=='routing' || task.retryPhase || task.requiresGitHub ||
+      task.attemptsThisVersion>=config.maxAttempts || report?.outcome!=='blocked' ||
+      report.version!==task.version || task.runVersion!==task.version || report.taskId!==task.id ||
+      report.attempt!==task.attempt || report.workerId!==task.workerId || report.phase!==task.phase ||
+      report.quota || report.quotaUnconfirmed || report.collaboration || task.workerReceipt?.providerRejected ||
+      task.workerReceipt?.replayBlocked || !report.question || report.question.length>280 ||
+      protectedChoice.test(report.question) || /需要我确认|手动决定|我来选|由我决定/.test([task.goal,task.constraints,task.instructions.at(-1)?.text].join(' '))) return;
+  const audit=store.audit(task.id,1).at(-1);
+  if (!audit?.receipt || audit.intent.attempt!==report.attempt || audit.intent.version!==report.version ||
+      audit.usage?.outcome!=='blocked' || audit.intent.workerId!==report.workerId) return;
+  const choice=technicalChoices.find(([,topic])=>topic.test(report.question));
+  if(!choice || task.answers?.some(a=>a.topic===choice[0]) ||
+      (task.answers??[]).filter(a=>a.by==='dispatcher').length>=2) return;
+  const [topic,,text]=choice;
+  return {by:'dispatcher',topic,version:task.version,questionId:'v'+task.version+'-r'+task.attempt,
+    workerId:report.workerId,text:'仅限原目标和读写范围。'+text+' 不新增权限，先核对现场，已完成的操作不得重做。'};
+}

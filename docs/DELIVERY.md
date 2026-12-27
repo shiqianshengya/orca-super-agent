@@ -13,3 +13,9 @@ Windows 实际启动多个监督进程，先终止隔离总控，再终止隔离
 14 项通过，含 128 个边界组合和真实隔离 Git worktree。外部项目、旧任务和不明回执不进入委托。交接要求本地策略文件、明确允许的项目规则、有效审批保护和原有提交核验。执行前撤销授权不会创建分支。生产部署、建仓、凭证和合并等已有审批约束保持。
 
 运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs`。
+
+## P2 Resolve routine worker questions against the current receipt
+
+15 项通过。隔离控制器接收合成阻塞报告，重开 SQLite 后按同一工作区恢复，重复问题只答一次。10 类越权组合没有自动答复。仅对界面、布局、测试和实现选择下达固定指导，避免把 Worker 原文变成授权。真实模型能否按指导完成仍需另验。
+
+运行 `node --no-warnings --test outputs/orca-super-agent/delivery.test.mjs outputs/orca-super-agent/approvals.test.mjs outputs/orca-super-agent/action-policy.test.mjs distribution/packaging.test.mjs`。

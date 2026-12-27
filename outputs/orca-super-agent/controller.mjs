@@ -14,6 +14,7 @@ import { Approvals, approvalRequested, mergeApprovalTarget, verifiedCommit } fro
 import { matchesWorkerReport, taskQuestion } from './worker-report.mjs';
 import { handoffFor, projectNotes } from './handoff.mjs';
 import { applyDependency, dependencyProposal, dependents, siblings } from './collaboration.mjs';
+import { technicalAnswer } from './delivery.mjs';
 
 const observableStates = ['running', 'cancel_pending', 'report_pending'];
 const activeStates = ['routing', 'launching', ...observableStates];
@@ -884,11 +885,13 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
   const signals = history.filter(({ kind }) => kind === 'signal').slice(-4).map(({ payload }) => payload);
   const evidence = JSON.stringify({ priorReports: handoff.reports, artifacts: handoff.artifacts, signals }).slice(0, 6500);
   const instructions = task.instructions.slice(-3).map(({ version, text }) => `v${version} ${text.slice(0, 3000)}`).join('\n');
-  const answers = task.answers?.slice(-2).map(({ questionId, question, text }) =>
+  const answers = task.answers?.filter(a=>a.by!=='dispatcher').slice(-2).map(({ questionId, question, text }) =>
     `${questionId} ${JSON.stringify({ question: question.slice(0, 500), answer: text })}`).join('\n');
+  const guidance = task.answers?.filter(a=>a.by==='dispatcher').map(a=>a.text).join('\n');
   const sections = [
     `你是本地项目任务 ${task.id} 的 Worker。任务版本 ${task.version}，执行轮次 ${task.attempt}。`,
     `用户目标：${task.goal.slice(0, 8000)}`,
+    ...(guidance ? ['调度者技术决定，仅在用户约束内适用：'+guidance] : []),
     ...(task.nodeProof?.version===task.version ? ['远端只读清单，须独立核验，不能替代验收。',JSON.stringify(task.nodeProof)] : []),
     ...(handoff.sourceHandoff ? ['本任务含另一现场的来源指纹，请按本地证据复核。', JSON.stringify(handoff.sourceHandoff)] : []),
     ...(task.constraints ? [`总任务共同约束：${task.constraints}`] : []),
@@ -1352,6 +1355,14 @@ export class Controller {
         }
       }
       current.detail = decision.reason;
+      if (decision.action === 'needs_input') {
+        const answer = technicalAnswer(store,config,current);
+        if (answer && store.event(current.id,'dispatcher_answered',answer,'delegate:'+current.id+':'+answer.questionId)) {
+          (current.answers ??= []).push(answer);
+          Object.assign(current,{state:'queued',retryPhase:current.phase,detail:'调度者已答复技术选择，按原条件继续。'});
+          return;
+        }
+      }
       if (decision.action === 'finish' && hasVerification(current.evidence, current)) {
         Object.assign(current, { state: 'completed', result: current.evidence });
       } else if (!worker || decision.action === 'needs_input' || !['dispatch', 'review'].includes(decision.action)) {

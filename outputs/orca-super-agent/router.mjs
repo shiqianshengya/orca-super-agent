@@ -284,7 +284,8 @@ function localDecision(task, context) {
   }
   if (PHASES.includes(task.retryPhase)) {
     const answer = task.answers?.find(({ questionId }) => questionId === `v${latest?.version}-r${latest?.attempt}`)
-    const reason = answer ? '已收到用户答复，保留原工作区和验收条件继续。' :
+    const reason = answer?.by === 'dispatcher' ? '调度者已给出技术选择，沿用原验收条件。' :
+      answer ? '已收到用户答复，保留原工作区和验收条件继续。' :
       '上一位 Worker 未能完成本轮，保留原工作区并选择可用 Worker 接手。'
     return pick(task.retryPhase, reason, context, answer?.workerId)
   }

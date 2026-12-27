@@ -52,3 +52,46 @@ test('P1 existing policy is preserved, grant revocation before use fences the Gi
   }
   assert.equal(config.actionPolicy.mode,'shadow');
 });
+
+import {Controller} from './controller.mjs';
+function team(config){
+  config.workers=[{id:'author',agent:'codex',model:'gpt',roles:['investigate','implement']},
+    {id:'review',agent:'dsh',model:'deepseek',roles:['verify']}];
+}
+function transport(prompts,report){
+  return {launch:async({task,worker,attempt,prompt})=>{
+    prompts.push({worker:worker.id,prompt,attempt});
+    return {kind:'fixture',taskId:task.id,version:task.version,attempt,dispatchId:'d'+attempt,sessionId:'s'+attempt,
+      worktreeId:'isolated',worktreePath:'fixture'};
+  },inspect:async run=>({state:'idle',report:{taskId:run.taskId,version:run.version,attempt:run.attempt,summary:'fixture',...report(run)}})};
+}
+test('P2 technical answers keep scope and one receipt through reopen, repeated or privileged questions stop',async t=>{
+  const {store,config}=fixture(t);team(config);
+  const prompts=[];
+  const executor=transport(prompts,()=>({outcome:'blocked',question:'移动端导航应选汉堡菜单还是常驻条？'}));
+  const task=store.create('实现移动端导航');
+  const first=new Controller(config,store,executor);
+  first.start();await first.tick();await first.tick();first.close();
+  const reopened=new Store(config.dataDir);
+  const next=new Controller(config,reopened,executor);
+  try{
+    next.start();
+    for(let i=0;i<6;i++)await next.tick();
+    const saved=store.get(task.id);
+    assert.equal(saved.state,'needs_input');
+    assert.deepEqual([saved.version,saved.attempt,saved.worktreeId],[1,2,'isolated']);
+    assert.equal(saved.answers.length,1);
+    assert.equal(saved.answers[0].by,'dispatcher');
+    assert.match(prompts[1].prompt,/调度者技术决定/);
+    assert.equal(store.history(task.id,10,'dispatcher_answered').length,1);
+    for(const word of ['授权','跳过验收','删除','密钥','部署','支付','远程','上传','token','sudo']){
+      const item=store.create('实现导航');
+      const guard=new Controller(config,reopened,transport([],()=>({outcome:'blocked',question:'导航选什么？'+word})));
+      await guard.route(item);
+      await guard.observe(reopened.get(item.id));
+      await guard.route(reopened.get(item.id));
+      assert.equal(store.get(item.id).state,'needs_input',word);
+      assert.equal(store.get(item.id).answers,undefined);
+    }
+  }finally{next.close();reopened.close()}
+});
