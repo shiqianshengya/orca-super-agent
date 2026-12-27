@@ -2,16 +2,57 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Orca } from './orca.mjs';
 import { Store } from './controller.mjs';
-import { apply, outputBudget, pendingMail, workerMarker } from './dsh-continuity.mjs';
+import { apply, diagnosticHistory, outputBudget, pendingMail, workerMarker } from './dsh-continuity.mjs';
 import { continuityProfile } from '../../distribution/configure-continuity.mjs';
 
 const inbox = messages => JSON.stringify({ ok: true, result: { messages, cursor: 'next' } });
+
+test('only a verified historical error from another chat becomes an audit reference in diagnostic output', t => {
+  const profile = mkdtempSync(join(tmpdir(), 'orca-diagnostic-'));
+  const db = new DatabaseSync(join(profile, 'agent-session-domain.db'));
+  t.after(() => { db.close(); rmSync(profile, { recursive: true, force: true }); });
+  db.exec(`
+    CREATE TABLE journal_chat_state(session_id,epoch);
+    CREATE TABLE agent_session_records(session_id,record_json);
+    CREATE TABLE journal_items(session_id,epoch,item_id,turn_item_id,sequence,hidden,kind,turn_completed_at,payload_json);
+  `);
+  const chat = randomUUID(), current = randomUUID(), source = randomUUID();
+  const error = 'user sensitive words detected: original-fixture (request id: historical-fixture)';
+  const item = { itemId: 'legacy:dsh:' + chat + ':error', body: { kind: 'status', tone: 'error', text: error } };
+  const journal = '  payload_json ' + JSON.stringify(item);
+  const reason = { kind: 'error', error: { message: error } };
+  const end = 'turn/end ' + JSON.stringify({ turn: 2, reason });
+  const attempt = 'assistant/attempt ' + JSON.stringify({ stream: [{ chunk: { reason } }] });
+  db.prepare('INSERT INTO agent_session_records VALUES (?,?)').run(chat,
+    JSON.stringify({ provider: 'dsh', providerHandleChain: [{ handle: { nativeId: source } }] }));
+  db.prepare('INSERT INTO journal_chat_state VALUES (?,1)').run(chat);
+  const add = db.prepare('INSERT INTO journal_items VALUES (?,1,?,?,?,?,?,?,?)');
+  add.run(chat, 'turn', null, 5, 0, 'turn', 50, JSON.stringify({ body: { outcome: 'failure' } }));
+  add.run(chat, item.itemId, 'turn', 6, 0, 'status', null, JSON.stringify(item));
+  for (const [line, path] of [[journal, 'journal'], [end, source], [attempt, source]]) {
+    const text = 'prefix\r\n' + line + '\r\ncurrent refusal: ' + error;
+    const projected = diagnosticHistory(text, path, 51, current, profile);
+    assert.equal(projected, text.replace(line, '[Orca: prior request failed. Original error in journal status #6.]'));
+    assert.equal(diagnosticHistory(projected, path, 51, current, profile), projected);
+    for (const candidate of [text.slice(0, line.length), text.replace('original-fixture', 'different'),
+      text.replace('historical-fixture', 'current'), text.replace(line, 'business: ' + line)]) {
+      assert.equal(diagnosticHistory(candidate, path, 51, current, profile), candidate);
+    }
+    for (const [origin, at, session] of [[path, 49, current], [path, 50, current], [path, 51, source],
+      [randomUUID(), 51, current], [path, 51, null]]) {
+      assert.equal(diagnosticHistory(text, origin, at, session, profile), text);
+    }
+  }
+  db.exec("UPDATE journal_items SET turn_completed_at=NULL WHERE kind='turn'");
+  assert.equal(diagnosticHistory(end, source, 51, current, profile), end);
+});
 
 test('inbox projection preserves current refusals, unacknowledged rows, outer fields and incomplete tails', () => {
   for (let mask = 0; mask < 64; mask++) {

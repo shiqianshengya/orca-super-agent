@@ -9,13 +9,17 @@ import { budgetQuote, isProviderRejection, normalizeBudget } from './quota.mjs';
 export const name = 'orca-continuity';
 export const inject = ['tokenMeter', 'sessions'];
 
-function inboxCommand(block) {
-  if (block.type !== 'tool-call' || !['pwsh', 'bash', 'powershell'].includes(block.name)) return false;
+function mailOrHistory(block) {
+  if (block.type !== 'tool-call' || !['pwsh', 'bash', 'powershell'].includes(block.name)) return;
   let args = block.arguments;
   if (typeof args === 'string') {
-    try { args = JSON.parse(args); } catch { return false; }
+    try { args = JSON.parse(args); } catch { return; }
   }
-  return /^\s*orca(?:\.exe)?\s+orchestration\s+inbox\b[^\r\n;]*--json\b/i.test(args?.command);
+  const command = args?.command;
+  if (typeof command !== 'string') return;
+  if (/^\s*orca(?:\.exe)?\s+orchestration\s+inbox\b[^\r\n;]*--json\b/i.test(command)) return 'inbox';
+  if (/agent-session-domain\.db/i.test(command) && /\bjournal_items\b/i.test(command)) return 'journal';
+  return /([a-f0-9-]{36})[\\/]+session\.v4\.jsonl\.zstd/i.exec(command)?.[1];
 }
 
 // Only project complete rows with an explicit acknowledgement. Keep the original
@@ -113,27 +117,80 @@ export function historicalNotice(event, sessionId, profile) {
   }
 }
 
+// A diagnostic tool can echo a different chat's terminal error. Reference
+// only complete log records that match the original, already settled failure.
+export function diagnosticHistory(text, source, eventTime, sessionId, profile) {
+  if (!profile || !sessionId || !Number.isSafeInteger(eventTime) || !text.includes('"error"')) return text;
+  let db;
+  try {
+    return text.replace(/^(?:[ \t]*payload_json |assistant\/attempt |turn\/end )(\{[^\r\n]+\})$/gm, (line, json) => {
+      let record;
+      try { record = JSON.parse(json); } catch { return line; }
+      const journal = source === 'journal';
+      const native = /^assistant\/attempt /.test(line) || /^turn\/end /.test(line);
+      if (journal === native) return line;
+      let error;
+      if (journal) {
+        if (record.body?.kind !== 'status' || record.body.tone !== 'error') return line;
+        error = record.body.text;
+      } else {
+        const reason = record.reason ?? record.stream?.at(-1)?.chunk?.reason;
+        if (reason?.kind !== 'error') return line;
+        error = (reason.error ?? reason.failure)?.message;
+      }
+      if (typeof error !== 'string' || !/\(request id: [\w-]+\)$/.test(error)) return line;
+      db ??= new DatabaseSync(resolve(profile, 'agent-session-domain.db'), { readOnly: true });
+      const handle = journal ? /^legacy:dsh:([\da-f-]{36}):/i.exec(record.itemId)?.[1] : source;
+      if (!handle) return line;
+      const binding = journal ? 'a.session_id=?' : "json_extract(a.record_json,'$.providerHandleChain[#-1].handle.nativeId')=?";
+      const match = db.prepare(`
+        SELECT s.sequence FROM agent_session_records a
+        JOIN journal_chat_state chat ON chat.session_id=a.session_id
+        JOIN journal_items s ON s.session_id=chat.session_id AND s.epoch=chat.epoch
+        JOIN journal_items t ON t.session_id=s.session_id AND t.epoch=s.epoch AND t.item_id=s.turn_item_id
+        WHERE ${binding} AND json_extract(a.record_json,'$.provider')='dsh'
+        AND json_extract(a.record_json,'$.providerHandleChain[#-1].handle.nativeId')<>?
+        AND s.hidden=0 AND s.kind='status' AND t.kind='turn' AND t.turn_completed_at<?
+        AND json_extract(t.payload_json,'$.body.outcome')='failure'
+        AND json_extract(s.payload_json,'$.body.tone')='error' AND json_extract(s.payload_json,'$.body.text')=?
+        AND (? IS NULL OR s.payload_json=?) LIMIT 2`)
+        .all(handle, sessionId, eventTime, error, journal ? json : null, journal ? json : null);
+      if (match.length !== 1) return line;
+      return '[Orca: prior request failed. Original error in journal status #' + match[0].sequence + '.]';
+    });
+  } catch {
+    return text;
+  } finally { db?.close(); }
+}
+
 function projectInbox(session, meter, state) {
   const nodes = session.surface.nodes;
   const start = state.through == null ? 0 : nodes.lastIndexOf(state.through) + 1;
-  const calls = state.calls ??= new Set();
+  const calls = state.calls ??= new Map();
+  const profile = process.env.APPDATA && resolve(process.env.APPDATA, 'Orca');
   for (const seq of nodes.slice(start)) {
     const event = session.eventAt(seq);
     if (event.type === 'assistant/message') {
-      for (const block of event.data.message.content) if (inboxCommand(block)) calls.add(block.id);
+      for (const block of event.data.message.content) {
+        const source = mailOrHistory(block);
+        if (source) calls.set(block.id, source);
+      }
     }
     if (event.type === 'tool/result' && state.binding && event.surfaceOp === 'append') {
       state.tools++;
       if (event.data.message.isError) state.errors++;
     }
-    const notice = event.type === 'user/message' && process.env.APPDATA
-      ? historicalNotice(event, session.id, resolve(process.env.APPDATA, 'Orca')) : undefined;
-    if (!notice && (event.type !== 'tool/result' || !calls.delete(event.data.message.toolCallId))) continue;
+    const notice = event.type === 'user/message' ? historicalNotice(event, session.id, profile) : undefined;
+    const callId = event.type === 'tool/result' && event.data.message.toolCallId;
+    const source = calls.get(callId);
+    if (!notice && !source) continue;
+    if (source) calls.delete(callId);
     const original = session.deriveEventMessage(event);
     if (!original) continue;
     const content = original.content.map(block => {
       if (block.type !== 'text') return block;
-      const text = notice ?? pendingMail(block.text);
+      const text = notice ?? (source === 'inbox' ? pendingMail(block.text)
+        : diagnosticHistory(block.text, source, event.time, session.id, profile));
       return text === block.text ? block : { ...block, text };
     });
     if (content.every((block, i) => block === original.content[i])) continue;
