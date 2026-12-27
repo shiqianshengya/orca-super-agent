@@ -19,7 +19,7 @@ const defaultHosts = new Set([
 export function allowedPushEndpoint(value, hosts = defaultHosts) {
   if (typeof value !== 'string' || value.length > 2048 || !URL.canParse(value)) return false
   const url = new URL(value)
-  return url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.hash &&
+  return url.protocol === 'https:' && !url.port && !url.username && !url.password && !value.includes('#') &&
     url.href === value && url.hostname.includes('.') && !url.hostname.startsWith('[') &&
     !isIP(url.hostname) && hosts.has(url.hostname)
 }

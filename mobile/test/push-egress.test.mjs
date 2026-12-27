@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { isIP } from 'node:net'
 import { allowedPushEndpoint, generateVapidKeys, lookupPushHost, sendWebPush } from '../notify.mjs'
 import { fixture } from './fixture.mjs'
+import { connectQueue } from '../queue.mjs'
 
 const host = 'push.example.invalid'
 const hosts = new Set([host])
@@ -27,7 +28,7 @@ test('push checks the computer policy at subscription and again before sending s
   const vapid = generateVapidKeys()
   for (const url of [123, 'not a URL', 'https://127.0.0.1/', 'https://[::1]/', 'https://localhost/',
     `http://${host}/`, `https://user@${host}/`, `https://${host}:8443/`, `https://${host}.invalid/`,
-    `https://${host}./`, `${endpoint}#fragment`, `https://other.example.invalid/`]) {
+    `https://${host}./`, `${endpoint}#fragment`, `${endpoint}#`, `https://other.example.invalid/`]) {
     const subscription = { endpoint: url, keys }
     assert.equal((await f.api({ op: 'push_subscribe', subscription }, token)).status, 403)
     assert.equal((await sendWebPush(subscription, {}, vapid, send, hosts)).status, 0)
@@ -37,6 +38,29 @@ test('push checks the computer policy at subscription and again before sending s
   assert.equal(allowedPushEndpoint('https://web.push.apple.com/sample'), true)
   assert.equal((await sendWebPush({ endpoint, keys }, {}, vapid, send, hosts)).status, 307)
   assert.deepEqual(calls, [endpoint])
+})
+
+test('push policy at storage and delivery ignores client host overrides and survives policy changes', async t => {
+  const f = await fixture(t, { pushIntervalMs: 0 })
+  const direct = await connectQueue(f.root, { pushHosts: hosts })
+  try {
+    const save = endpoint => direct.request({ op: 'push_subscribe', subscription: { endpoint, keys },
+      deviceId: 'fixture', origin: 'https://fixture.invalid', pushHosts: ['other.example.invalid'] })
+    for (const bad of ['https://other.example.invalid/test', 'https://127.0.0.1/test', `${endpoint}#`]) {
+      assert.throws(() => save(bad), /推送/)
+    }
+    assert.deepEqual(direct.pushSubscriptions(), [])
+    assert.equal(save(endpoint).ok, true)
+  } finally { direct.close() }
+  const changed = await connectQueue(f.root, { pushHosts: new Set() })
+  try {
+    const [sub] = changed.pushSubscriptions()
+    assert.equal(sub.endpoint, endpoint)
+    let sent = 0
+    const cancelled = await sendWebPush(sub, {}, generateVapidKeys(), () => { sent++ }, new Set())
+    assert.equal(cancelled.ok, false)
+    assert.equal(sent, 0)
+  } finally { changed.close() }
 })
 
 test('only filtered socket addresses reach the connector in both DNS callback modes', async () => {

@@ -23,7 +23,7 @@ powershell.exe -NoProfile -File distribution/build-trial-bundle.ps1 -VerifyPath 
 
 `-VerifyPath` 单独使用时检查归档内部一致性。`-CompareSource` 还比对本地文件清单、全部输入字节和四个离线依赖，脚本采用与打包时相同的 UTF-8 BOM 规则。构建 EXE 时自动执行源码比对。运行下载的 EXE 或脚本前，先用可信工具和独立渠道的摘要核对整个文件。源码比对的信任起点是本地检出的版本。
 
-解压后可在可信环境使用 `Verify-Release.ps1 -Root $dir -Bundle -TrustedManifestSHA256 $manifestDigest`。此处传入清单文件本身的摘要。安装器加载依赖和调度脚本前会先检查清单中的所有文件，安装后仅复查共享运行文件。
+解压到空目录后，从独立取得的可信源码运行 `Verify-Release.ps1 -Root $dir -Bundle -TrustedManifestSHA256 $manifestDigest`。此处传入经可信渠道确认的清单文件摘要。脚本核对读取的同一份清单字节，拒绝清单以外的文件和链接。返回的 `ManifestPinned` 表示是否已比对指定摘要。未提供独立摘要时只能检查内部一致性。安装后仅复查共享运行文件，本地配置与任务数据可留在安装目录。
 
 ## 从签名提交构建并在安装前验签
 

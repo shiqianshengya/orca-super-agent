@@ -336,7 +336,7 @@ test('provider rejection yields to a verified late report and ignores mismatched
 
 // Exercise both direct transports with the real helper and a local executable.
 // Count a write separately from read-only investigation or independent review.
-async function directResult(t, kind, patch, status = {}) {
+async function directResult(t, kind, patch, status = {}, exitCode = 0) {
   const queue = temporaryQueue(t);
   const db = queue.open();
   const { dataDir } = queue;
@@ -357,13 +357,14 @@ async function directResult(t, kind, patch, status = {}) {
     "const text = fs.readFileSync(0, 'utf8');",
     "if (text) fs.appendFileSync('writes.txt', 'x');",
     kind === 'direct-peer' ? 'process.stdout.write(text);' : "fs.writeFileSync('last-message.txt', text);",
+    'process.exitCode = ' + exitCode + ';',
   ].join('\n')];
   writeFileSync(join(runDir, 'request.json'), JSON.stringify({ binary: process.execPath, args, prompt: input,
     directory: runDir, timeout: 15000, time: Date.now() }));
   writeFileSync(join(runDir, 'writes.txt'), '');
   execFileSync(process.execPath, [fileURLToPath(new URL('./codex.mjs', import.meta.url)), '--run', runDir],
     { windowsHide: true, timeout: 20000 });
-  assert.equal(JSON.parse(readFileSync(join(runDir, 'result.json'))).code, 0);
+  assert.equal(JSON.parse(readFileSync(join(runDir, 'result.json'))).code, exitCode);
   const adapter = new Codex(settings);
   const observed = { ...await adapter.inspect(run), ...status };
   const phases = [];
@@ -398,6 +399,14 @@ async function directResult(t, kind, patch, status = {}) {
 }
 
 for (const kind of ['direct-codex', 'direct-peer']) {
+  test(kind + ' nonzero exit after producing output cannot replay or accept a partial report', async t => {
+    for (const patch of [{ outcome: 'success' }, { outcome: 'invalid', quota: false }]) {
+      const result = await directResult(t, kind, patch, {}, 19);
+      assert.deepEqual(result, { transport: 'exited', state: 'needs_input', after: 'needs_input',
+        reports: 0, attempt: undefined, invalid: 1, quota: false, reassign: [], phases: [], writes: 1 });
+    }
+  });
+
   test(kind + ' invalid successful exits never repeat side effects, canonical legacy attempts stay compatible', async t => {
     const cases = [{ outcome: undefined }, { outcome: 'invalid' }, { summary: '' }, { summary: '  ' },
       { attempt: '01' }, { question: {} }, { attempt: '1' }, { attempt: '1', outcome: 'succeeded' }];
@@ -714,16 +723,15 @@ test('concurrent cancellation observers claim one stop even when the first reply
     requests: 1, confirmed: 1, reports: 0, reassign: 0, launches: 0 });
 });
 
-// Both Node processes read the same snapshot before the first claim. Each stop
-// appends one line, so a duplicate call is visible even if SQLite dedupes it.
-async function raceStop(module, dir, id, lane) {
+// Both processes read the same snapshot before the first observer can commit.
+async function raceObserver(module, dir, id, lane, observation, settings = {}) {
   const { Store, Controller } = await import(module);
   const { appendFileSync, existsSync, writeFileSync } = await import('node:fs');
   const { setTimeout: delay } = await import('node:timers/promises');
   const db = new Store(dir);
   try {
     const task = db.get(id);
-    const controller = new Controller({}, db, {
+    const controller = new Controller(settings, db, {
       async inspect() {
         writeFileSync(dir + '/ready-' + lane, '1');
         const deadline = Date.now() + 10000;
@@ -731,7 +739,7 @@ async function raceStop(module, dir, id, lane) {
           if (Date.now() > deadline) throw Error('peer did not start');
           await delay(10);
         }
-        return { state: 'running', dispatchId: task.run.dispatchId };
+        return observation ?? { state: 'running', dispatchId: task.run.dispatchId };
       },
       async stop(run) {
         appendFileSync(dir + '/stops', run.dispatchId + '\n');
@@ -747,7 +755,7 @@ test('two Node processes with the same cancel snapshot issue one stop against th
   const { queue, db, run } = cancellation(t);
   const processes = [0, 1].map(lane => {
     const args = [new URL('./controller.mjs', import.meta.url).href, queue.dataDir, run.taskId, lane];
-    const script = `await (${raceStop.toString()})(...${JSON.stringify(args)})`;
+    const script = `await (${raceObserver.toString()})(...${JSON.stringify(args)})`;
     return promisify(execFile)(process.execPath, ['--no-warnings', '--input-type=module', '-e', script],
       { windowsHide: true, timeout: 20000 });
   });
@@ -908,5 +916,177 @@ test('a supervised bare message can only use a matching terminal failure, never 
     assert.equal(Boolean(observation.quota), status === 'failed' && match);
     if (status === 'dispatched') assert.equal(observation.state, 'unknown');
     if (observation.quota) assert.equal(observation.quotaSource, 'dispatch_failure');
+  }
+});
+
+test('provider vetoes and malformed progress cannot authorize a second write after reopen', async t => {
+  const report = { taskId: 'A-001', version: 1, attempt: 1, outcome: 'failed', summary: 'quota exceeded' };
+  const outcomes = [];
+  for (const patch of [{ invalidReport: true }, { report: { ...report, quota: 'false' } },
+    { report: { ...report, files: [42] } }, { report: { ...report, checks: {} } },
+    { report: { ...report, collaboration: { reason: 'after write' } } }, { providerRejected: true }]) {
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const { id } = db.create('Append once');
+    const run = { taskId: id, version: 1, attempt: 1, sessionId: 'original' };
+    const task = db.change(id, { state: 'running', phase: 'implement', run, runVersion: 1, attempt: 1,
+      workerId: 'first', worktreeId, worktreePath: queue.dataDir });
+    const effects = join(queue.dataDir, 'writes');
+    writeFileSync(effects, 'x');
+    const settings = { ...config, dataDir: queue.dataDir, maxParallel: 1, maxAttempts: 8,
+      workers: ['first', 'backup'].map(id => ({ id, agent: 'codex', family: id, roles: ['any'] })) };
+    const executor = {
+      inspect: async () => ({ state: 'idle', quota: true, report, ...patch }),
+      launch: async () => { appendFileSync(effects, 'x'); return { ...run, attempt: 2 }; },
+    };
+    await Promise.all([db, queue.open()].map(store => new Controller(settings, store, executor).observe(task)));
+    const reopened = queue.restart();
+    await runTick(settings, reopened, executor);
+    outcomes.push([reopened.get(id).state, reopened.history(id, 5, 'worker_report').length,
+      reopened.history(id, 5, 'worker_reassign').length, reopened.quotaPaused('first'), readFileSync(effects, 'utf8')]);
+  }
+  assert.deepEqual(outcomes, outcomes.map(() => ['needs_input', 1, 0, false, 'x']));
+});
+
+test('Orca must retain explicit no-replay evidence even when a second provider field signals quota', async t => {
+  for (const kind of ['chat', 'supervised']) for (const veto of [{ quota: false }, { data: { quota: false } },
+    { data: { retrySafe: false } }, { data: { executionStarted: true } }]) {
+    const run = { ...supervisedRun(), kind };
+    const error = { code: 'insufficient_quota', ...veto };
+    const adapter = new Orca(config, { execute: fakeCli(([, command, address]) => {
+      if (command === 'worker-show') return { dispatch: { id: run.dispatchId, status: 'failed',
+        lastFailure: { code: 'insufficient_quota' } }, worker: { dispatchId: run.dispatchId, orcaSessionId: run.sessionId } };
+      if (command === 'show') return { places: [{ state: 'idle' }] };
+      if (command === 'read') return { state: 'done', orcaSessionId: address, error,
+        entries: [{ kind: 'error', text: 'Codex hit its usage limit.' }] };
+      return {};
+    }) });
+    const result = await adapter.inspect(run);
+    assert.ok(!result.quota && !result.quotaStop && result.quotaUnconfirmed, JSON.stringify({ kind, veto, result }));
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const { id } = db.create('Retain first write');
+    const task = db.change(id, { state: 'running', phase: 'implement', run, runVersion: 1, attempt: 1, workerId: 'first' });
+    const settings = { workers: ['first', 'backup'].map(id => ({ id, family: id, roles: ['any'] })) };
+    await new Controller(settings, db, adapter).observe(task);
+    const reopened = queue.restart();
+    if (kind === 'supervised') {
+      assert.equal(reopened.get(id).state, 'report_pending');
+      assert.equal(reopened.get(id).workerReceipt.replayBlocked, true);
+      const pending = reopened.change(id, row => { row.workerReceipt.receivedAt = new Date(0).toISOString(); });
+      await new Controller(settings, reopened, limitedChat(run, 'Codex', null)).observe(pending);
+      assert.equal(reopened.history(id, 5, 'quota_stop_requested').length, 0);
+    }
+    assert.equal(reopened.get(id).state, 'needs_input');
+    assert.equal(reopened.quotaPaused('first'), false);
+    assert.equal(reopened.history(id, 10, 'worker_reassign').length, 0);
+  }
+});
+
+test('a stopped quota withdrawal cannot outrank a malformed receipt or current refusal', async () => {
+  const run = { ...supervisedRun(), quotaStop: { at: 1 } };
+  for (const [field, entry] of [
+    ['invalidReport', { kind: 'message', role: 'assistant', text: 'SUPER_AGENT_REPORT\n{"quota":false}' }],
+    ['providerRejected', { kind: 'error', text: 'user sensitive words detected: fixture' }],
+  ]) {
+    const result = await limitedChat(run, 'Codex', null, { stopped: true, entries: [entry] }).inspect(run);
+    assert.equal(result[field], true, JSON.stringify(result));
+    assert.ok(!result.quota && !result.quotaStopped);
+  }
+});
+
+test('a report that arrives during worker-stop is read before quota reassignment', async t => {
+  const queue = temporaryQueue(t);
+  const db = queue.open();
+  const { id } = db.create('Keep work that finished during stop');
+  const run = supervisedRun();
+  const settings = { ...config, workers: ['first', 'backup'].map(id => ({ id, family: id, roles: ['any'] })) };
+  const task = db.change(id, { state: 'running', phase: 'implement', run, runVersion: 1, attempt: 1, workerId: 'first' });
+  const report = { taskId: id, version: 1, attempt: 1, outcome: 'success', summary: 'saved' };
+  const options = { stop() {
+    options.stopped = true;
+    options.entries = [{ kind: 'message', role: 'assistant', text: 'SUPER_AGENT_REPORT\n' + JSON.stringify(report) }];
+    return { dispatchId: run.dispatchId, state: 'stopped', processAction: 'closed_agent_terminal' };
+  } };
+  const adapter = limitedChat(run, 'Codex', null, options);
+  await new Controller(settings, db, adapter).observe(task);
+  const reopened = queue.restart();
+  assert.equal(reopened.get(id).evidence.summary, report.summary);
+  assert.equal(reopened.history(id, 5, 'quota_stop_requested').length, 1);
+  assert.equal(reopened.history(id, 5, 'worker_report').length, 1);
+  assert.equal(reopened.history(id, 5, 'worker_reassign').length, 0);
+});
+
+test('late quota does not revive a rejected attempt and a clean late report still recovers once', async t => {
+  for (const conflict of [true, false]) {
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const run = supervisedRun();
+    const { id } = db.create('Preserve completed changes');
+    const settings = { workers: [], maxParallel: 1 };
+    const task = db.change(id, { state: 'needs_input', phase: 'implement', workerId: 'first', runVersion: 1, attempt: 1,
+      workerReceipt: { attempt: 1, version: 1, unconfirmed: true, providerRejected: true },
+      lateReport: { run, until: Date.now() + 60000, checkAfter: 0 } });
+    const quota = { state: 'idle', quota: true, quotaStop: true, sessionId: run.sessionId, dispatchId: run.dispatchId };
+    const recover = (store, observed, snapshot) =>
+      new Controller(settings, store, { inspect: async () => observed }).recoverLateReport(snapshot);
+    await recover(db, quota, task);
+    const reopened = queue.restart();
+    const late = reopened.get(id);
+    assert.equal(late.state, 'needs_input');
+    assert.equal(late.lateReport.run.dispatchId, run.dispatchId);
+    const report = { taskId: id, version: 1, attempt: 1, outcome: 'success', files: ['saved.txt'], summary: 'done', quota: false };
+    const observed = { state: 'idle', report, ...(conflict && quota) };
+    await recover(reopened, { ...observed, sessionId: 'wrong' }, late);
+    assert.equal(reopened.history(id, 5, 'worker_report').length, 0);
+    await Promise.all([reopened, queue.open()].map(store => recover(store, observed, late)));
+    const after = queue.restart();
+    assert.equal(after.get(id).state, conflict ? 'needs_input' : 'queued');
+    assert.equal(Boolean(after.get(id).evidence.quotaUnconfirmed), conflict);
+    assert.equal(after.history(id, 5, 'worker_report').length, 1);
+    assert.equal(after.history(id, 5, 'worker_reassign').length, 0);
+    assert.equal(after.quotaPaused('first'), false);
+  }
+});
+
+test('cross-process quota observers retain one implementation write through a real database reopen', async t => {
+  for (const mode of ['veto', 'malformed', 'safe']) {
+    const queue = temporaryQueue(t);
+    const db = queue.open();
+    const { id } = db.create('Append once');
+    const run = { taskId: id, version: 1, attempt: 1, sessionId: 'original', workerId: 'first' };
+    const task = db.change(id, { state: 'running', phase: 'implement', run, runVersion: 1, attempt: 1,
+      workerId: 'first', worktreeId, worktreePath: queue.dataDir });
+    const settings = { ...config, dataDir: queue.dataDir, maxParallel: 1, maxAttempts: 8,
+      workers: ['first', 'backup'].map(id => ({ id, agent: 'codex', family: id, roles: ['any'] })) };
+    const effects = join(queue.dataDir, 'writes');
+    const safe = mode === 'safe';
+    writeFileSync(effects, safe ? '' : 'x');
+    const report = { ...run, outcome: mode === 'malformed' ? 'bad' : 'failed', summary: 'quota exceeded',
+      ...(!safe && { quota: false }) };
+    const result = { state: 'idle', quota: true, report };
+    const processes = [0, 1].map(lane => {
+      const args = [new URL('./controller.mjs', import.meta.url).href, queue.dataDir, id, lane, result, settings];
+      return promisify(execFile)(process.execPath, ['--no-warnings', '--input-type=module', '-e',
+        `await (${raceObserver.toString()})(...${JSON.stringify(args)})`], { windowsHide: true, timeout: 20000 });
+    });
+    for (const p of await Promise.allSettled(processes)) if (p.status === 'rejected') throw p.reason;
+    const executor = { inspect: async () => ({ state: 'running' }), launch: async ({ worker, attempt }) => {
+      appendFileSync(effects, 'x');
+      return { ...run, workerId: worker.id, attempt, sessionId: 'replacement', worktreeId };
+    } };
+    for (let i = 0; i < 2; i++) {
+      const reopened = queue.restart();
+      await runTick(settings, reopened, executor);
+      const current = reopened.get(id);
+      assert.equal(current.state, safe ? 'running' : 'needs_input');
+      assert.equal(current.attempt, safe ? 2 : 1);
+      assert.deepEqual(current.acceptance, task.acceptance);
+      assert.equal(current.worktreePath, task.worktreePath);
+      assert.equal(reopened.history(id, 5, 'worker_report').length, Number(mode !== 'malformed'));
+      assert.equal(reopened.history(id, 5, 'worker_reassign').length, Number(safe));
+      assert.equal(reopened.quotaPaused('first'), safe);
+      assert.equal(readFileSync(effects, 'utf8'), 'x');
+    }
   }
 });

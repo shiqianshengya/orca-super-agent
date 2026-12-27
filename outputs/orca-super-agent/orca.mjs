@@ -14,6 +14,15 @@ function quotaFromError(error) {
   return [error, error?.kind, error?.code, error?.message].some(isQuotaError);
 }
 
+function vetoesReplay(error) {
+  return error?.quota === false || error?.data?.quota === false ||
+    error?.data?.retrySafe === false || error?.data?.executionStarted === true;
+}
+
+function refused(error) {
+  return isProviderRejection(error?.message ?? error);
+}
+
 // A legacy summary can also be an error from the product under test. Only the
 // control plane can corroborate it. Launch retry safety alone says nothing
 // about actions already taken by a worker.
@@ -21,8 +30,7 @@ function retryableProviderLimit(run, error) {
   const data = error?.data;
   if (!['insufficient_quota', 'RESOURCE_EXHAUSTED', 'usageLimitReached'].includes(error?.code) ||
       data?.retrySafe !== true || data.executionStarted !== false ||
-      error.quota === false || data.quota === false ||
-      isProviderRejection(error.message)) return false;
+      vetoesReplay(error) || refused(error)) return false;
   const key = run.dispatchId ? 'dispatchId' : 'operationId';
   return typeof run[key] === 'string' && run[key].trim() !== '' && data[key] === run[key] &&
     (data.operationId === undefined || data.operationId === run.operationId) &&
@@ -188,9 +196,11 @@ export class Orca {
         const didNotStart = code === 'ENOENT' || code === 'EACCES' || code === 'EPERM';
         const bindingRejected = args[0] === 'orchestration' && args[1] === 'worker-start'
           && response?.ok === false && (staleCoordinatorErrors.has(code) || coordinatorRefusal.test(error?.message ?? ''));
+        const replayDenied = refused(error) || error?.data?.executionStarted === true ||
+          error?.data?.retrySafe === false || (quotaFromError(error) && vetoesReplay(error));
         reject(fault(code, error?.message || `Orca CLI 无法完成 ${args.slice(0, 2).join(' ')}（${code}）。`, {
           uncertain: mutation && !didNotStart && !bindingRejected && !safeLaunchRefusals.has(code),
-          bindingRejected,
+          bindingRejected, replayDenied,
           operationId: error?.data?.operationId,
           requestId: error?.data?.orchestrationRequestId,
           retrySafe: error?.data?.retrySafe === true,
@@ -233,7 +243,7 @@ export class Orca {
     try { return await this.#request(args, options); }
     catch (error) {
       const requestId = error[requestIdField];
-      if (!requestId || !error[condition]) throw error;
+      if (error.replayDenied || !requestId || !error[condition]) throw error;
       try { return await this.#request([...args, retryFlag, requestId], options); }
       catch (replayError) {
         replayError.uncertain = true;
@@ -576,18 +586,29 @@ export class Orca {
     const succeeded = ['completed', 'succeeded'].includes(dispatchStatus) ||
       projection?.outcome === 'succeeded' || worker?.state === 'succeeded';
     const orcaTaskId = dispatch?.taskId ?? projection?.taskId ?? run.orcaTaskId;
-    // The native timer can restart a failed chat even though agent read reports done.
-    if (!report && !succeeded && run.quotaStop && worker?.dispatchId === dispatchId && worker.state === 'stopped' &&
-        worker.stage === 'process_stopped' && !worker.lastError && !worker.helperStopError) {
-      return { state: 'exited', quota: true, quotaStopped: true, dispatchId, sessionId, retryAt: run.quotaStop.retryAt };
-    }
-    if (!report && !succeeded && direct?.providerRejected) {
-      return { ...direct, dispatchId, usage: dispatch?.usage ?? worker?.usage };
+    const failures = [worker?.lastError, dispatch?.lastFailure];
+    const rejected = direct?.providerRejected || failures.some(refused);
+    if (!report && !succeeded && rejected) {
+      return { state: stopped ? 'exited' : 'idle', sessionId, providerRejected: true, dispatchId,
+        usage: dispatch?.usage ?? worker?.usage };
     }
     // The transcript fallback must not discard a malformed receipt observed on either path.
     if (!report && !succeeded && (direct?.invalidReport || hasReportMarker(lastAssistantReply(entries)?.text))) {
       if (!settled && !stopped) return { state: 'unknown', sessionId, detail: '等待原派工结束并核对报告。' };
       return { state: stopped ? 'exited' : 'idle', sessionId, dispatchId, invalidReport: true };
+    }
+    // A stop receipt proves process state only. It cannot override newer evidence.
+    const stopConfirmed = worker?.state === 'stopped' && worker.stage === 'process_stopped' && !worker.lastError &&
+      !worker.helperStopError && !worker.helpers?.some(helper => ['unconfirmed', 'starting'].includes(helper.outcome));
+    const stoppedForQuota = !report && !succeeded && run.quotaStop && worker?.dispatchId === dispatchId && stopConfirmed;
+    const providerLimit = direct?.quota || failures.some(quotaFromError) || quotaFromTranscript(entries);
+    const quotaCandidate = report ? report.quota : providerLimit || stoppedForQuota;
+    if (direct?.quotaUnconfirmed || (quotaCandidate && (rejected || direct?.replayDenied || failures.some(vetoesReplay)))) {
+      if (!settled && !stopped) return { state: 'unknown', sessionId, detail: '正在核对原派工的额度及执行状态。' };
+      return { state: stopped ? 'exited' : 'idle', sessionId, dispatchId, report, quotaUnconfirmed: true };
+    }
+    if (stoppedForQuota) {
+      return { state: 'exited', quota: true, quotaStopped: true, dispatchId, sessionId, retryAt: run.quotaStop.retryAt };
     }
     const bare = report ? isStandaloneQuota(report.summary)
       : direct?.quotaSource || (!direct?.quota && isStandaloneQuota(direct?.detail));
@@ -600,8 +621,7 @@ export class Orca {
         report, detail: direct?.detail, usage: dispatch?.usage ?? worker?.usage,
         ...(safe && { quota: true, quotaSource: 'dispatch_failure' }) };
     }
-    const quota = !report && !succeeded && (direct?.quota || quotaFromError(worker?.lastError) ||
-      quotaFromError(dispatch?.lastFailure) || quotaFromTranscript(entries));
+    const quota = !report && !succeeded && providerLimit;
     if (quota && !settled && !stopped) {
       if (!direct?.quota || !direct.sessionId || direct.state !== 'idle') {
         return { state: 'unknown', sessionId, detail: '正在核对当前会话的额度状态。' };
@@ -610,8 +630,6 @@ export class Orca {
       return { state: 'idle', quota: true, quotaStop: true, dispatchId, sessionId,
         retryAt: notice?.retryAt, usage: dispatch?.usage ?? worker?.usage };
     }
-    const stopConfirmed = worker?.state === 'stopped' && worker.stage === 'process_stopped' && !worker.lastError &&
-      !worker.helperStopError && !worker.helpers?.some(helper => ['unconfirmed', 'starting'].includes(helper.outcome));
     const state = stopped ? 'exited' : 'idle';
     if (!report && succeeded) {
       const receipt = await this.#dispatchMail(run, orcaTaskId).catch(() => null);
@@ -738,6 +756,22 @@ export class Orca {
       }
       const report = read && (settled || read.state === 'done') ? matchingReport(read.entries, run) : undefined;
       const last = Array.isArray(read?.entries) && read.entries.at(-1);
+      const status = last && !last.shortened && (last.kind === 'error' || last.kind === 'status' || last.role === 'system');
+      const failures = [read?.error, ...(status ? [last, last.failure] : [])];
+      const rejected = failures.some(refused) || (status && isProviderRejection(last.text));
+      const quota = (run.kind !== 'chat' || !run.dispatchId || sessionAddress(read?.orcaSessionId) === address) &&
+        (quotaFromError(read?.error) || quotaFromTranscript(read?.entries));
+      const ended = settled || read?.state === 'done' ||
+        (read?.state == null && run.kind === 'chat' && (run.dispatchId || places?.length) &&
+          sessionAddress(read?.orcaSessionId) === address);
+      if (ended && !report && rejected) return { state: 'idle', sessionId: address, providerRejected: true };
+      if (ended && !report && hasReportMarker(lastAssistantReply(read?.entries)?.text)) {
+        return { state: 'idle', sessionId: address, invalidReport: true };
+      }
+      const replayDenied = failures.some(vetoesReplay);
+      if (ended && (report ? report.quota : quota) && (rejected || replayDenied)) {
+        return { state: 'idle', sessionId: address, report, quotaUnconfirmed: true };
+      }
       const bare = isStandaloneQuota(report?.summary) || (!report && last?.role === 'assistant' &&
         !last.shortened && isStandaloneQuota(last.text));
       if (bare && report?.quota !== false && (settled || read?.state === 'done') && read?.orcaSessionId && run.sessionId &&
@@ -746,27 +780,15 @@ export class Orca {
           ...(!report && { detail: last.text }) };
       }
       if (report) return { state: 'idle', report, sessionId: address };
-      // The gateway echoes the rejected term, which may itself look like a quota error.
-      if (run.kind === 'chat' && sessionAddress(read?.orcaSessionId) === address &&
-          (read.state === 'done' || (read.state == null && (settled || run.dispatchId || places?.length))) &&
-          last?.kind === 'error' && !last.shortened && isProviderRejection(last.text)) {
-        return { state: 'idle', sessionId: address, providerRejected: true };
-      }
       if (settled || read?.state === 'done') {
-        // A rejected envelope must not fall through to a no-report retry.
-        if (hasReportMarker(lastAssistantReply(read?.entries)?.text)) {
-          return { state: 'idle', sessionId: address, invalidReport: true };
-        }
         if (last?.role === 'assistant' && !last.shortened && isStandaloneQuota(last.text) &&
-            (!quotaFromError(read?.error) || read.error.quota === false || read.error.data?.quota === false ||
+            (!quotaFromError(read?.error) || vetoesReplay(read.error) ||
               read.error.data?.retrySafe !== undefined || read.error.data?.executionStarted !== undefined ||
-              isProviderRejection(read.error.message))) {
+              refused(read.error))) {
           return { state: 'idle', sessionId: address, detail: last.text };
         }
       }
-      const quota = (run.kind !== 'chat' || !run.dispatchId || sessionAddress(read?.orcaSessionId) === address) &&
-        (quotaFromError(read?.error) || quotaFromTranscript(read?.entries));
-      if (settled) return { state: 'idle', quota, sessionId: address };
+      if (settled) return { state: 'idle', quota, sessionId: address, ...(replayDenied && { replayDenied }) };
       if (run.kind === 'terminal') {
         terminal ??= await this.#terminal({ ...run, sessionId: address }).catch(() => null);
         if (terminal) {
@@ -810,7 +832,7 @@ export class Orca {
       if (run.kind === 'supervised') {
         if (quotaSession) {
           const latest = await this.inspect({ ...run, kind: 'chat', sessionId: quotaSession });
-          if (latest.state !== 'idle' || !latest.quota || latest.sessionId !== quotaSession) {
+          if (latest.state !== 'idle' || !latest.quota || latest.report || latest.sessionId !== quotaSession) {
             return { confirmed: false, changed: true };
           }
         }

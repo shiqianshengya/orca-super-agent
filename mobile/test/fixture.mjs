@@ -35,8 +35,9 @@ export async function fixture(t, gatewayOptions = {}, approvalGuard){
   })
   worker.start()
   let now=Date.now()
-  const queue=await connectQueue(root)
-  const service=await gateway(queue,{localOnly:true,pushHosts:new Set(['push.example.invalid']),clock:()=>now,...gatewayOptions})
+  const pushHosts=gatewayOptions.pushHosts ?? new Set(['push.example.invalid'])
+  const queue=await connectQueue(root,{pushHosts})
+  const service=await gateway(queue,{localOnly:true,pushHosts,clock:()=>now,...gatewayOptions})
   t.after(()=>{service.close();worker.close();store.close();rmSync(root,{recursive:true,force:true})})
   const post=async (origin,body,cookie='',extra={})=>{
     const r=await fetch(origin+'/api',{method:'POST',headers:{'content-type':'application/json','x-orca-client':'mobile-2',origin,cookie,...extra},body:JSON.stringify(body)})

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve, basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash, randomBytes } from 'node:crypto'
-import { generateVapidKeys, sanitizeAuditEntry } from './notify.mjs'
+import { allowedPushEndpoint, generateVapidKeys, sanitizeAuditEntry } from './notify.mjs'
 
 export class Problem extends Error {
   constructor(message, status = 409) { super(message); this.status = status }
@@ -31,7 +31,7 @@ function brief(row) {
 }
 
 // Always import the engine that owns the desktop queue. Never instantiate a second controller.
-export async function connectQueue(root) {
+export async function connectQueue(root, { pushHosts } = {}) {
   root = resolve(root)
   const configPath = join(root,'project.json')
   const engine = join(root,'orca-super-agent')
@@ -227,7 +227,7 @@ export async function connectQueue(root) {
   }
   function savePushSubscription(q) {
     const sub = q.subscription
-    requireThat(sub && typeof sub.endpoint === 'string' && /^https:\/\//i.test(sub.endpoint) && sub.endpoint.length <= 2048, '推送订阅地址无效。')
+    requireThat(allowedPushEndpoint(sub?.endpoint, pushHosts), '推送订阅地址未获电脑授权。')
     requireThat(sub.keys && typeof sub.keys.p256dh === 'string' && typeof sub.keys.auth === 'string', '推送密钥无效。')
     requireThat(Buffer.from(sub.keys.p256dh, 'base64url').length === 65 && Buffer.from(sub.keys.auth, 'base64url').length === 16, '推送密钥长度无效。')
     store.db.prepare(`

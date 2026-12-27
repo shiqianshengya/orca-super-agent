@@ -131,6 +131,28 @@ test('launch replays only the original recoverable mutation and retains its corr
   assert.equal(existsSync(spec), false);
 });
 
+test('a launch refusal or explicit veto wins over a recoverable quota request ID', async () => {
+  for (const supervised of [false, true]) for (const [message, fields] of [
+    ['user sensitive words detected: quota exceeded', {}],
+    ['quota exceeded', { executionStarted: true }], ['quota exceeded', { retrySafe: false }],
+    ['quota exceeded', { quota: false }],
+  ]) {
+    const task = { id: 'A-001', version: 1, worktreeId: `fixture::${config.projectPath}` };
+    let calls = 0;
+    const adapter = new Orca(supervised ? config : { projectPath: config.projectPath, repoId: config.repoId }, {
+      execute: fakeCli(args => {
+        if (args[0] === 'repo') return { repo: { id: 'fixture', path: config.projectPath } };
+        calls++;
+        return remoteError('insufficient_quota', message, { retrySafe: true, operationId: 'op',
+          orchestrationRequestId: 'req', ...fields });
+      }),
+    });
+    await assert.rejects(adapter.launch({ task, worker: { id: 'test', agent: 'dsh' }, attempt: 1, prompt: 'fixture' }),
+      { message, replayDenied: true });
+    assert.equal(calls, 1);
+  }
+});
+
 test('parallel dispatches share one live repository lookup and the next batch validates it again', async () => {
   let registeredPath = config.projectPath;
   const calls = [];

@@ -76,6 +76,12 @@ test('bundle verification checks helpers before sourcing and can require an inde
     };
     save();
     assert.equal(verify(), 0);
+    for (const name of ['unlisted.mjs', 'vendor/unlisted.ps1']) {
+      writeFileSync(join(root, name), 'unlisted');
+      assert.notEqual(verify(), 0, name);
+      rmSync(join(root, name));
+    }
+    assert.equal(verify(), 0);
     const helper = 'bootstrap-deps.ps1';
     const changed = readFileSync(join(root, helper), 'utf8') + "\r\nSet-Content -LiteralPath loaded.txt -Value loaded\r\n";
     writeFileSync(join(root, helper), changed);
