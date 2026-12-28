@@ -1,0 +1,13 @@
+// Capture native stdout/stderr bytes, not a decoded PowerShell redirection. No real services.
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,openSync,closeSync} from 'node:fs';
+import {resolve,join} from 'node:path';import {execFileSync,spawnSync} from 'node:child_process';import {createHash} from 'node:crypto';import assert from 'node:assert/strict';
+const root=resolve(import.meta.dirname,'../..'),ev=mkdtempSync(join(root,'work','raw-lab-'+process.versions.node+'-')),tmp=join(ev,'tmp');mkdirSync(tmp);const env={...process.env,HOME:tmp,USERPROFILE:tmp,TEMP:tmp,TMP:tmp,APPDATA:tmp,LOCALAPPDATA:tmp,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'NUL',GIT_TERMINAL_PROMPT:'0',ORCA_BACKGROUND_LAUNCH:'1',CI:'true',NPM_CONFIG_OFFLINE:'true'};for(const k in env)if(/TOKEN|_API_|PASSWORD|SECRET|^GH_|^ORCA_(?!BACKGROUND)|^DSH_|^CODEX_|PROXY/i.test(k))delete env[k];const git=(...args)=>execFileSync('git',args,{cwd:root,env,encoding:'utf8'}).trim(),hash=b=>createHash('sha256').update(b).digest('hex');
+const archive=sha=>{const dir=join(ev,sha);mkdirSync(dir);const file=join(dir,'src.tar');git('archive','-o',file,sha,'outputs/orca-super-agent','review/s2','distribution/configure-continuity.mjs');execFileSync('tar.exe',['-xf',file,'-C',dir],{env});mkdirSync(join(dir,'work'));return dir};
+console.log('Evidence',ev);const refs=process.argv.slice(2);assert(refs.length);const orig=git('rev-parse','73d22c7'),original=join(ev,'original');mkdirSync(original);const file=join(original,'orig.tar');git('archive','-o',file,orig,'outputs/orca-super-agent');execFileSync('tar.exe',['-xf',file,'-C',original],{env});
+const results=[];for(const sha of new Set(refs.map(ref=>git('rev-parse',ref)))){
+ const cwd=archive(sha);
+ for(const variant of ['before','after'])for(const test of ['lab','repository']){
+ const arg=['--no-warnings',join(cwd,'review/s2/'+test+'.mjs'),'--'+variant];const prefix=join(cwd,variant+'-'+test);const outs=openSync(prefix+'.jsonl','w'),errs=openSync(prefix+'.stderr','w');let result;try{result=spawnSync(process.execPath,arg,{cwd,env:{...env,S2_EXPORT:original},stdio:['ignore',outs,errs],timeout:150000})}finally{closeSync(outs);closeSync(errs)}
+ const raw=readFileSync(prefix+'.jsonl');const str=new TextDecoder('utf-8',{fatal:true}).decode(raw);const rows=str.trimEnd().split(/\r?\n/).map(x=>JSON.parse(x));assert.equal(result.status,0,readFileSync(prefix+'.stderr','utf8'));if(test==='lab')assert.equal(rows.at(-1).passed,21);else assert.equal(rows.length,4);
+ results.push({sha,node:process.version,arg,variant,test,rawSHA256:hash(raw),bytes:raw.length,rows:rows.length,exit:result.status});writeFileSync(join(ev,'commands.json'),JSON.stringify(results,null,2));console.log('OK',sha.slice(0,8),variant,test,rows.length);
+ }}

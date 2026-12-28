@@ -109,7 +109,7 @@ export class Codex {
     };
   }
 
-  async workspaceFor(task) {
+  async workspaceFor(task, issue = send => send()) {
     const project = await this.projectRoot();
     const workspaces = join(this.data, 'workspaces');
     const directory = task.workspaceFrom ? task.worktreePath : join(workspaces, key(task.id));
@@ -132,23 +132,23 @@ export class Codex {
     const base = await git(['rev-parse', '--verify', 'HEAD^{commit}'], project);
     if (task.baseCommit && task.baseCommit !== base) throw new Error('Project HEAD changed after task submission');
     if (existsSync(directory)) throw new Error('Previous checkout preparation is incomplete, inspect the task directory before retrying');
-    mkdirSync(workspaces, { recursive: true });
+    issue(() => mkdirSync(workspaces, { recursive: true }));
     // A local bundle pins committed Git data without retaining shared objects
     // or invoking the source repository's upload-pack shell on Windows.
     const bundle = join(workspaces, randomUUID() + '.bundle');
     try {
-      await git(['bundle', 'create', bundle, 'HEAD'], project, 120_000);
-      await git(['clone', '--no-checkout', '--', bundle, directory], project, 120_000);
+      await issue(() => git(['bundle', 'create', bundle, 'HEAD'], project, 120_000));
+      await issue(() => git(['clone', '--no-checkout', '--', bundle, directory], project, 120_000));
     } finally {
       if (existsSync(bundle)) unlinkSync(bundle);
     }
-    await git(['checkout', '--detach', base, '--'], directory, 120_000);
-    await git(['remote', 'remove', 'origin'], directory);
-    writeJson(ready, { project: this.project, taskId: task.id, base });
+    await issue(() => git(['checkout', '--detach', base, '--'], directory, 120_000));
+    await issue(() => git(['remote', 'remove', 'origin'], directory));
+    issue(() => writeJson(ready, { project: this.project, taskId: task.id, base }));
     return { directory, base };
   }
 
-  async launch({ task, worker, attempt, prompt }) {
+  async launch({ task, worker, attempt, prompt, issue = send => send() }) {
     if (!this.peer && worker.agent !== 'codex') throw new Error('Direct Codex mode only supports the codex executor');
     if (worker.effort && !/^[a-z][a-z0-9_-]*$/i.test(worker.effort)) {
       throw new Error('Invalid Codex effort setting');
@@ -158,7 +158,7 @@ export class Codex {
     const previous = await this.recover(identity);
     if (previous) return previous;
 
-    const { directory, base } = await this.workspaceFor(task).catch((error) => {
+    const { directory, base } = await this.workspaceFor(task,issue).catch((error) => {
       error.uncertain = false;
       throw error;
     });
@@ -167,9 +167,11 @@ export class Codex {
       runDir, path: directory, worktreePath: directory, worktreeId: directory, baseCommit: base,
       sessionId: 'direct-codex:' + basename(runDir),
     };
-    mkdirSync(join(this.data, 'runs'), { recursive: true });
     try {
-      mkdirSync(runDir);
+      issue(() => {
+        mkdirSync(join(this.data, 'runs'), { recursive: true });
+        mkdirSync(runDir);
+      });
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const matched = await this.recover(identity);
@@ -183,11 +185,13 @@ export class Codex {
       worker: worker.id, readOnly: Boolean(task.readOnly || task.phase !== 'implement'),
       acceptance: task.acceptance ?? [], prompt,
     }) : prompt;
-    writeJson(join(runDir, 'request.json'), {
-      receipt, binary: this.binary, args, prompt: input, directory, timeout: this.timeout, time: Date.now(),
-    });
-    const child = spawn(process.execPath, [moduleFile, '--run', runDir], {
-      stdio: 'ignore', detached: true, windowsHide: true,
+    const child = issue(() => {
+      writeJson(join(runDir, 'request.json'), {
+        receipt, binary: this.binary, args, prompt: input, directory, timeout: this.timeout, time: Date.now(),
+      });
+      return spawn(process.execPath, [moduleFile, '--run', runDir], {
+        stdio: 'ignore', detached: true, windowsHide: true,
+      });
     });
     await new Promise((resolveSpawn, rejectSpawn) => {
       child.once('spawn', resolveSpawn);
@@ -221,6 +225,11 @@ export class Codex {
         this.ownedRun(receipt) !== runDir) {
       throw new Error('Persisted Codex launch receipt could not be matched to this task');
     }
+    // request.json is the durable intent, never proof a child executed. Legacy completed
+    // runs may have a final marker without a receiver-start journal.
+    const started=readJson(join(runDir,'worker-started.json')),finished=readJson(join(runDir,'result.json'));
+    if(started?.receiptHash!==receiptHash(request)&&!finished)return null;
+    if(finished?.receiptHash&&finished.receiptHash!==receiptHash(request))return null;
     return receipt;
   }
 
@@ -259,14 +268,14 @@ export class Codex {
       detail: 'Direct Codex exec cannot steer a live turn. Apply the new version after the turn ends.' };
   }
 
-  async stop(run) {
+  async stop(run, {issue = send => send()} = {}) {
     const runDir = this.ownedRun(run);
     const finished = readJson(join(runDir, 'result.json'));
     if (finished?.status === 'cancelled-before-start' || finished?.status === 'finished') {
       return { stopped: true, confirmed: true, detail: 'The direct Codex turn is no longer executing.' };
     }
     if (finished) return { stopped: false, confirmed: false, detail: finished.detail };
-    writeFileSync(join(runDir, 'cancel'), '', { flag: 'a' });
+    issue(() => writeFileSync(join(runDir, 'cancel'), '', { flag: 'a' }));
     return { stopped: false, confirmed: false,
       detail: 'Cancellation requested. The process tree is unverified until the helper confirms its state.' };
   }
@@ -281,12 +290,16 @@ export class Codex {
   }
 }
 
+const receiptHash=request=>createHash('sha256').update(JSON.stringify([request.receipt??null,request.binary,request.args,request.directory,request.prompt,request.time,request.timeout])).digest('hex');
 async function runHelper(runDir) {
   const request = readJson(join(runDir, 'request.json'));
   const result = join(runDir, 'result.json');
   if (!request) throw new Error('Missing launch request');
-  const finish = value => writeJson(result, { ...value, time: Date.now() });
-  writeJson(join(runDir, 'started.json'), { time: Date.now() });
+  const identity=receiptHash(request);
+  if(existsSync(result)||existsSync(join(runDir,'started.json')))return; // including legacy unconfirmed starts
+  try{writeFileSync(join(runDir,'started.json'),JSON.stringify({receiptHash:identity,time:Date.now()}),{flag:'wx',flush:true})}
+  catch(error){if(error?.code==='EEXIST')return;throw error}
+  const finish=value=>writeJson(result,{...value,receiptHash:identity,time:Date.now()});
   const cancel = join(runDir, 'cancel');
   if (existsSync(cancel)) return finish({ status: 'cancelled-before-start', detail: 'Cancelled before Codex started.' });
 
@@ -299,6 +312,7 @@ async function runHelper(runDir) {
   } finally {
     logs.forEach(closeSync);
   }
+  worker.once('spawn',()=>writeJson(join(runDir,'worker-started.json'),{receiptHash:identity,time:Date.now()}));
   worker.stdin.on('error', () => {});
   worker.stdin.end(request.prompt);
   let termination;

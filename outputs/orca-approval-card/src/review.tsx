@@ -9,6 +9,7 @@ type Item = {
   question?: { id: string; text: string };
   workerReceipt?: { reportPath?: string; summary?: string };
   card?: { id: string; status: string; kind: string; target: string; source?: string;
+    authorityStatus?: string; executionStatus?: string; canApprove?: boolean; canExecute?: boolean; reason?: string;
     expected?: string; method?: string; description?: string; confirmTarget?: boolean; backup?: string; expiresAt?: number };
 };
 type Tab = 'approvals' | 'reviews' | 'blocked';
@@ -221,10 +222,11 @@ function TaskCard({ item, section, accepted = false }: { item: Item; section: Ta
               <Input label="再次输入完整操作目标" value={read(confirmation).id === card.id ? read(confirmation).text : ''}
                 onChange={(text) => set(confirmation,{id:card.id,text})} />
             </Stack> : null}
+            {card.reason ? <Text size="sm">{card.reason}</Text> : null}
             {card.status === 'pending' ? <Row gap="sm" wrap>
-              {action(manual ? '批准操作' : merging ? '批准合并' : '批准创建', 'solid', () => act('decide', { id: card.id, decision: 'approve', confirmation:read(confirmation).id === card.id ? read(confirmation).text : '' }, manual ? '已记录批准，请负责人执行。' : '已批准，后台将执行一次。'))}
+              {card.canApprove === false ? null : action(manual ? '批准操作' : merging ? '批准合并' : '批准创建', 'solid', () => act('decide', { id: card.id, decision: 'approve', confirmation:read(confirmation).id === card.id ? read(confirmation).text : '' }, manual ? '已记录批准，请负责人执行。' : '已批准，后台将执行一次。'))}
               {action('拒绝', 'ghost', () => act('decide', { id: card.id, decision: 'reject' }, '已拒绝该操作。'))}
-            </Row> : <Badge tone="accent">后台执行中</Badge>}
+            </Row> : <Badge tone="accent">{card.canExecute === false ? '已登记原决定，执行受限' : '批准已登记，等待执行'}</Badge>}
           </Stack>
         ) : null}
         {section === 'reviews' ? <Row wrap gap="sm">

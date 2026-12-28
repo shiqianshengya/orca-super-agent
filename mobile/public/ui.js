@@ -101,7 +101,10 @@ function detailView(t){
   else if(!['completed','cancel_pending','cancelled'].includes(t.state))controls.push(button('pause',icon('pause')+'暂停派工'))
   if(t.state==='needs_input'&&!t.total)controls.unshift(button(t.question?'answer':'supplement',t.question?'回答问题':'补充要求','primary'))
   if(t.reviewable)controls.push(button('review',icon('check')+'通过验收','primary'),button('rework',t.total?'指定返工':'要求返工'),t.total?button('all','全部返工','danger'):'')
-  if(c?.status==='pending')controls.unshift(button('approve','批准执行','primary'),button('reject','拒绝','danger'))
+  if(c?.status==='pending'){
+    controls.unshift(button('reject','拒绝','danger'))
+    if(c.canApprove!==false)controls.unshift(button('approve','批准执行','primary'))
+  }
   const info=field('执行者',t.worker)+field('模型',[t.model,t.effort].filter(Boolean).join(' · '))+field('工作阶段',phases[t.phase])+field('前置任务',t.dependencies?.join('、'))
   return `<div class="line">${button('back',icon('back')+'返回','link')}${button('refresh',icon('refresh'),'icon','aria-label="刷新"')}</div>
     <section class="box"><div class="rowtitle"><b>${t.id}</b><small>v${t.version} · 第 ${t.attempt} 轮</small>${badge(t)}</div><h2 class="wrap">${html(t.goal)}</h2>
@@ -109,7 +112,7 @@ function detailView(t){
       t.delivery.lines.map(r=>'<p class="wrap">'+html(r.id)+' · v'+r.version+' · '+html(({working:'处理中',done:'已完成',approval:'待授权',waiting:'等待前置',blocked:'未通过'})[r.status])+' · 检查通过 '+r.passed+'/'+r.checks+' · 报告列出 '+r.files+' 个文件 '+html(r.pair)+'</p>').join('')+'</div>':''}
     ${info}${t.detail?'<p class="wrap">'+html(t.detail)+'</p>':''}
     ${t.question?'<div class="callout"><b>Worker 提问 · '+html(t.question.id)+'</b><p>'+html(t.question.text)+'</p></div>':''}
-    ${c?'<div class="callout"><b>'+(c.kind==='merge'?'合入本地分支':c.kind==='handoff'?'本地交接分支':'负责人执行 · '+html(c.kind))+'</b>'+field('来源提交',c.source)+field('目标',c.target)+field('原目标',c.expected)+'<p class="wrap">'+html(c.description)+'</p></div>':''}
+    ${c?'<div class="callout"><b>'+(c.kind==='merge'?'合入本地分支':c.kind==='handoff'?'本地交接分支':'负责人执行 · '+html(c.kind))+'</b>'+field('来源提交',c.source)+field('目标',c.target)+field('原目标',c.expected)+field('执行条件',c.reason)+'<p class="wrap">'+html(c.description)+'</p></div>':''}
     ${t.reviewed?'<p class="ok">已通过人工验收</p>':''}
     <div class="actions">${controls.join('')}</div></section>
     ${block('最近补充',html(t.lastInstruction))}
@@ -180,7 +183,7 @@ function notificationsView(data){
 function auditView(data){
   const pages=Math.max(1,Math.ceil(data.total/20))
   const list=data.items.length?'<div class="list">'+data.items.map(a=>{
-    const meta=[a.taskId,a.version?'v'+a.version:'',a.decision==='approve'?'批准':a.decision==='reject'?'拒绝':'',a.scope==='all'?'全部返工':a.scope==='one'?'指定返工':'',a.deviceName||a.targetDeviceName||a.source].filter(Boolean).join(' · ')
+    const meta=[a.taskId,a.version?'v'+a.version:'',a.outcome==='refused'?'操作未获批准':a.decision==='approve'?'批准':a.decision==='reject'?'拒绝':'',a.scope==='all'?'全部返工':a.scope==='one'?'指定返工':'',a.deviceName||a.targetDeviceName||a.source].filter(Boolean).join(' · ')
     return `<div class="row"><div><div class="rowtitle"><b>${html(auditActions[a.action]||a.action)}</b><small>${new Date(a.at).toLocaleString()}</small></div>
       <strong>${html(meta||'系统操作')}</strong></div></div>`
   }).join('')+'</div>':noItems('暂无操作审计记录')

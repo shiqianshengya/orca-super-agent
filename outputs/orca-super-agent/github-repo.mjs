@@ -12,7 +12,7 @@ function identity(remote) {
   return { owner: match[1], name: match[2].replace(/\.git$/i, '') };
 }
 
-export async function ensureGitHubRepo(config, { call = exec, stillNeeded = () => true } = {}) {
+export async function ensureGitHubRepo(config, { call = exec, stillNeeded = () => true, issueCreate, pending, acknowledge } = {}) {
   const name = config.github?.repository;
   if (typeof name !== 'string' || !repoPattern.test(name) || ['.', '..'].includes(name) || name.startsWith('-')) {
     throw new Error('需要 GitHub 仓库，请先在项目配置中指定 github.repository。');
@@ -32,6 +32,7 @@ export async function ensureGitHubRepo(config, { call = exec, stillNeeded = () =
     const parsed = identity(uri);
     if (parsed) known.push(parsed);
   }
+  if (pending && remotes.length) throw new Error('建仓结果未知，原项目 remote 已变化，需核对原请求。');
   if (known.length > 0) {
     const first = known[0];
     if (known.some((item) => repoUrl(item.owner, item.name).toLowerCase() !== repoUrl(first.owner, first.name).toLowerCase())) {
@@ -49,6 +50,7 @@ export async function ensureGitHubRepo(config, { call = exec, stillNeeded = () =
     throw new Error('当前登录的 GitHub 账号和项目配置的仓库所有者不一致。');
   }
   const wanted = `${owner}/${name}`;
+  if (pending && pending !== wanted) throw new Error('建仓结果未知，账号或目标已变化，需核对原请求。');
   const url = repoUrl(owner, name);
   const lookup = async () => {
     try {
@@ -63,14 +65,18 @@ export async function ensureGitHubRepo(config, { call = exec, stillNeeded = () =
   const existing = await lookup();
   if (existing) {
     if (!existing.private) throw new Error('GitHub 上已有同名公开仓库，请明确目标仓库。');
-    return { url, source: 'existing' };
+    if (pending && !acknowledge) throw new Error('同名私有仓库已存在，无法确定是否由本请求创建。');
+    return { url, source: pending ? 'acknowledged' : 'existing' };
   }
+  if (pending) throw new Error('建仓结果未知，未取得目标回执，需人工对账，禁止重发。');
   if (!stillNeeded()) throw new Error('任务已更新或取消，已停止建仓。');
   try {
-    await run('gh', ['repo', 'create', wanted, '--private']);
+    const create = () => run('gh', ['repo', 'create', wanted, '--private']);
+    await (issueCreate ? issueCreate(wanted, create) : create());
   } catch {
     const after = await lookup();
     if (!after?.private) throw new Error('GitHub 未能确认创建成功。请检查账号权限和仓库名称。');
+    if (issueCreate) throw new Error('创建应答丢失，仅凭同名私有仓库无法确认本次请求。');
     return { url, source: 'confirmed' };
   }
   return { url, source: 'created' };

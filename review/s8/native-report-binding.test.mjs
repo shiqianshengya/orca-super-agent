@@ -1,0 +1,12 @@
+import test from'node:test';import assert from'node:assert/strict';import{rig}from'../s5/native-peer.mjs';
+const row=f=>f.store.get(f.task.id),finish=run=>({runtimeId:run.runtimeId,runId:run.orcaRunId,dispatchId:run.dispatchId,workerId:run.workerId,sessionId:run.sessionId,stopRequestId:run.receiverIntent.dispatchKey,stage:'process_stopped',lastError:null,helpers:[],helpersComplete:true}),report=run=>({taskId:run.taskId,version:run.version,attempt:run.attempt,outcome:'success',summary:'Original exact report'});
+const expected=run=>({operationId:run.operationId,dispatchKey:run.receiverIntent.dispatchKey,requestSHA256:run.receiverIntent.requestSHA256,receiptId:run.receiverProof.receiptId,queueScope:run.receiverIntent.queueScope,receiverId:run.receiverIntent.receiverId,runId:run.orcaRunId,orcaSessionId:run.sessionId});
+for(const kind of ['direct','supervised'])for(const field of ['operationId','dispatchKey','requestSHA256','receiptId','queueScope','receiverId','runId','orcaSessionId'])test('F06 F08 explicit original report alias or identity conflicts / '+kind+' / '+field,async t=>{
+ const f=rig(t,{supervised:kind==='supervised'}),run=await f.activate();f.peer.termination=finish(run);f.peer.report={...report(run),...expected(run),[field]:'foreign'};
+ const bad=await f.adapter.inspect(run,{store:f.store,grant:f.controller.grant});assert.notEqual(bad.state,'exited');assert.equal(bad.report??null,null);
+ f.peer.report={...report(run),...expected(run)};const ok=await f.adapter.inspect(run,{store:f.store,grant:f.controller.grant});assert.equal(ok.state,'exited');assert.equal(ok.report[field],expected(run)[field]);assert.equal(f.peer.calls().length,1);
+});
+for(const kind of ['direct','supervised'])test('F06 F08 omitted identity remains bounded and equivalent legacy session aliases normalize / '+kind,async t=>{
+ const f=rig(t,{supervised:kind==='supervised'}),run=await f.activate(),inspect=()=>f.adapter.inspect(run,{store:f.store,grant:f.controller.grant});f.peer.termination=finish(run);f.peer.report=report(run);assert.equal((await inspect()).state,'exited');f.peer.report={...report(run),...expected(run),sessionId:'original',orcaSessionId:'orca_session_id:original'};const ok=await inspect();assert.equal(ok.state,'exited');assert.deepEqual(ok.report,f.peer.report);
+ f.peer.report={...f.peer.report,orcaSessionId:null};const bad=await inspect();assert.notEqual(bad.state,'exited');assert.equal(bad.report??null,null);assert.equal(f.peer.calls().length,1);
+});

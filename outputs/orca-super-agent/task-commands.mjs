@@ -25,7 +25,7 @@ export function taskCommand(store, config, operation, input = {}) {
     }
   }
   if (operation !== 'listApprovals' && !config.approvals) throw new Error('此项目尚未启用审批。');
-  const approvals = new Approvals(store, config);
+  const approvals = new Approvals(store, config, {existingOnly:Boolean(store.verifyMobileBinding)});
   switch (operation) {
     case 'listApprovals': return approvals.snapshot(input);
     case 'decide': return approvals.decide(id, input.decision, input);

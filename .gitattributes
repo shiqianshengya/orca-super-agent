@@ -1,0 +1,14 @@
+# Preserve the exact bytes of checked-in TypeScript output on Windows.
+review/src/*.mts text eol=lf
+outputs/orca-super-agent/control-flow.mjs text eol=lf
+outputs/orca-super-agent/execution-fence.mjs text eol=lf
+outputs/orca-super-agent/policy-decisions.mjs text eol=lf
+outputs/orca-super-agent/sqlite-dispatch.mjs text eol=lf
+outputs/orca-super-agent/supervision.mjs text eol=lf
+outputs/orca-super-agent/worker-report.mjs text eol=lf
+outputs/orca-super-agent/contract-v2.mjs text eol=lf
+outputs/orca-super-agent/disk-identity.mjs text eol=lf
+outputs/orca-super-agent/operation-journal.mjs text eol=lf
+outputs/orca-super-agent/native-v2.mjs text eol=lf
+outputs/orca-super-agent/model-v2.mjs text eol=lf
+outputs/orca-super-agent/repository-v2.mjs text eol=lf

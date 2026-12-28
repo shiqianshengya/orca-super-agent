@@ -175,14 +175,22 @@ export async function gateway(queue,{adminPort=0,localOnly=false,fixedOrigin,pho
       if(!c || c.id!==sub.deviceId || sub.origin!==publicOrigin)continue
       for(const {seq,...note} of queue.noticesAfter(c.seq)){
         if(closed || cursors.get(sub.endpoint)!==c || sub.origin!==publicOrigin || c.expires<=clock())break
-        const res=await sendWebPush(sub,note,vapid,fetchImpl,pushHosts)
+        // Commit the redacted original identity before emitting bytes. No native negative-receipt API.
+        const op=queue.reservePush?.(sub,note.id)
+        if(!op){c.seq=seq;continue}
+        const pending=queue.issuePush?.(op,sub,note.id,()=>!closed&&cursors.get(sub.endpoint)===c&&
+          sub.origin===publicOrigin&&c.expires>clock()&&[...devices.values()].some(device=>device.id===sub.deviceId&&device.expires>clock()),
+          ()=>sendWebPush(sub,note,vapid,fetchImpl,pushHosts))
+        if(!pending)break
+        const res=await pending
+        queue.settlePush(op,res.ok?'provider-accepted':res.expired?'expired':'unknown')
         if(closed || cursors.get(sub.endpoint)!==c)break
         if(res.expired){
           cursors.delete(sub.endpoint)
           queue.removePushSubscription(sub)
         }
-        if(!res.ok)break
         c.seq=seq
+        if(!res.ok)continue
         sent++
       }
     }

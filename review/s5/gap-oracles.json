@@ -1,0 +1,376 @@
+{
+  "groups": {
+    "0630495": {
+      "file": "outputs/orca-super-agent/delivery.test.mjs",
+      "cases": [
+        "P7 confirmed cumulative regressions"
+      ],
+      "testSHA256": "12dc1d39d88c148b829ef818c058183af81ca43a5a01ae88f7afbea5c2700979",
+      "order": [
+        "P7 confirmed cumulative regressions roll back, shadow and unbound receipts cannot change policy"
+      ],
+      "titles": [
+        "P7 confirmed cumulative regressions roll back, shadow and unbound receipts cannot change policy"
+      ]
+    },
+    "2d84b43": {
+      "file": "outputs/orca-super-agent/delivery.test.mjs",
+      "cases": [
+        "P4 independent review drives",
+        "P4 same family"
+      ],
+      "testSHA256": "46a04d8fdb24b304bf276d8483744833b16e5fa6d261ba0e3ecbc7cf390bb3bf",
+      "order": [
+        "P4 independent review drives one repair and keeps the original criteria through reopen",
+        "P4 same family, swapped runtime profile, missing criterion or endless failure cannot pass"
+      ],
+      "titles": [
+        "P4 independent review drives one repair and keeps the original criteria through reopen",
+        "P4 same family, swapped runtime profile, missing criterion or endless failure cannot pass"
+      ]
+    },
+    "353604f": {
+      "file": "outputs/orca-super-agent/delivery.test.mjs",
+      "cases": [
+        "P3 all eligible models cooling",
+        "P3 only one environment probe"
+      ],
+      "testSHA256": "e4e42053ef05d69c93f7469a0ab5326540d4b8c7084c3221dfdb420a1254e149",
+      "order": [
+        "P3 all eligible models cooling before first dispatch wait through database reopen",
+        "P3 only one environment probe, never redo missing-report writes or request credentials"
+      ],
+      "titles": [
+        "P3 all eligible models cooling before first dispatch wait through database reopen",
+        "P3 only one environment probe, never redo missing-report writes or request credentials"
+      ]
+    },
+    "684c41d": {
+      "file": "outputs/orca-super-agent/delivery.test.mjs",
+      "cases": [
+        "P2 technical answers"
+      ],
+      "testSHA256": "577069456d534a863214d9a8fba59c361190330a897b7cf50f42b604ebdbb96e",
+      "order": [
+        "P2 technical answers keep scope and one receipt through reopen, repeated or privileged questions stop"
+      ],
+      "titles": [
+        "P2 technical answers keep scope and one receipt through reopen, repeated or privileged questions stop"
+      ]
+    },
+    "481fa55": {
+      "file": "outputs/orca-super-agent/delivery.test.mjs",
+      "cases": [
+        "P1 delegation cannot cross",
+        "P1 existing policy is preserved"
+      ],
+      "testSHA256": "307b9dd4857bbcc58ce7dd7dd0bad1a934223aefd5896c2dee2906bf5162d60d",
+      "order": [
+        "P1 delegation cannot cross a queue, cutoff, pause, lease or ambiguous receipt",
+        "P1 existing policy is preserved, grant revocation before use fences the Git effect"
+      ],
+      "titles": [
+        "P1 delegation cannot cross a queue, cutoff, pause, lease or ambiguous receipt",
+        "P1 existing policy is preserved, grant revocation before use fences the Git effect"
+      ]
+    },
+    "cc94d58": {
+      "file": "outputs/orca-super-agent/delivery.test.mjs",
+      "cases": [
+        "P5 project preferences"
+      ],
+      "testSHA256": "6561f8e4608e097796cf855f3397059789c76983f53879c9e4cab54d6fa77db4",
+      "order": [
+        "P5 project preferences require explicit feedback plus final human acceptance; no prose replay"
+      ],
+      "titles": [
+        "P5 project preferences require explicit feedback plus final human acceptance; no prose replay"
+      ]
+    },
+    "d664289": {
+      "file": "outputs/orca-super-agent/group-progress.test.mjs",
+      "cases": [
+        "legacy plans expand once"
+      ],
+      "testSHA256": "5e1df1874a7190cfeb7a007363516fc9cdfd226936942a68e391f87bc2a4dac3",
+      "order": [
+        "legacy plans expand once and a concurrent instruction fences off a previously read plan"
+      ],
+      "titles": [
+        "legacy plans expand once and a concurrent instruction fences off a previously read plan"
+      ]
+    },
+    "de88a45": {
+      "file": "outputs/orca-super-agent/group-progress.test.mjs",
+      "cases": [
+        "group progress stays consistent"
+      ],
+      "testSHA256": "586505bfab6bbad5442eaf64be9baba89edae61045b423586030d740418e0362",
+      "order": [
+        "group progress stays consistent across separate writers, restart and legacy migration"
+      ],
+      "titles": [
+        "group progress stays consistent across separate writers, restart and legacy migration"
+      ]
+    },
+    "929b95c": {
+      "file": "outputs/orca-super-agent/pilot.test.mjs",
+      "cases": [
+        "an old client sees"
+      ],
+      "testSHA256": "d228a931be5eefab90118e582450cad362ad8523f2980a1c2bb5a83fd5875309",
+      "order": [
+        "an old client sees its original event stream while receipts and usage survive reopen"
+      ],
+      "titles": [
+        "an old client sees its original event stream while receipts and usage survive reopen"
+      ]
+    },
+    "55caf98": {
+      "file": "outputs/orca-super-agent/pilot.test.mjs",
+      "cases": [
+        "root budget is atomic",
+        "paid router is optional"
+      ],
+      "testSHA256": "0cbe9f7d72eef256d46d4c75a7b457893b5f00e2b4582dc4a37d1275e4113a1a",
+      "order": [
+        "root budget is atomic across siblings, holds review reserve, and supports shadow routing",
+        "paid router is optional, reserved once, decisions retain original criteria"
+      ],
+      "titles": [
+        "root budget is atomic across siblings, holds review reserve, and supports shadow routing",
+        "paid router is optional, reserved once, decisions retain original criteria"
+      ]
+    },
+    "093fa3a": {
+      "file": "outputs/orca-super-agent/pilot.test.mjs",
+      "cases": [
+        "dispatch intent is durable"
+      ],
+      "testSHA256": "ea907fe1c15149653fa9da421b1f7969a109e10a2182c1d1a40d889cd513e8d7",
+      "order": [
+        "dispatch intent is durable before side effects, ambiguous supervised exits never relaunch"
+      ],
+      "titles": [
+        "dispatch intent is durable before side effects, ambiguous supervised exits never relaunch"
+      ]
+    },
+    "fe5296e": {
+      "file": "outputs/orca-super-agent/pilot.test.mjs",
+      "cases": [
+        "24 independent goals",
+        "automatic planning applies"
+      ],
+      "testSHA256": "d2d54565c5a2f1e0d1caa9bc6e92dbf923b97b170ec820ec3a541e41d921bc64",
+      "order": [
+        "24 independent goals retain their exact criteria; costly or conflicting teams shrink",
+        "automatic planning applies actual seat limit while keeping independent groups running"
+      ],
+      "titles": [
+        "24 independent goals retain their exact criteria; costly or conflicting teams shrink",
+        "automatic planning applies actual seat limit while keeping independent groups running"
+      ]
+    },
+    "7cbec4b": {
+      "file": "outputs/orca-super-agent/dsh-continuity.test.mjs",
+      "cases": [
+        "an intervening human instruction"
+      ],
+      "testSHA256": "c86e962e125a8a1bb1afd74b64e80c5144e79107eb724443d511ca47c1bbb817",
+      "order": [
+        "an intervening human instruction supersedes the pending continuation without dropping the instruction"
+      ],
+      "titles": [
+        "an intervening human instruction supersedes the pending continuation without dropping the instruction"
+      ]
+    },
+    "9a23cab": {
+      "file": "outputs/orca-super-agent/dsh-continuity.test.mjs",
+      "cases": [
+        "an explicit pool failure"
+      ],
+      "testSHA256": "b121814fe24196ba86c6aeb558d6556bdb01d301d005c02bf3601b2697e18d11",
+      "order": [
+        "an explicit pool failure may switch only an untouched request, preserving the turn and budget"
+      ],
+      "titles": [
+        "an explicit pool failure may switch only an untouched request, preserving the turn and budget"
+      ]
+    },
+    "52375bf": {
+      "file": "outputs/orca-super-agent/acceptance.test.mjs",
+      "cases": [
+        "ambiguous legacy quota never repeats"
+      ],
+      "testSHA256": "aab6af6f3b7925f88c14eb760401fe53e49d674974839e1f761911a264d8430a",
+      "order": [
+        "ambiguous legacy quota never repeats an external write across restart boundaries"
+      ],
+      "titles": [
+        "ambiguous legacy quota never repeats an external write across restart boundaries"
+      ]
+    },
+    "5fb313e": {
+      "file": "outputs/orca-super-agent/patrol.test.mjs",
+      "cases": [
+        "read-only patrol exposes"
+      ],
+      "testSHA256": "c21ba9c07cede5da17f3b84ba9c8f81e043ef3531def97621bfb92ca39320fbb",
+      "order": [
+        "read-only patrol exposes only the active identity and confirmed retired receipts"
+      ],
+      "titles": [
+        "read-only patrol exposes only the active identity and confirmed retired receipts"
+      ]
+    },
+    "dbf0a51": {
+      "file": "outputs/orca-super-agent/dsh-continuity.test.mjs",
+      "cases": [
+        "only a verified historical error"
+      ],
+      "testSHA256": "09f6a81eaed13dab133b738101f0a469c205587fa45a04058d87ed041260a251",
+      "order": [
+        "only a verified historical error from another chat becomes an audit reference in diagnostic output"
+      ],
+      "titles": [
+        "only a verified historical error from another chat becomes an audit reference in diagnostic output"
+      ]
+    },
+    "edfaaf0": {
+      "file": "outputs/orca-super-agent/dsh-continuity.test.mjs",
+      "cases": [
+        "inbox projection preserves current refusals",
+        "a refusal, stale receipt"
+      ],
+      "testSHA256": "a56243c58ce18feba065de937846f9215ada2d5ea30bba2e4578bd945f28e268",
+      "order": [
+        "inbox projection preserves current refusals, unacknowledged rows, outer fields and incomplete tails",
+        "a refusal, stale receipt, valid report, pause or exhausted budget forbids continuation"
+      ],
+      "titles": [
+        "inbox projection preserves current refusals, unacknowledged rows, outer fields and incomplete tails",
+        "a refusal, stale receipt, valid report, pause or exhausted budget forbids continuation"
+      ]
+    },
+    "51fb359": {
+      "file": "outputs/orca-super-agent/collaboration.test.mjs",
+      "cases": [
+        "a Worker waits for its new dependency"
+      ],
+      "testSHA256": "74f3a05d82e67c813dadbb8a5d443350afc7c300d720a0b696b7ed9209541aad",
+      "order": [
+        "a Worker waits for its new dependency while an unrelated task keeps running"
+      ],
+      "titles": [
+        "a Worker waits for its new dependency while an unrelated task keeps running"
+      ]
+    },
+    "487c910": {
+      "file": "outputs/orca-super-agent/handoff.test.mjs",
+      "cases": [
+        "handoff reuses versioned evidence"
+      ],
+      "testSHA256": "c0f27385d25f086060e366bb295ff9638dcb2bb25b04be226b2221e591659c4f",
+      "order": [
+        "handoff reuses versioned evidence across code, documents and data without changing queued work"
+      ],
+      "titles": [
+        "handoff reuses versioned evidence across code, documents and data without changing queued work"
+      ]
+    },
+    "9671c8a": {
+      "file": "outputs/orca-super-agent/nodes.test.mjs",
+      "cases": [
+        "two independent node processes"
+      ],
+      "testSHA256": "68aafff5cfa878c55ceef01e2f450b028ac60f43508b4cd197bb179042ca65d2",
+      "order": [
+        "two independent node processes, restart, stale lease, missing replica and tamper recovery"
+      ],
+      "titles": [
+        "two independent node processes, restart, stale lease, missing replica and tamper recovery"
+      ]
+    },
+    "4870f96": {
+      "file": "outputs/orca-super-agent/site-observations.test.mjs",
+      "cases": [
+        "verify identity, signed contents",
+        "disconnect, stale observations"
+      ],
+      "testSHA256": "168831f2286c879ab91ccef3f0ce4969ab0cf468cb3a076229148788b2dca8ad",
+      "order": [
+        "verify identity, signed contents, timestamp and sequence without dispatching tasks",
+        "disconnect, stale observations and operator takeover stay visible after restart"
+      ],
+      "titles": [
+        "verify identity, signed contents, timestamp and sequence without dispatching tasks",
+        "disconnect, stale observations and operator takeover stay visible after restart"
+      ]
+    }
+  },
+  "causal": {
+    "2d84b43": {
+      "P4 independent review drives": {
+        "location": "s3-2d84b43-delivery.test.mjs:152:74",
+        "assertion": "for(const kind of ['dispatcher_verified','dispatcher_rework'])assert.equal(store.history(task.id,50,kind).length,1);",
+        "operator": "strictEqual",
+        "expected": "1",
+        "actual": "0"
+      },
+      "P4 same family": {
+        "location": "s3-2d84b43-delivery.test.mjs:170:14",
+        "assertion": "assert.equal(store.get(task.id).state,'needs_input',scenario);",
+        "operator": "strictEqual",
+        "expected": "'needs_input'",
+        "actual": "'completed'"
+      }
+    },
+    "353604f": {
+      "P3 all eligible models cooling": {
+        "location": "s3-353604f-delivery.test.mjs:107:10",
+        "assertion": "assert.equal(store.get(task.id).quotaRetryAt,until);",
+        "operator": "strictEqual",
+        "expected": {
+          "binding": "until",
+          "fixtureLine": "const until=Date.now()+600000;",
+          "offsetMs": 600000
+        },
+        "actual": null
+      },
+      "P3 only one environment probe": {
+        "location": "s3-353604f-delivery.test.mjs:127:14",
+        "assertion": "assert.equal(prompts.length,limit,summary);",
+        "operator": "strictEqual",
+        "expected": "2",
+        "actual": "1"
+      }
+    },
+    "684c41d": {
+      "P2 technical answers": {
+        "location": "s3-684c41d-delivery.test.mjs:82:12",
+        "assertion": "assert.deepEqual([saved.version,saved.attempt,saved.worktreeId],[1,2,'isolated']);",
+        "operator": "deepStrictEqual",
+        "expected": null,
+        "actual": null
+      }
+    },
+    "9a23cab": {
+      "an explicit pool failure": {
+        "location": "s3-9a23cab-dsh-continuity.test.mjs:46:12",
+        "assertion": "assert.deepEqual(await run([finish], { signal }), [denied]);",
+        "operator": "deepStrictEqual",
+        "expected": null,
+        "actual": null
+      }
+    },
+    "093fa3a": {
+      "dispatch intent is durable": {
+        "location": "s3-093fa3a-pilot.test.mjs:23:12",
+        "assertion": "assert.throws(() => store.change(id,{acceptance}), /Frozen/);",
+        "operator": "throws",
+        "expected": null,
+        "actual": null
+      }
+    }
+  }
+}

@@ -1,6 +1,10 @@
+import {authorized} from './execution-fence.mjs';
+import {APPROVAL,cardStatus} from './contract-v2.mjs';
+import {tmpdir} from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, readFileSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import {diskCoordinates} from './disk-identity.mjs';
+import { existsSync, readFileSync, lstatSync, mkdirSync, mkdtempSync, rmSync, readdirSync, realpathSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { approvalTaskId, commitPattern as sha, evaluateActionPolicy, handoffRef } from './action-policy.mjs';
@@ -15,6 +19,11 @@ const approvalScope = (config,task,card) => fingerprint([config.projectPath,task
   task.worktreeId,task.worktreePath,card.kind,card.source,card.target,card.expected,card.tree,card.method,card.patchHash,
   card.workspace,card.expiresAt,card.confirmTarget,card.backup,card.description,config.approvalGuard,
   evaluateActionPolicy(config.actionPolicy,{type:card.kind}).policyFingerprint]);
+const gitCard=card=>card.kind==='handoff'||card.kind==='merge';
+const projectIdentity=config=>{
+  if(!config.projectPath)throw Error('需要核对审批项目目录。');
+  return fingerprint(diskCoordinates(config.projectPath,'directory'));
+};
 const activeCards = ['pending', 'approved', 'applying'];
 const manualActions = ['self_heal_apply', 'deploy', 'destructive_write', 'credential_change', 'network_publish', 'github_repo_create'];
 const versionField = "json_extract(data, '$.version')";
@@ -30,12 +39,21 @@ const branchCard = (task, kind, details) => ({
   id: randomUUID(), kind, taskId: task.id, version: task.version, ...details, workspace: task.worktreePath, createdAt: stamp(),
 });
 
-async function git(cwd, ...args) {
-  const { stdout } = await exec('git', ['--no-optional-locks', '-c', 'core.hooksPath=' +
+async function completeReads(jobs){
+  // A refused check must drain its other read-only Git processes before returning,
+  // not leave them running against a workspace the caller may immediately release.
+  const settled=await Promise.allSettled(jobs),failure=settled.find(x=>x.status==='rejected');
+  if(failure)throw failure.reason;return settled.map(x=>x.value);
+}
+const git=(cwd,...args)=>gitEnv(cwd,undefined,...args);
+async function gitEnv(cwd, env, ...args) {
+  const input=typeof args.at(-1)==='object'?args.pop().stdin:undefined;
+  const pending=exec('git', ['--no-optional-locks','-c','core.attributesFile='+(process.platform==='win32'?'NUL':'/dev/null'),'-c','core.fsmonitor=false','-c','submodule.recurse=false','-c','protocol.allow=never','-c','core.hooksPath=' +
     (process.platform === 'win32' ? 'NUL' : '/dev/null'), ...args], {
-    cwd, timeout: 12000, windowsHide: true, maxBuffer: 100000,
+    cwd, env:{...(env??process.env),GIT_CONFIG_COUNT:'0',GIT_CONFIG_PARAMETERS:'',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:(process.platform==='win32'?'NUL':'/dev/null'),GIT_ATTR_NOSYSTEM:'1',GIT_LITERAL_PATHSPECS:'1',GIT_NO_LAZY_FETCH:'1',GIT_ALLOW_PROTOCOL:'',GIT_TERMINAL_PROMPT:'0'}, timeout: 12000, windowsHide: true, maxBuffer: args.includes('-z')?4*1024*1024:100000,
   });
-  return stdout.trim();
+  if(input!==undefined){pending.child.stdin.on('error',()=>{});pending.child.stdin.end(input)}
+  const {stdout}=await pending;return args.includes('-z')?stdout:stdout.trim();
 }
 
 const localPath = (value) => {
@@ -43,8 +61,46 @@ const localPath = (value) => {
   return process.platform === 'win32' ? path.toLowerCase() : path;
 };
 
+async function assertSafeGit(project) {
+ const blocked=await git(project,'config','--name-only','--get-regexp',
+   '^(extensions\\.partialclone|remote\\..*\\.promisor|remote\\..*\\.partialclonefilter|merge\\..*\\.driver|filter\\..*\\.(clean|smudge|process)|diff\\..*\\.(command|textconv))$')
+   .catch(e=>{if(e.code===1)return '';throw e});
+ if(blocked)throw Error('当前 Git 仓库启用了部分克隆或外部处理器，停止审批操作。');
+ // Local drivers remain forbidden. Ignoring a global executable must not silently
+ // reinterpret active LFS or diff attributes as ordinary tracked content.
+ const names=await git(project,'ls-files','-z');if(!names)return;
+ for(const cached of [[],['--cached']]){
+  const attrs=(await git(project,'check-attr',...cached,'-z','--stdin','filter','diff','merge',{stdin:names})).split('\0');
+  for(let j=0;j+2<attrs.length;j+=3){
+   const k=attrs[j+1],v=attrs[j+2];if(['unspecified','unset','set'].includes(v))continue;
+   if(k==='merge'&&['text','binary','union'].includes(v))continue;
+   throw Error('受审批路径启用了外部或无法核验的 Git 属性，停止操作。');
+  }
+ }
+}
+async function assertTreeAttributes(project, tree, env) {
+  // A non-checked-out target (or new path in the merged tree) is not covered
+  // by ls-files in either current worktree. Read exactly this immutable tree.
+  if(!sha.test(tree??''))throw Error('Git 属性预检树身份无效。');
+  const names=await gitEnv(project,env,'ls-tree','-r','--name-only','-z',tree,'--');
+  if(!names)return;
+  const paths=names.split('\0').slice(0,-1);
+  if(!names.endsWith('\0')||paths.some(p=>!p||p.includes('\uFFFD')))throw Error('Git 树路径无法无损核验属性。');
+  const text=await gitEnv(project,env,'check-attr','--source='+tree,'-z','--stdin','filter','diff','merge',{stdin:names});
+  const attrs=text.split('\0');
+  if(!text.endsWith('\0')||attrs.length!==paths.length*9+1)throw Error('Git 树属性预检回执不完整。');
+  for(let i=0;i<paths.length;i++){
+    for(const [j,key] of ['filter','diff','merge'].entries()){
+      const off=i*9+j*3,v=attrs[off+2];
+      if(attrs[off]!==paths[i]||attrs[off+1]!==key)throw Error('Git 树属性预检回执身份错误。');
+      if(['unspecified','unset','set'].includes(v)||(key==='merge'&&['text','binary','union'].includes(v)))continue;
+      throw Error('批准的具体 Git 树启用了外部或无法核验的属性，停止操作。');
+    }
+  }
+}
 async function checkWorkspace(config, workspace) {
-  const [origin, worktree, root] = await Promise.all([
+  await completeReads([assertSafeGit(config.projectPath),assertSafeGit(workspace)]);
+  const [origin, worktree, root] = await completeReads([
     git(config.projectPath, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
     git(workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir'),
     git(workspace, 'rev-parse', '--show-toplevel'),
@@ -57,10 +113,11 @@ async function checkWorkspace(config, workspace) {
 
 export async function verifiedCommit(config, workspace, detail = '请先在任务工作区准备并复核一个干净的本地提交。') {
   await checkWorkspace(config, workspace);
-  const [head, changes] = await Promise.all([
+  const [head, changes] = await completeReads([
     git(workspace, 'rev-parse', 'HEAD^{commit}'), git(workspace, 'status', '--porcelain'),
   ]);
   if (!sha.test(head) || changes) throw new Error(detail);
+  await assertTreeAttributes(workspace,head);
   return head;
 }
 
@@ -88,30 +145,40 @@ async function refHead(project, ref) {
 }
 
 async function mergePreview(project, target, source) {
-  const base = await git(project, 'merge-base', target, source)
-    .catch(() => { throw new Error('两端提交没有共同祖先，不能自动合并。'); });
+  const bases=(await git(project,'merge-base','--all',target,source)
+    .catch(()=>{throw Error('两端提交没有共同祖先，不能自动合并。')})).split(/\r?\n/);
+  if(bases.length!==1)throw Error('两端提交有多个共同祖先，不能自动核验虚拟合并树。');
+  const [base]=bases;
+  await completeReads([...new Set([base,source,target])].map(rev=>assertTreeAttributes(project,rev)));
   if (base === source) return { method: 'already', tree: null };
   if (base === target) return { method: 'fast-forward', tree: null };
-  const preview = await git(project, 'merge-tree', '--write-tree', target, source).catch((error) => {
-    if (error.code === 1) throw new Error('合并预检发现冲突，请先在独立工作区解决，再重新申请。');
-    throw error;
-  });
-  const tree = preview.split(/\r?\n/, 1)[0];
-  if (!sha.test(tree)) throw new Error('Git 未返回可确认的合并树。');
-  return { method: 'merge-commit', tree };
+  // Preview objects belong only to this disposable object store, never the approved repo.
+  const original=await git(project,'rev-parse','--path-format=absolute','--git-path','objects');
+  const sandboxParent=realpathSync(tmpdir()),scratch=mkdtempSync(join(sandboxParent,'orca-merge-preview-'));
+  try{
+    const env={...process.env,GIT_OBJECT_DIRECTORY:scratch,GIT_ALTERNATE_OBJECT_DIRECTORIES:original};
+    const preview=await gitEnv(project,env,'merge-tree','--write-tree',target,source).catch(e=>{if(e.code===1)throw Error('合并预检发现冲突，请先在独立工作区解决，再重新申请。');throw e});
+    const tree=preview.split(/\r?\n/,1)[0];
+    if(!sha.test(tree))throw Error('Git 未返回可确认的合并树。');
+    await assertTreeAttributes(project,tree,env);
+    const summary=(await gitEnv(project,env,'diff','--stat',target,tree,'--')).slice(0,1600);
+    return {method:'merge-commit',tree,summary};
+  }finally{if(lstatSync(scratch).isSymbolicLink()||localPath(dirname(realpathSync(scratch)))!==localPath(sandboxParent))throw Error('合并预检目录身份已变，拒绝清理。');rmSync(scratch,{recursive:true,force:true,maxRetries:5})}
 }
 
-async function targetWorktree(config, card, mode = 'claim') {
+async function targetWorktree(config, card, mode, effect) {
   const parent = resolve(config.dataDir, 'merge-worktrees');
-  if (mode !== 'cleanup') mkdirSync(parent, { recursive: true });
+  if(!existsSync(parent)&&mode!=='claim')return;
+  if (!existsSync(parent)) await effect('mkdir-worktrees',()=>mkdirSync(parent, { recursive: true }));
   if (localPath(parent) !== localPath(config.dataDir) + normalize('/merge-worktrees')) {
     throw new Error('隔离合并目录的位置发生变化。');
   }
   if (!/^[0-9a-f-]{36}$/i.test(card.id)) throw new Error('审批标识无效。');
   const path = join(parent, card.id);
   if (mode === 'cleanup-if-present' && !existsSync(path)) return;
+  if(mode==='claim'&&existsSync(path))throw Error('专用工作区已存在，禁止重建或清理未知目录。');
   if (mode === 'claim' && !existsSync(path)) {
-    await git(config.projectPath, 'worktree', 'add', '--no-checkout', '--', path, card.target.slice(11)).catch((error) => {
+    await effect('worktree-add',()=>git(config.projectPath, 'worktree', 'add', '--no-checkout', '--', path, card.target.slice(11))).catch((error) => {
       if (/already (?:used|checked out)|is already checked out/i.test(error.stderr ?? '')) {
         throw new Error('目标分支正在其他工作区检出。释放该分支后，请重新申请合并。');
       }
@@ -122,7 +189,7 @@ async function targetWorktree(config, card, mode = 'claim') {
       readdirSync(path).some((entry) => entry !== '.git')) throw new Error('隔离合并工作区内容发生变化。');
   await checkWorkspace(config, path);
   if (await git(path, 'symbolic-ref', '--quiet', 'HEAD') !== card.target) throw new Error('隔离合并工作区未锁定目标分支。');
-  if (mode !== 'claim') await git(config.projectPath, 'worktree', 'remove', '--force', '--', path);
+  if (mode !== 'claim') await effect('worktree-remove',()=>git(config.projectPath, 'worktree', 'remove', '--force', '--', path));
 }
 
 export function approvalRequested(task) {
@@ -132,16 +199,108 @@ export function approvalRequested(task) {
 }
 
 export class Approvals {
-  constructor(store, config) {
-    this.store = store;
-    this.config = config;
-    this.db = store.db;
+  constructor(store,config,{existingOnly=false}={}) {
+    this.store=store;
+    this.config=config;
+    this.db=store.db;
+    if(existingOnly)return;
     this.db.exec(`CREATE TABLE IF NOT EXISTS approval_cards (
       id TEXT PRIMARY KEY, task_id TEXT NOT NULL, version INTEGER NOT NULL,
       kind TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(task_id, version, kind));
       CREATE INDEX IF NOT EXISTS panel_results ON tasks(id, ${versionField}, ${parentField}) WHERE ${delivered};
       CREATE INDEX IF NOT EXISTS panel_titles ON tasks(id, ${titlePrefix});
       CREATE INDEX IF NOT EXISTS panel_attention ON tasks(id, ${parentField}, ${pausedField}) WHERE ${attention};`);
+  }
+
+  // The envelope belongs to a specific approval and queue. Never synthesize
+  // authorization from a legacy card, even when role and version are current.
+  #seal(card) {
+    return fingerprint([APPROVAL,card.id,card.operationId,card.taskId,card.version,card.kind,card.queueScope,
+      card.projectIdentity,card.source,card.target,card.expected,card.workspace,card.tree,card.method,
+      card.description,card.expiresAt,card.confirmTarget,card.policy?.policyFingerprint,card.scope]);
+  }
+
+  #event(card,kind,payload,tag) {
+    if(Number(this.store.event(card.taskId,kind,{approvalId:card.id,operationId:card.operationId,...payload},
+      'approval-v2:'+card.id+':'+tag))!==1)throw Error('原审批步骤已登记，停止重复操作。');
+  }
+
+  #proof(card,tag,kind) {
+    const row=this.store.statement('SELECT task_id,kind,payload FROM events WHERE dedupe=?').get('approval-v2:'+card.id+':'+tag);
+    if(!row||row.task_id!==card.taskId||row.kind!==kind)return;
+    const data=JSON.parse(row.payload);
+    if(data.approvalId===card.id&&data.operationId===card.operationId&&data.seal===this.#seal(card))return data;
+  }
+
+  #prepared(card){
+    return card.contract===APPROVAL&&card.queueScope===this.store.queueIdentity()&&
+      card.projectIdentity===projectIdentity(this.config)&&this.#proof(card,'prepared','approval_prepared_v2');
+  }
+
+  #decided(card) {
+    const proof=this.#proof(card,'decision','approval_decision_v2');
+    return proof?.decision==='approved'&&proof.decidedAt===card.decidedAt&&proof.decidedBy===(card.decidedBy??null);
+  }
+
+  #unclaimed(card) {
+    return !card.gitClaim&&!card.resultHead&&!card.execution&&!card.reconciliation&&!card.finishedAt&&!card.scopeBlocked&&
+      !this.store.statement(`SELECT 1 FROM events WHERE task_id=? AND kind IN
+        ('approval_claimed','approval_step_v2','approval_applied','approval_blocked','approval_closed_no_effect')
+        AND (NOT json_valid(payload) OR json_extract(payload,'$.approvalId')=?) LIMIT 1`).get(card.taskId,card.id);
+  }
+
+  #replaceable(card) {
+    return card?.status==='stale'&&card.closure==='stale-no-effect'&&this.#prepared(card)&&
+      this.#proof(card,'no-effect','approval_closed_no_effect')?.noEffect===true;
+  }
+
+  present(card,task){
+    const unverified=()=>({...card,...cardStatus({status:card.status,scoped:false,scopeMatches:false,
+      expired:true,revoked:true,ledger:'unverified'})});
+    // A legacy JSON card can be smaller than its indexed row. It remains visible,
+    // but the row is not evidence to manufacture its missing approval identity.
+    if(typeof card.taskId!=='string'||!card.taskId||(!gitCard(card)&&!manualActions.includes(card.kind)))return unverified();
+    try{
+      task??=this.store.find(card.taskId);
+      if(!task||task.id!==card.taskId||task.version!==card.version)return unverified();
+      if(!gitCard(card))return card;
+      const verified=Boolean(this.#prepared(card));
+      if(!verified)return unverified();
+      const prepared=this.#unclaimed(card)&&
+        (card.status==='pending'||card.status==='approved'&&this.#decided(card));
+      const revoked=Boolean(this.store.pausedBy(task))||task.state!=='awaiting_approval'||
+        evaluateActionPolicy(this.config.actionPolicy,{type:card.kind}).decision==='deny';
+      const fields=cardStatus({status:card.status,scoped:verified,
+        scopeMatches:card.scope===approvalScope(this.config,task,card)&&card.version===task.version,
+        expired:!(card.expiresAt>Date.now()),revoked,
+        ledger:card.reconciliation==='observed'?'observed':
+          card.status==='applied'||this.#replaceable(card)?'closed':prepared?'prepared':'admitted'});
+      return {...card,...fields};
+    }catch{return unverified()}
+  }
+
+  async #closeUnsent(card,owns){
+    // No action ever passed the first claim CAS. Also require the exact old
+    // target to be unchanged. A pre-existing matching result proves no actor.
+    const eligible=last=>owns()&&last.status==='approved'&&this.#seal(last)===this.#seal(card)&&
+      this.#prepared(last)&&this.#decided(last)&&this.#unclaimed(last)&&
+      this.present(last).authorityStatus==='expired'&&!this.#hasGitConflict(last.taskId,last.target,last.id);
+    if(!eligible(card))return;
+    const project=this.config.projectPath;
+    try{
+      await assertSafeGit(project);
+      if(!card.target.startsWith('refs/heads/')||await resolveBranch(project,card.target.slice(11))!==card.target)return;
+      const observed=await refHead(project,card.target);
+      if(card.kind==='merge'?observed!==card.expected:observed!=='')return;
+      this.store.transaction(()=>{
+        const current=this.get(card.id),task=this.store.get(card.taskId);
+        if(!eligible(current)||!awaitsApproval(task,card.version))return;
+        this.#event(current,'approval_closed_no_effect',{seal:this.#seal(current),noEffect:true,observed},'no-effect');
+        this.put({...current,status:'stale',closure:'stale-no-effect',finishedAt:stamp(),
+          decision:{status:current.status,decidedAt:current.decidedAt,decidedBy:current.decidedBy}});
+        this.store.put({...task,state:'completed',detail:'原审批已过期。已核实原操作未进入执行，需按当前规则重新审批。'});
+      });
+    }catch{/* Missing readback or changed authority: retain the original lock. */}
   }
 
   handoffPolicy(task, source, target) {
@@ -154,9 +313,9 @@ export class Approvals {
   }
 
   byTask(id, version, kind) {
-    const row = kind === 'merge'
-      ? this.store.statement("SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind LIKE 'merge:%' ORDER BY rowid DESC LIMIT 1")
-        .get(id, version)
+    const row = kind === 'merge'||kind==='handoff'
+      ? this.store.statement("SELECT data FROM approval_cards WHERE task_id=? AND version=? AND (kind=? OR kind LIKE ?) ORDER BY rowid DESC LIMIT 1")
+        .get(id, version,kind,kind+':%')
       : this.store.statement('SELECT data FROM approval_cards WHERE task_id=? AND version=? AND kind=?')
         .get(id, version, kind);
     return row ? JSON.parse(row.data) : null;
@@ -169,7 +328,7 @@ export class Approvals {
   }
 
   put(card) {
-    const kind = card.kind === 'merge' ? `merge:${card.id}` : card.kind;
+    const kind = card.kind === 'merge'||card.kind==='handoff'&&card.contract===APPROVAL ? card.kind+':'+card.id : card.kind;
     this.store.statement('INSERT INTO approval_cards VALUES(?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
       .run(card.id, card.taskId, card.version, kind, JSON.stringify(card));
   }
@@ -177,12 +336,25 @@ export class Approvals {
   register(card, task, detail) {
     card.operationId = createHash('sha256').update(JSON.stringify([this.config.projectPath, task.id, task.version,
       card.kind, card.source, card.target, card.expected, task.acceptance])).digest('hex');
-    if (this.config.approvalGuard?.enabled) {
-      const ttl = this.config.approvalGuard.ttlMs ?? 86400000;
+    if (card.kind==='merge'||card.kind==='handoff'||this.config.approvalGuard?.enabled) {
+      const ttl = this.config.approvalGuard?.ttlMs ?? 86400000;
       if (!Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 7*86400000) throw Error('审批有效期无效。');
       card.expiresAt = Date.now()+ttl;
       card.confirmTarget = card.kind === 'destructive_write';
       card.scope = approvalScope(this.config,task,card);
+    }
+    if(gitCard(card)){
+      if(!card.id||!sha.test(card.source??'')||typeof card.target!=='string'||!card.target.startsWith('refs/heads/')||
+         card.taskId!==task.id||card.version!==task.version||card.kind==='merge'&&!sha.test(card.expected??'')||
+         card.kind==='handoff'&&card.target!==handoffRef(task.id,task.version))
+        throw Error('审批项目或目标身份不完整。');
+      card.contract=APPROVAL;
+      card.projectIdentity=projectIdentity(this.config);
+      card.queueScope=this.store.queueIdentity();
+      const seal=this.#seal(card);
+      this.#event(card,'approval_prepared_v2',{seal},'prepared');
+      if(card.status==='approved')this.#event(card,'approval_decision_v2',
+        {seal,decision:'approved',decidedAt:card.decidedAt,decidedBy:card.decidedBy??null},'decision');
     }
     this.put(card);
     if (card.status === 'denied') return card;
@@ -197,7 +369,7 @@ export class Approvals {
   async #mergeDraft(task, branch) {
     const project = this.config.projectPath;
     const target = await resolveBranch(project, branch);
-    const [source, expected, checkedOut] = await Promise.all([
+    const [source, expected, checkedOut] = await completeReads([
       verifiedCommit(this.config, task.worktreePath), refHead(project, target), git(project, 'worktree', 'list', '--porcelain'),
     ]);
     if (source !== task.result.verifiedCommit) throw new Error('来源提交与复核记录不一致，请先重新复核。');
@@ -207,8 +379,8 @@ export class Approvals {
       throw new Error('目标分支正在工作区检出。为避免改动当前工作目录，请释放该分支后重新申请。');
     }
     const already = preview.method === 'already';
-    const description = already ? '' :
-      (await git(project, 'diff', '--stat', expected, preview.tree ?? source, '--')).slice(0, 1600);
+    const description = already ? '' : (preview.summary ?? (await git(project, 'diff', '--stat', expected, preview.tree ?? source, '--')).slice(0,1600));
+    delete preview.summary;
     return { source, target, expected, preview, already, description };
   }
 
@@ -251,10 +423,10 @@ export class Approvals {
     });
   }
 
-  prepareMerge(id, version, branch) { return this.#prepareBranch('merge', id, version, branch); }
-  prepare(id, version) { return this.#prepareBranch('handoff', id, version); }
+  prepareMerge(id, version, branch,owns) { return this.#prepareBranch('merge', id, version, branch,owns); }
+  prepare(id, version,owns) { return this.#prepareBranch('handoff', id, version,undefined,owns); }
 
-  async #prepareBranch(kind, id, version, branch) {
+  async #prepareBranch(kind, id, version, branch,owns=()=>true) {
     if (!approvalTaskId.test(id)) throw new Error('任务编号无效。');
     const task = this.store.get(id);
     const merging = kind === 'merge';
@@ -267,15 +439,17 @@ export class Approvals {
         '需要当前版本已通过验证且具有独立工作区的任务。');
     }
     const existing = !merging && this.byTask(id, version, kind);
-    if (existing) return existing;
+    if (existing&&!this.#replaceable(existing)) return existing;
     const { source, target, expected, preview, already, description } = merging
       ? await this.#mergeDraft(task, branch) : await this.#handoffDraft(task, id);
     return this.store.transaction(() => {
       const latest = this.store.get(id);
+      if(!owns())throw Error('原审批准备的授权已经结束。');
       const unchanged = merging ? latest.result?.verifiedCommit === source : latest.worktreePath === task.worktreePath;
       if (latest.version !== version || !unchanged || !usable(latest)) {
         throw new Error(merging ? '任务或复核记录已变化，请刷新。' : '任务已有变化，请刷新后重新申请。');
       }
+      if(this.#hasGitConflict(id,target))throw Error('原 Git 操作尚待对账，拒绝生成新审批。');
       const prior = this.byTask(id, version, kind);
       if (merging) {
         if (activeCards.includes(prior?.status)) throw new Error('这项任务已有进行中的合并审批。');
@@ -286,7 +460,7 @@ export class Approvals {
         return this.register(card, latest, already ? `本地分支 ${branch} 已经包含已复核的来源提交。` :
           `等待批准合入本地分支 ${branch}。`);
       }
-      if (prior) return prior;
+      if (prior&&!this.#replaceable(prior)) return prior;
       const policy = this.handoffPolicy(latest, source, target);
       if (policy.mode) this.store.event(id, 'action_policy_evaluated', { ...policy, source, target, version });
       const automatic = policy.decision === 'allow';
@@ -301,8 +475,22 @@ export class Approvals {
     });
   }
 
+  #hasGitConflict(taskId,target,except=''){
+    // Check the original persisted cards, not a marker populated by a later
+    // tick. Any unresolved approved/applying Git operation on this task or
+    // target excludes alternatives, including legacy cards without scope.
+    return Boolean(this.store.statement(`SELECT 1 FROM approval_cards WHERE id<>?
+      AND (kind='handoff' OR kind LIKE 'handoff:%' OR kind='merge' OR kind LIKE 'merge:%')
+      AND (json_extract(data,'$.status') IN ('approved','applying') OR json_extract(data,'$.scopeBlocked')=1)
+      AND (task_id=? OR json_extract(data,'$.target')=?) LIMIT 1`).get(except,taskId,target));
+  }
+
   assertScope(card, task) {
-    if (card.scope || this.config.approvalGuard?.enabled) {
+    if(gitCard(card)&&(!this.#prepared(card)||card.status==='pending'&&!this.#unclaimed(card)||
+       card.status==='approved'&&(!this.#unclaimed(card)||!this.#decided(card))||
+       card.status==='applying'&&!this.#decided(card)))
+      throw Error('审批已过期或缺少原步骤账，旧批准无效。');
+    if (card.kind==='merge'||card.kind==='handoff'||card.scope||this.config.approvalGuard?.enabled) {
       if (this.store.pausedBy(task) || task.version !== card.version || !(card.expiresAt > Date.now()) ||
           card.scope !== approvalScope(this.config,task,card) ||
           evaluateActionPolicy(this.config.actionPolicy,{type:card.kind}).decision === 'deny') {
@@ -341,6 +529,8 @@ export class Approvals {
       if (task.state !== 'awaiting_approval') throw new Error('任务已离开待审批状态。');
       if (decision === 'approve') {
         this.assertScope(card, task);
+        if((card.kind==='merge'||card.kind==='handoff')&&this.#hasGitConflict(card.taskId,card.target,card.id))
+          throw Error('原 Git 批准或操作尚待对账，禁止批准替代操作。');
         if (card.confirmTarget && confirmation !== card.target) throw Error('请再次输入完整操作目标。');
       }
       if (decision === 'approve' && card.kind === 'self_heal_apply') {
@@ -350,6 +540,8 @@ export class Approvals {
       }
       card.status = decision === 'approve' ? 'approved' : 'rejected';
       card.decidedAt = stamp();
+      if(gitCard(card)&&card.status==='approved')this.#event(card,'approval_decision_v2',
+        {seal:this.#seal(card),decision:card.status,decidedAt:card.decidedAt,decidedBy:null},'decision');
       this.put(card);
       if (manualActions.includes(card.kind)) {
         const detail = card.status === 'approved'
@@ -366,9 +558,9 @@ export class Approvals {
     });
   }
 
-  async #cleanMergeWorktree(card, mode = 'cleanup-if-present') {
-    try { await targetWorktree(this.config, card, mode); }
-    catch { this.store.event(card.taskId, 'merge_workspace_cleanup_needed', { approvalId: card.id }); }
+  async #cleanMergeWorktree(card, mode, fx) {
+    try { await targetWorktree(this.config, card, mode, fx); }
+    catch { /* A missing ACK stays on the original claim; a retired grant must not write. */ }
   }
 
   async #requireSource(card, message) {
@@ -376,46 +568,52 @@ export class Approvals {
     if (await (card.kind === 'merge' ? verified.catch(() => null) : verified) !== card.source) throw new Error(message);
   }
 
-  async applyMerge(card) {
+  async applyMerge(card,fx,saveHead) {
     const project = this.config.projectPath;
     const label = card.target.startsWith('refs/heads/') ? card.target.slice(11) : '';
     if (!sha.test(card.expected) || (await resolveBranch(project, label)) !== card.target ||
         !['already', 'fast-forward', 'merge-commit'].includes(card.method)) throw new Error('合并审批记录无效。');
     const observed = await refHead(project, card.target);
     if (card.resultHead && observed === card.resultHead) {
-      await this.#cleanMergeWorktree(card);
       return card;
     }
     if (observed !== card.expected) throw new Error('目标分支已变化，旧批准无效，请重新申请合并。');
     const staleSource = '来源提交或工作区已变化，旧批准无效，请重新复核。';
     await this.#requireSource(card, staleSource);
+    const preview=await mergePreview(project,card.expected,card.source);
+    if(preview.method!==card.method||(preview.tree??null)!==(card.tree??null))throw Error('具体批准的 Git 树预检已变化。');
     if (card.method === 'already') return { ...card, resultHead: observed };
-    await targetWorktree(this.config, card);
+    if((await git(project,'worktree','list','--porcelain')).split(/\r?\n/).includes('branch '+card.target))throw Error('目标分支正在其他工作区检出。');
+    await targetWorktree(this.config, card,'claim',fx);
     try {
       if (!card.resultHead) {
         let resultHead = card.source;
         if (card.method === 'merge-commit') {
           if (!sha.test(card.tree ?? '')) throw new Error('批准的合并树无效。');
-          resultHead = await git(project, '-c', 'user.name=Super-agent', '-c', 'user.email=super-agent@localhost',
+          const tree=(await fx('merge-tree',()=>git(project,'merge-tree','--write-tree',card.expected,card.source))).split(/\r?\n/,1)[0];
+          if(tree!==card.tree)throw Error('批准的合并树与实际不一致。');
+          await assertTreeAttributes(project,tree);
+          resultHead = await fx('commit-tree',()=>git(project, '-c', 'user.name=Super-agent', '-c', 'user.email=super-agent@localhost',
             '-c', 'commit.gpgsign=false', 'commit-tree', card.tree, '-p', card.expected, '-p', card.source,
-            '-m', `Merge approved task ${card.taskId} v${card.version}`);
+            '-m', `Merge approved task ${card.taskId} v${card.version}`));
         }
         if (!sha.test(resultHead)) throw new Error('Git 未返回可确认的合并提交。');
         card = { ...card, resultHead };
-        this.put(card);
+        saveHead(resultHead);
       }
       await this.#requireSource(card, staleSource);
+      await assertTreeAttributes(project,card.resultHead);
       // Force a fixed expected head, even if another process moved the branch after preflight.
-      this.assertScope(card,this.store.get(card.taskId));
-      await git(project, 'update-ref', '--no-deref', card.target, card.resultHead, card.expected);
+      this.assertScope(this.get(card.id),this.store.get(card.taskId));
+      await fx('update-ref',()=>git(project, 'update-ref', '--no-deref', card.target, card.resultHead, card.expected));
       return card;
-    } finally { await this.#cleanMergeWorktree(card, 'cleanup'); }
+    } finally { await this.#cleanMergeWorktree(card, 'cleanup',fx); }
   }
 
-  async applyHandoff(card, task) {
+  async applyHandoff(card, task,fx) {
     const project = this.config.projectPath;
     const existing = await refHead(project, card.target);
-    if (existing === card.source) return;
+    if (existing === card.source) return 'observed';
     if (existing) throw new Error('目标分支已存在且指向不同提交。');
     await this.#requireSource(card, '来源提交或工作区已变化，原批准不能继续。');
     const policy = this.handoffPolicy(task, card.source, card.target);
@@ -424,54 +622,101 @@ export class Approvals {
       throw new Error('项目规则已变化或拒绝当前交接，旧批准无效。');
     }
     if (!awaitsApproval(this.store.get(card.taskId), task.version)) throw new Error('任务版本已变化。');
-    this.assertScope(card,this.store.get(card.taskId));
-    await git(project, 'update-ref', '--no-deref', card.target, card.source, '0'.repeat(card.source.length));
+    this.assertScope(this.get(card.id),this.store.get(card.taskId));
+    await fx('update-ref',()=>git(project,'update-ref','--no-deref',card.target,card.source,'0'.repeat(card.source.length)));
   }
 
-  async execute() {
-    const rows = this.store.statement(`SELECT data FROM approval_cards WHERE (kind='handoff' OR kind LIKE 'merge:%')
+  async execute(grant=this.store.acquiredOwner) {
+    const rows = this.store.statement(`SELECT data FROM approval_cards WHERE (kind='handoff' OR kind LIKE 'handoff:%' OR kind='merge' OR kind LIKE 'merge:%')
       AND json_extract(data, '$.status') IN ('approved', 'applying')`).all();
     for (const { data } of rows) {
-      const card = JSON.parse(data);
-      const task = this.store.get(card.taskId);
-      if (!awaitsApproval(task, card.version)) {
-        this.put({ ...card, status: 'stale' });
+      const card=JSON.parse(data);
+      const task=this.store.get(card.taskId);
+      // Keep the old unknown authorization active and visible for manual
+      // reconciliation. Do not expire it into permission for a new card/step.
+      if(typeof card.scope!=='string'||!(/^[a-f0-9]{64}$/.test(card.scope))){
+        this.store.transaction(()=>{
+          if(grant?!authorized(this.store,grant):Boolean(this.store.controller()?.owner))return;
+          const row=this.get(card.id);
+          if(!['approved','applying'].includes(row.status)||row.scopeBlocked||
+            (typeof row.scope==='string'&&/^[a-f0-9]{64}$/.test(row.scope)))return;
+          const detail='旧 Git 批准缺少原授权范围，请人工核对原批准及目标，禁止重发或新建替代操作。';
+          this.put({...row,scopeBlocked:true,scopeBlockReason:detail});
+          this.store.event(row.taskId,'approval_scope_unconfirmed',{approvalId:row.id,operationId:row.operationId,status:row.status},'approval-scope-unconfirmed:'+row.id);
+          const current=this.store.get(row.taskId);
+          if(awaitsApproval(current,row.version))this.store.put({...current,detail});
+        });
         continue;
       }
+      // A version change cannot settle an old claim or authorize a replacement.
+      if (!awaitsApproval(task, card.version)) continue;
       const isMerge = card.kind === 'merge';
+      // A legacy branch card without the original scoped authorization is read-only.
+      if(typeof card.scope!=='string'||!(/^[0-9a-f]{64}$/.test(card.scope)))continue;
+      if(card.status==='approved'){
+        try{this.assertScope(card,task)}catch{
+          try{await this.#closeUnsent(card,()=>grant?authorized(this.store,grant):!this.store.controller()?.owner)}catch{/* frozen */}
+          continue;
+        }
+      }
       if ((card.kind === 'handoff' && card.target !== handoffRef(card.taskId, card.version)) || !sha.test(card.source)) {
         throw new Error('审批记录的 Git 操作超出范围。');
       }
-      let settled = { ...card, status: 'applying' };
-      if (!this.store.transaction(() => {
-        const latest = this.get(card.id);
-        if (!['approved','applying'].includes(latest.status) || latest.resultHead !== card.resultHead ||
-            !awaitsApproval(this.store.get(card.taskId),card.version)) return false;
-        if (latest.status === 'approved') this.store.event(card.taskId,'approval_claimed',
-          {approvalId:card.id,operationId:card.operationId},'approval-claim:'+card.id);
-        this.put(settled);
-        return true;
-      })) continue;
-      let failure;
-      try {
-        if (isMerge) settled = await this.applyMerge(settled);
-        else await this.applyHandoff(settled, task);
-      } catch (error) {
-        if (error.killed || error.code === 'ETIMEDOUT') continue;
-        if (isMerge) await this.#cleanMergeWorktree(card);
-        settled = this.get(card.id);
-        const alreadyApplied = settled.resultHead &&
-          await refHead(this.config.projectPath, card.target).catch(() => '') === settled.resultHead;
-        if (!alreadyApplied) failure = error.cmd ? 'Git 未完成本地操作，请核对目标分支后重新申请。' : error.message;
+      const owns=()=>grant?authorized(this.store,grant):!this.store.controller()?.owner;
+      const fp=c=>JSON.stringify([c.id,c.taskId,c.version,c.operationId,c.kind,c.source,c.target,c.expected,c.method,c.tree,c.workspace,c.scope,c.expiresAt,c.decidedAt,c.decidedBy,c.policy?.policyFingerprint]);
+      const fingerprint=fp(card),isOriginal=()=>{const current=this.get(card.id);return owns()&&fp(current)===fingerprint&&awaitsApproval(this.store.get(card.taskId),card.version)&&!this.#hasGitConflict(card.taskId,card.target,card.id)};
+      if(!isOriginal())continue;
+      try{await assertSafeGit(this.config.projectPath)}catch{continue}
+      if(!isOriginal())continue;
+      let settled, failure;
+      if(card.status==='applying'){
+        // A successor (and a concurrent observer) may read, never re-send or clean up.
+        const head=await refHead(this.config.projectPath,card.target).catch(()=>null);
+        const expected=isMerge?card.resultHead:card.source;
+        if(!expected||head!==expected||!isOriginal()||this.get(card.id).gitClaim?.id!==card.gitClaim?.id)continue;
+        if(card.gitClaim&&(!['ack','admitted'].includes(card.gitClaim.steps?.['update-ref'])||Object.entries(card.gitClaim.steps).some(([s,status])=>s!=='update-ref'&&status==='admitted')))continue;
+        settled={...card,resultHead:expected,reconciliation:'observed',cleanupNeeded:card.gitClaim?.steps?.['worktree-add']==='ack'&&card.gitClaim?.steps?.['worktree-remove']!=='ack'};
+      }else{
+        const claim={id:randomUUID(),owner:grant??null,steps:{}};
+        if(!this.store.transaction(()=>{
+          const last=this.get(card.id);if(!isOriginal()||last.status!=='approved'||last.gitClaim)return false;
+          this.assertScope(last,this.store.get(last.taskId));
+          this.put({...last,status:'applying',gitClaim:claim});
+          this.store.event(card.taskId,'approval_claimed',{approvalId:card.id,operationId:card.operationId,claim:claim.id},'approval-claim:'+card.id);
+          return true;
+        }))continue;
+        const current=()=>{const row=this.get(card.id);if(!isOriginal()||row.status!=='applying'||row.gitClaim?.id!==claim.id)throw Error('原审批授权已变化，冻结本次 Git 操作。');this.assertScope(row,this.store.get(card.taskId));return row};
+        const fx=async(step,send)=>{
+          this.store.transaction(()=>{const row=current(),steps=row.gitClaim.steps;
+            if(step==='worktree-remove'&&steps['worktree-add']!=='ack')throw Error('没有可确认的工作区创建回执。');
+            if(steps[step]||Object.values(steps).includes('admitted'))throw Error('原 Git 步骤结果未知，仅可只读对账。');
+            steps[step]='admitted';this.#event(row,'approval_step_v2',{seal:this.#seal(row),claim:claim.id,step,phase:'admitted'},step+'-admitted');this.put(row)});
+          const result=await this.store.transaction(()=>{const row=current();if(row.gitClaim.steps[step]!=='admitted'||this.#proof(row,step+'-admitted','approval_step_v2')?.claim!==claim.id)throw Error('Git 步骤已改变。');return {p:send()}}).p;
+          this.store.transaction(()=>{const row=current();if(row.gitClaim.steps[step]!=='admitted')throw Error('原步骤待核。');row.gitClaim.steps[step]='ack';this.#event(row,'approval_step_v2',{seal:this.#seal(row),claim:claim.id,step,phase:'ack'},step+'-ack');this.put(row)});
+          return result;
+        };
+        const saveHead=head=>this.store.transaction(()=>{const row=current();if(row.resultHead&&row.resultHead!==head)throw Error('Git 结果冲突。');this.put({...row,resultHead:head})});
+        try {
+          if(isMerge){settled=await this.applyMerge(card,fx,saveHead)}
+          else {const observed=await this.applyHandoff(card,task,fx);settled={...card,resultHead:card.source,...(observed&&{reconciliation:'observed'})}}
+        }catch(error){
+          const last=this.get(card.id);
+          if(!isOriginal()||Object.values(last.gitClaim?.steps??{}).includes('admitted')||error.killed||error.code==='ETIMEDOUT')continue;
+          failure=error.cmd?'Git 未完成本地操作，请核对目标分支后重新申请。':error.message;
+          settled=last;
+        }
+        settled={...settled,gitClaim:this.get(card.id).gitClaim};
+        if(settled.gitClaim.steps['worktree-add']==='ack'&&settled.gitClaim.steps['worktree-remove']!=='ack')settled.cleanupNeeded=true;
+        if(Object.values(settled.gitClaim.steps).includes('admitted'))continue;
       }
       this.store.transaction(() => {
         const latest = this.store.get(card.taskId);
-        if (this.get(card.id).status !== 'applying') return;
+        if (!isOriginal()||this.get(card.id).status !== 'applying'||this.get(card.id).gitClaim?.id!==settled.gitClaim?.id) return;
         const stale = failure && /旧批准无效|重新复核/.test(failure);
         this.put({ ...settled, status: failure ? (stale ? 'stale' : 'blocked') : 'applied', finishedAt: stamp(), failure });
-        this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, operationId: card.operationId, target: card.target, resultHead: settled.resultHead });
+        this.store.event(card.taskId, failure ? 'approval_blocked' : 'approval_applied', { approvalId: card.id, operationId: card.operationId, target: card.target, resultHead: settled.resultHead, evidenceKind:settled.reconciliation??'acknowledged',...(settled.cleanupNeeded&&{cleanupNeeded:true}) });
         if (!awaitsApproval(latest, card.version)) return;
-        const detail = failure ?? (isMerge
+        const detail = failure ?? (settled.reconciliation==='observed'?'只读核对到目标分支与批准结果一致；不证明原执行者身份。'+(settled.cleanupNeeded?'专用工作区清理仍待核对。':''):isMerge
           ? `本地分支 ${card.target.slice(11)} 已包含批准的提交。`
           : `已创建本地交接分支 ${card.target.slice(11)}。`);
         this.store.put({ ...latest, state: failure ? 'needs_input' : 'completed', detail });
@@ -582,7 +827,7 @@ export class Approvals {
     const cards = new Map();
     for (const { id, version } of this.store.list({ states: ['awaiting_approval'] })) {
       const card = this.activeForTask(id, version);
-      if (card) cards.set(id, card);
+      if (card) cards.set(id, this.present(card,this.store.find(id)));
     }
     // Only materialize the visible tasks. Preserve insertion order even across A-999.
     const ids = (sql) => JSON.parse(this.store.statement(`SELECT json_group_array(id) AS ids FROM (${sql})`).get().ids);

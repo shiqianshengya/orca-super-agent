@@ -1,0 +1,407 @@
+{
+  "derivedSHA256": "707fe52480884d59900c6c5937ed027588746a2150209f5a34d4a305da831fba",
+  "cases": {
+    "F11": {
+      "title": "status and escalation bind the quota to the failed turn and reset time",
+      "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+      "parent": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+      "line": 96,
+      "column": 14,
+      "assertion": "assert.equal(result.quota, true);",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": "false",
+          "detailSHA256": "0dff116c6f66ae7a58acb733cf82aae6e7e2eec9f8696f2d4e9540e15839084a"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": "false",
+          "detailSHA256": "0dff116c6f66ae7a58acb733cf82aae6e7e2eec9f8696f2d4e9540e15839084a"
+        }
+      }
+    },
+    "F12": {
+      "title": "quota mail cannot cross identities or revive a historical error in ordinary conversation",
+      "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+      "parent": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+      "line": 121,
+      "column": 12,
+      "assertion": "assert.ok(!result.quota && !result.quotaStop);",
+      "operator": "==",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": "false",
+          "detailSHA256": "7fd05c1a5e6567a76acd57cbc1057c31935d68aae1825d1721e6745573430564"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": "false",
+          "detailSHA256": "7fd05c1a5e6567a76acd57cbc1057c31935d68aae1825d1721e6745573430564"
+        }
+      }
+    },
+    "F13": {
+      "title": "provider rejections bind only to the current failed chat even when state is missing",
+      "fix": "7ba40be5b1157ab90853e8de3f312e9cc732ef9d",
+      "parent": "9a23cab5b7c089f6a8a3cc0d75b4b5dbba0c1830",
+      "line": 265,
+      "column": 16,
+      "assertion": "assert.equal(result.providerRejected, true);",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": null,
+          "detailSHA256": "f166810516ea09cbfee9d43b86c0350b46be4753235b4e306c21e4f72086113b"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": null,
+          "detailSHA256": "f166810516ea09cbfee9d43b86c0350b46be4753235b4e306c21e4f72086113b"
+        }
+      }
+    },
+    "F14": {
+      "title": "provider rejection survives restart without quota pause, duplicate work or lost evidence",
+      "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+      "parent": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+      "line": 296,
+      "column": 12,
+      "assertion": "assert.equal(db.get(task.id).workerReceipt?.providerRejected, true);",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": null,
+          "detailSHA256": "f166810516ea09cbfee9d43b86c0350b46be4753235b4e306c21e4f72086113b"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": null,
+          "detailSHA256": "f166810516ea09cbfee9d43b86c0350b46be4753235b4e306c21e4f72086113b"
+        }
+      }
+    },
+    "F15": {
+      "title": "provider rejection yields to a verified late report and ignores mismatched sessions",
+      "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+      "parent": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+      "line": 319,
+      "column": 10,
+      "assertion": "assert.equal(wrong.state, 'unknown');",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "'unknown'",
+          "actual": "'idle'",
+          "detailSHA256": "ff33a6540469af8317f3f9fdfef5c4bea9566da1134487398d9ee6472cfb8174"
+        },
+        "26.14.0": {
+          "expected": "'unknown'",
+          "actual": "'idle'",
+          "detailSHA256": "ff33a6540469af8317f3f9fdfef5c4bea9566da1134487398d9ee6472cfb8174"
+        }
+      }
+    },
+    "F16": {
+      "title": "invalid legacy envelopes block both quota and missing-report replays",
+      "fix": "5033d66bff1b5582f1475d841139cd63b063416d",
+      "parent": "f5e96b6329a9f0762f639ce9993cae5e31b84171",
+      "line": 510,
+      "column": 10,
+      "assertion": "assert.equal(invalid.invalidReport, true);",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": null,
+          "detailSHA256": "f166810516ea09cbfee9d43b86c0350b46be4753235b4e306c21e4f72086113b"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": null,
+          "detailSHA256": "f166810516ea09cbfee9d43b86c0350b46be4753235b4e306c21e4f72086113b"
+        }
+      }
+    },
+    "F17": {
+      "title": "a session limit is a quota signal on a bound provider status only",
+      "fix": "3b8e2cba39dbfd6a41966116ff16a10487dfcbb3",
+      "parent": "7cbec4b5bc7d44daa13e005e18a179fbb19fb0d2",
+      "line": 546,
+      "column": 12,
+      "assertion": "assert.equal(Boolean(result.quotaStop), ['error', 'status'].includes(entry.kind) && entry.text === text);",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": "false",
+          "detailSHA256": "0dff116c6f66ae7a58acb733cf82aae6e7e2eec9f8696f2d4e9540e15839084a"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": "false",
+          "detailSHA256": "0dff116c6f66ae7a58acb733cf82aae6e7e2eec9f8696f2d4e9540e15839084a"
+        }
+      }
+    },
+    "F18": {
+      "title": "typed Orca receipts cannot turn malformed output or assistant prose into a provider retry",
+      "fix": "5bd4b2e39896331fa20cb22cf4d4fb36649fe6fd",
+      "parent": "5033d66bff1b5582f1475d841139cd63b063416d",
+      "line": 803,
+      "column": 12,
+      "assertion": "assert.ok(!result.quota);",
+      "operator": "==",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": "false",
+          "detailSHA256": "210571618a6297af388067be06123de5358ba5c8ced413436e3b430d41182eb2"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": "false",
+          "detailSHA256": "210571618a6297af388067be06123de5358ba5c8ced413436e3b430d41182eb2"
+        }
+      }
+    },
+    "F19": {
+      "title": "a bare legacy report needs a matching retry-safe control-plane failure across restarts",
+      "fix": "83e1d53006035525b4e93371c280cccb3ead3493",
+      "parent": "5615afe85dc694e2ce2207dee20c34898964a04e",
+      "line": 893,
+      "column": 14,
+      "assertion": "assert.equal(reopened.get(id).state, ['safe', 'stale-owner'].includes(signal) ? 'running' : 'needs_input', signal);",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "'running'",
+          "actual": "'needs_input'",
+          "detailSHA256": "cd43e2f6a33fa801b4db168140d1af13aff9711c19be116f8677f486e359fd61"
+        },
+        "26.14.0": {
+          "expected": "'running'",
+          "actual": "'needs_input'",
+          "detailSHA256": "cd43e2f6a33fa801b4db168140d1af13aff9711c19be116f8677f486e359fd61"
+        }
+      }
+    },
+    "F20": {
+      "title": "a supervised bare message can only use a matching terminal failure, never an in-flight dispatch",
+      "fix": "83e1d53006035525b4e93371c280cccb3ead3493",
+      "parent": "5615afe85dc694e2ce2207dee20c34898964a04e",
+      "line": 916,
+      "column": 12,
+      "assertion": "assert.equal(Boolean(observation.quota), status === 'failed' && match);",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "false",
+          "actual": "true",
+          "detailSHA256": "de5ab2d862d4b4ff523ccf48841db8ee86a6857b84d7ce8bc871554d20ea4141"
+        },
+        "26.14.0": {
+          "expected": "false",
+          "actual": "true",
+          "detailSHA256": "de5ab2d862d4b4ff523ccf48841db8ee86a6857b84d7ce8bc871554d20ea4141"
+        }
+      }
+    },
+    "F21": {
+      "title": "a stopped quota withdrawal cannot outrank a malformed receipt or current refusal",
+      "fix": "7ffe0372648796633315e3369f8de15e24f01370",
+      "parent": "45d009faa783b3fb57d176f527b8909a13066734",
+      "line": 993,
+      "column": 12,
+      "assertion": "assert.equal(result[field], true, JSON.stringify(result));",
+      "operator": "strictEqual",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": null,
+          "detailSHA256": "4e06529ba4d6133876b7f2e010211cf398972e8b851ef370147c2cb7a5681a60"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": null,
+          "detailSHA256": "4e06529ba4d6133876b7f2e010211cf398972e8b851ef370147c2cb7a5681a60"
+        }
+      }
+    },
+    "F22": {
+      "title": "a report that arrives during worker-stop is read before quota reassignment",
+      "fix": "7ffe0372648796633315e3369f8de15e24f01370",
+      "parent": "45d009faa783b3fb57d176f527b8909a13066734",
+      "line": 1014,
+      "column": 10,
+      "assertion": "assert.ok(reopened.get(id).evidence, 'missing original worker report');",
+      "operator": "==",
+      "samples": {
+        "22.13.1": {
+          "expected": "true",
+          "actual": "~",
+          "detailSHA256": "d3499f6939a29727eab587e3aa975f5977ccf9692f3bf79870fb032684bc2c21"
+        },
+        "26.14.0": {
+          "expected": "true",
+          "actual": "~",
+          "detailSHA256": "d3499f6939a29727eab587e3aa975f5977ccf9692f3bf79870fb032684bc2c21"
+        }
+      }
+    }
+  },
+  "oldC": {
+    "22.13.1": {
+      "C11": {
+        "before": {
+          "outcome": "assertion",
+          "exit": 1
+        },
+        "fix": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "baseline": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "candidate": {
+          "outcome": "assertion",
+          "exit": 1
+        }
+      },
+      "C14": {
+        "before": {
+          "outcome": "assertion",
+          "exit": 1
+        },
+        "fix": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "baseline": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "candidate": {
+          "outcome": "assertion",
+          "exit": 1
+        }
+      },
+      "C15": {
+        "before": {
+          "outcome": "unverified",
+          "exit": 1
+        },
+        "fix": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "baseline": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "candidate": {
+          "outcome": "assertion",
+          "exit": 1
+        }
+      },
+      "C16": {
+        "before": {
+          "outcome": "assertion",
+          "exit": 1
+        },
+        "fix": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "baseline": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "candidate": {
+          "outcome": "assertion",
+          "exit": 1
+        }
+      }
+    },
+    "26.14.0": {
+      "C11": {
+        "before": {
+          "outcome": "assertion",
+          "exit": 1
+        },
+        "fix": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "baseline": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "candidate": {
+          "outcome": "assertion",
+          "exit": 1
+        }
+      },
+      "C14": {
+        "before": {
+          "outcome": "assertion",
+          "exit": 1
+        },
+        "fix": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "baseline": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "candidate": {
+          "outcome": "assertion",
+          "exit": 1
+        }
+      },
+      "C15": {
+        "before": {
+          "outcome": "unverified",
+          "exit": 1
+        },
+        "fix": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "baseline": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "candidate": {
+          "outcome": "assertion",
+          "exit": 1
+        }
+      },
+      "C16": {
+        "before": {
+          "outcome": "assertion",
+          "exit": 1
+        },
+        "fix": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "baseline": {
+          "outcome": "pass",
+          "exit": 0
+        },
+        "candidate": {
+          "outcome": "assertion",
+          "exit": 1
+        }
+      }
+    }
+  }
+}

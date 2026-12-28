@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve, basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash, randomBytes } from 'node:crypto'
@@ -7,12 +7,13 @@ import { allowedPushEndpoint, generateVapidKeys, sanitizeAuditEntry } from './no
 export class Problem extends Error {
   constructor(message, status = 409) { super(message); this.status = status }
 }
+const queueContract='mobile-queue/v2'
 const ownerActions = new Set(['merge','deploy','credential_change','destructive_write','network_publish','github_repo_create','self_heal_apply'])
 const counted = new Set('home board tasks detail handoff notifications audit submit answer supplement pause unpause review rework decide notifications_read push_subscribe push_unsubscribe'.split(' '))
 const requireThat = (ok, message = '请求参数无效，请刷新后重试。') => { if (!ok) throw new Problem(message) }
 const cut = (text, n = 480) => typeof text === 'string' ? text.slice(0, n) : ''
 const stamp = card => createHash('sha256').update(JSON.stringify([card.id, card.taskId, card.kind,
-  card.version, card.source, card.target, card.expected, card.method, card.tree,card.scope,card.expiresAt,card.confirmTarget,card.backup])).digest('hex')
+  card.version, card.source, card.target, card.expected, card.method, card.tree,card.scope,card.expiresAt,card.confirmTarget,card.backup,card.contract,card.queueScope,card.operationId])).digest('hex')
 const idOk = id => typeof id === 'string' && /^A-\d{3,12}(?:\.\d{1,3})?$/.test(id)
 const textOf = (value, max) => {
   requireThat(typeof value === 'string' && value.trim() && value.length <= max, '请填写内容并检查字数。')
@@ -35,22 +36,36 @@ export async function connectQueue(root, { pushHosts } = {}) {
   root = resolve(root)
   const configPath = join(root,'project.json')
   const engine = join(root,'orca-super-agent')
+  let pinned,store;
+  const digestConfig=bytes=>createHash('sha256').update(bytes).digest('hex');
+  const configDigest=()=>digestConfig(readFileSync(configPath));
+  const fileIdentity=file=>{const actual=realpathSync(file),stat=statSync(actual,{bigint:true});requireThat(stat.isFile()&&stat.ino!==0n,'原队列文件不可核实。');return JSON.stringify([process.platform==='win32'?actual.toLowerCase():actual,String(stat.dev),String(stat.ino)])};
   const checkTarget = () => {
     const target = readFileSync(join(root,'queue-target.txt'),'utf8').replace(/^\uFEFF/,'').trim()
     const panel = JSON.parse(readFileSync(join(root,'orca-approval-card','src','local.json'),'utf8').replace(/^\uFEFF/,''))
     for (const path of [target, panel.project]) requireThat(resolve(path).toLowerCase() === configPath.toLowerCase(),
       '桌面调度者与验收卡没有指向同一队列，已停止访问。')
+    if(pinned){
+      let same=false;try{same=configDigest()===pinned.config&&fileIdentity(pinned.database)===pinned.identity}catch{}
+      requireThat(same,'队列绑定或数据文件已变化，停止读取和写入，需重新核对配对。');
+      if(store)store.verifyScope(pinned.projectPath,pinned.mode,{existingOnly:true});
+    }
   }
   checkTarget()
   const mod = name => import(pathToFileURL(join(engine,name+'.mjs')))
   const [{loadConfig},{Store},{taskCommand},{Approvals},{taskQuestion}] =
     await Promise.all(['agent','controller','task-commands','approvals','worker-report'].map(mod))
-  const config = loadConfig(configPath)
-  requireThat(existsSync(join(config.dataDir,'tasks.sqlite')), '未找到原队列，拒绝创建新库。')
-  const store = new Store(config.dataDir)
-  store.verifyScope(config.projectPath,config.mode)
-  store.db.exec('PRAGMA busy_timeout = 1500')
-  store.db.exec(`
+  const configBytes=readFileSync(configPath),originalConfig=digestConfig(configBytes),config=loadConfig(configPath,configBytes),database=join(config.dataDir,'tasks.sqlite');
+  requireThat(existsSync(database),'未找到原队列，拒绝创建新库。');
+  pinned={config:originalConfig,database,identity:fileIdentity(database),projectPath:config.projectPath,mode:config.mode};checkTarget();
+  requireThat(typeof Store.openExistingMobile==='function','桌面队列没有安全的既有库打开协议，请先在桌面端核实。');
+  store=Store.openExistingMobile(config,checkTarget);
+  let approvals;
+  try{
+    store.db.exec('PRAGMA busy_timeout = 1500');
+    store.transaction(()=>{
+    checkTarget();
+    store.db.exec(`
     CREATE TABLE IF NOT EXISTS mobile_usage (
       device_id TEXT NOT NULL, member_id TEXT NOT NULL, operation TEXT NOT NULL,
       count INTEGER NOT NULL, PRIMARY KEY(device_id,member_id,operation)
@@ -68,6 +83,8 @@ export async function connectQueue(root, { pushHosts } = {}) {
       read_at TEXT
     );
     CREATE INDEX IF NOT EXISTS mobile_notifications_created ON mobile_notifications(created_at DESC);
+    CREATE TABLE IF NOT EXISTS mobile_push_attempts (op TEXT PRIMARY KEY, notice_scope TEXT NOT NULL, state TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS mobile_push_pending ON mobile_push_attempts(notice_scope,state);
     CREATE TABLE IF NOT EXISTS mobile_push_subscriptions (
       endpoint TEXT PRIMARY KEY,
       device_id TEXT NOT NULL,
@@ -77,10 +94,9 @@ export async function connectQueue(root, { pushHosts } = {}) {
       created_at TEXT NOT NULL
     );
   `)
-  const approvals = new Approvals(store, config)
-  // Changes made by any desktop connection are recorded in the same transaction.
-  // Bootstrap once, then revisit only changed tasks, including approval-only edits.
-  store.transaction(()=>{
+    approvals=new Approvals(store,config,{existingOnly:true});
+    // Changes made by any desktop connection are recorded in the same transaction.
+    // Bootstrap only mobile-specific tables in the verified desktop queue.
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS mobile_dirty (id TEXT PRIMARY KEY);
       INSERT OR IGNORE INTO mobile_meta VALUES('task_revision','0');
@@ -99,8 +115,18 @@ export async function connectQueue(root, { pushHosts } = {}) {
     }
     if(store.statement("INSERT OR IGNORE INTO mobile_meta VALUES('dirty_v1','1')").run().changes)
       store.db.exec('INSERT OR IGNORE INTO mobile_dirty SELECT id FROM tasks')
-  })
+    checkTarget();
+    });
+  }catch(error){store.close();throw error}
   const command = (operation,input) => taskCommand(store,config,operation,input)
+  const permits=new Set()
+  const hash=values=>createHash('sha256').update(JSON.stringify(values)).digest('hex')
+  const queueScope=typeof store.queueIdentity==='function'?store.queueIdentity():null
+  const operation=(sub,id)=>hash([queueContract,queueScope,id,sub.origin,hash([sub.endpoint]),sub.deviceId])
+  const subscribed=sub=>{
+    const current=store.statement('SELECT * FROM mobile_push_subscriptions WHERE endpoint=?').get(sub.endpoint);
+    return current&&current.device_id===sub.deviceId&&current.origin===sub.origin&&current.p256dh===sub.keys.p256dh&&current.auth===sub.keys.auth
+  }
   const rootName = basename(config.projectPath)
   const get = id => {
     requireThat(idOk(id))
@@ -116,7 +142,8 @@ export async function connectQueue(root, { pushHosts } = {}) {
       .find(c => ['pending','approved','applying'].includes(c?.status))
   }
   function item(t,children=true) {
-    const c = latestCard(t)
+    const rawCard = latestCard(t)
+    const c=rawCard&&approvals.present?approvals.present(rawCard,t):rawCard
     const question = taskQuestion(t)
     const reviewed = Boolean(approvals.byTask(t.id,t.version,'review'))
     const delivery=approvals.delivery?.(t)
@@ -128,6 +155,7 @@ export async function connectQueue(root, { pushHosts } = {}) {
       checks:prior?.checks?.map(({name,status,details,criterionId}) => ({name,status,details:cut(details,1200),criterionId})),
       files:prior?.files?.slice(0,30).map(x=>cut(x,320)), lastInstruction:cut(t.instructions?.at(-1)?.text,1200),
       card:c && {id:c.id, status:c.status, kind:c.kind, source:c.source, target:c.target, expected:c.expected,
+        contract:c.contract,authorityStatus:c.authorityStatus,executionStatus:c.executionStatus,reason:c.reason,canApprove:c.canApprove,canExecute:c.canExecute,
         description:cut(c.description,1600),confirmTarget:c.confirmTarget,backup:c.backup,expiresAt:c.expiresAt,fingerprint:stamp(c)},
       children:children ? t.childIds?.map(id=>summary(get(id))) : undefined }
   }
@@ -401,15 +429,45 @@ export async function connectQueue(root, { pushHosts } = {}) {
     return {id:t.id,version:get(t.id).version}
   }
   return {
-    close:()=>store.close(),
-    syncNotifications,
-    lastNotice:()=>store.statement('SELECT coalesce(max(rowid),0) AS n FROM mobile_notifications').get().n,
-    noticesAfter:seq=>store.statement(`SELECT rowid AS seq,id,kind,task_id AS taskId,version,title,body,created_at AS createdAt
-      FROM mobile_notifications WHERE rowid>? ORDER BY rowid LIMIT 100`).all(seq),
-    pushSubscriptions,
-    removePushSubscription,
-    vapidKeys,
-    recordAudit,
+    contract:queueScope?queueContract:'legacy/read-only',
+    close:()=>{permits.clear();store.close()},
+    syncNotifications:(...args)=>{checkTarget();return syncNotifications(...args)},
+    lastNotice:()=>{checkTarget();return store.statement('SELECT coalesce(max(rowid),0) AS n FROM mobile_notifications').get().n},
+    noticesAfter:seq=>{checkTarget();return store.statement(`SELECT rowid AS seq,id,kind,task_id AS taskId,version,title,body,created_at AS createdAt
+      FROM mobile_notifications WHERE rowid>? ORDER BY rowid LIMIT 100`).all(seq)},
+    reservePush(sub,id) {
+      checkTarget();
+      if(!queueScope)return null
+      // Preserve the old notice lock and old successful operation key through
+      // upgrade. Unknown delivery blocks a new endpoint, origin or device.
+      const scope=hash(['orca-notice-v1',id]),op=operation(sub,id)
+      const old=hash([scope,sub.origin,hash([sub.endpoint]),sub.deviceId])
+      const acquired=store.transaction(()=>{
+        if(!subscribed(sub)||!store.statement('SELECT 1 FROM mobile_notifications WHERE id=?').get(id))return null
+        if(store.statement("SELECT 1 FROM mobile_push_attempts WHERE op=? OR (notice_scope=? AND state IN ('admitted','unknown')) LIMIT 1").get(old,scope))return null
+        return store.statement("INSERT OR IGNORE INTO mobile_push_attempts VALUES(?,?,'admitted')").run(op,scope).changes?op:null
+      })
+      if(acquired)permits.add(acquired)
+      return acquired
+    },
+    issuePush(op,sub,id,eligible,send) {
+      if(!permits.delete(op)||operation(sub,id)!==op)return null
+      return store.transaction(()=>{
+        if(!subscribed(sub)||!store.statement("SELECT 1 FROM mobile_push_attempts WHERE op=? AND state='admitted'").get(op)||
+            !store.statement("SELECT 1 FROM mobile_notifications WHERE id=?").get(id)||eligible()!==true)return {}
+        return {pending:send()}
+      }).pending
+    },
+    settlePush(op,state) {
+      checkTarget();
+      permits.delete(op)
+      if(!['unknown','provider-accepted','expired'].includes(state))throw Error('Invalid push receipt');
+      return store.statement("UPDATE mobile_push_attempts SET state=? WHERE op=? AND state='admitted'").run(state,op).changes;
+    },
+    pushSubscriptions:(...args)=>{checkTarget();return pushSubscriptions(...args)},
+    removePushSubscription:(...args)=>{checkTarget();return removePushSubscription(...args)},
+    vapidKeys:(...args)=>{checkTarget();return vapidKeys(...args)},
+    recordAudit:(...args)=>{checkTarget();return recordAudit(...args)},
     usage() {
       checkTarget()
       return {
@@ -418,6 +476,7 @@ export async function connectQueue(root, { pushHosts } = {}) {
       }
     },
     recordUsage(device, op) {
+      checkTarget();
       if (!counted.has(op)) return
       store.db.prepare(`
         INSERT INTO mobile_usage (device_id,member_id,operation,count) VALUES (?,?,?,1)
@@ -434,7 +493,19 @@ export async function connectQueue(root, { pushHosts } = {}) {
         if(q.op==='home'||q.op==='board'||q.op==='notifications') return read(q)
         return store.transaction(()=>read(q),{deferred:true})
       }
+      requireThat(queueScope,'原桌面队列缺少新版身份，请先从桌面核对，当前仅可读取。')
       try {return change(q, role)} catch(e) {
+        if(q.op==='decide'&&idOk(q.id)){
+          // Never echo a client-controlled body, identifier or failure message.
+          try{
+            checkTarget()
+            const current=latestCard(get(q.id))
+            if(current?.id===q.cardId&&current.version===q.version&&['approve','reject'].includes(q.decision)){
+              recordAudit({action:'decide',taskId:current.taskId,version:current.version,cardId:current.id,
+                deviceId:session?.id,decision:q.decision,outcome:'refused',status:e.status===403?'role-denied':'approval-unconfirmed'})
+            }
+          }catch{/* no write on a foreign binding */}
+        }
         if(e instanceof Problem) throw e
         throw new Problem(/^[\u4e00-\u9fff]/.test(e.message)?cut(e.message,160):'操作未确认，请刷新核对后再继续。')
       }

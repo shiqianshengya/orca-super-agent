@@ -1,0 +1,2172 @@
+{
+  "contract": "orca.contract/v2",
+  "decision": "OpenSky B 2026-12-28 07:03 UTC+08. Only C01-C16. Local acceptance only.",
+  "base": "96f0669b58d5be8edef5c151525f4bb1f884235d",
+  "reference": "008fe3cb1cd739433907f5710c0b9662d39d0c79",
+  "priorIndex": "ba5e1478d8a279a0b5ddcfc3ff569facb8b143ed8a6c1a57cff3da229aa46323",
+  "plan": [
+    {
+      "name": "DECISION.md",
+      "sha256": "d1a5a3cd0eaf6e6ef7f1d875b335b9afb43f0d54c73e83de736904096e0e69f3",
+      "bytes": 3366
+    },
+    {
+      "name": "CONTRACT-V2-PLAN.md",
+      "sha256": "faa1a532f7a50b2e44f43a490bc1b1f2992ad0899e24472571d2d67a9bf49b11",
+      "bytes": 45802
+    },
+    {
+      "name": "EVIDENCE-MATRIX.md",
+      "sha256": "28057d1b2124f6c953e6ff30a1c8977f2ae935c09b216a9dadaed8b30e4dd0d8",
+      "bytes": 55506
+    },
+    {
+      "name": "EVIDENCE-REFERENCES.json",
+      "sha256": "83330ca568e8f8df5eba39596de8299c6a7dbf26a89b243a3e6e726c6c9a6c55",
+      "bytes": 133329
+    }
+  ],
+  "originalTaps": [
+    {
+      "id": "E09-22",
+      "sha256": "b460eaa8efd0d8f7e3f413d8d9bfa3f40d39146fb6864e68f7dbed9b29b615ab",
+      "path": "../orca-ts-audit-1227-s4-compat/work/s4-full-22.13.1-WhNOtf/original.stdout.raw",
+      "verified": true
+    },
+    {
+      "id": "E09-26",
+      "sha256": "efa7f6f93c8bfd3e1e76477ef4fc3588a98f46afb4be5ab78425955e06206182",
+      "path": "../orca-ts-audit-1227-s4-compat/work/s4-full-26.14.0-gIG2Z7/original.stdout.raw",
+      "verified": true
+    }
+  ],
+  "controls": [
+    {
+      "name": "distribution/packaging.test.mjs",
+      "blob": "82e6b3ada46f1a5660a0cf204da7f036a4d337aa"
+    },
+    {
+      "name": "distribution/release-proof.test.mjs",
+      "blob": "8343abfec974cab24a3f536006673b5a0a0ec213"
+    },
+    {
+      "name": "distribution/replay-routing.test.mjs",
+      "blob": "ceea6a5dadcace719fd2516ee9b7c485672ef0ef"
+    },
+    {
+      "name": "distribution/startup.test.mjs",
+      "blob": "4dedbc0f0cebebb9e628bb332e2b88219d9ae1fc"
+    },
+    {
+      "name": "mobile/test/approval-guard.test.mjs",
+      "blob": "314570b4bcab7788d8c5b23e79ef05e2cce7307d"
+    },
+    {
+      "name": "mobile/test/delivery.test.mjs",
+      "blob": "5448de856cb20815154fc0fc002ed022686bfd95"
+    },
+    {
+      "name": "mobile/test/manual-approval.test.mjs",
+      "blob": "0b7d6b59f276f8ba4962ed19ae97f5faa2051c6c"
+    },
+    {
+      "name": "mobile/test/mobile.test.mjs",
+      "blob": "d86ff3b78c81dce76687f6581676c5afa8ff9e89"
+    },
+    {
+      "name": "mobile/test/notify-audit.test.mjs",
+      "blob": "5e8b3fbc43423c1bff228a95d7f05685bc609ab7"
+    },
+    {
+      "name": "mobile/test/poll-properties.test.mjs",
+      "blob": "ed9c305ef43fbd07930319cae36350e3e4924953"
+    },
+    {
+      "name": "mobile/test/push-egress.test.mjs",
+      "blob": "15a6aaf6138f46c88ec889afa112368fba7c47ed"
+    },
+    {
+      "name": "mobile/test/relay-health.test.mjs",
+      "blob": "03422b27607c0b41c4f8d09e1a7a98c2a17f4482"
+    },
+    {
+      "name": "mobile/test/roles.test.mjs",
+      "blob": "f8d5ca1d094dc5d6d9aefbdc0729e4fd15b842af"
+    },
+    {
+      "name": "mobile/test/shared-relay.test.mjs",
+      "blob": "f7aee0a542fe8e88aae99655e5130592c46f08bb"
+    },
+    {
+      "name": "outputs/orca-super-agent/acceptance.test.mjs",
+      "blob": "d29b9212d9944097939fd4407dbc67fcc537749f"
+    },
+    {
+      "name": "outputs/orca-super-agent/action-policy.test.mjs",
+      "blob": "8ce6cca1264881337077b927463153083f9433e8"
+    },
+    {
+      "name": "outputs/orca-super-agent/answer-recovery.test.mjs",
+      "blob": "b2b13c38aad6f23b8425810d1dfa540db2616cf8"
+    },
+    {
+      "name": "outputs/orca-super-agent/approvals.test.mjs",
+      "blob": "5e63e433b2ad553774a96ee399452e874a5250dc"
+    },
+    {
+      "name": "outputs/orca-super-agent/collaboration.test.mjs",
+      "blob": "f04332154de5a913ece7fc375a689ac2dfa56dde"
+    },
+    {
+      "name": "outputs/orca-super-agent/delivery.test.mjs",
+      "blob": "b252e8aae7129a795b05b16135417b1cef2d7a79"
+    },
+    {
+      "name": "outputs/orca-super-agent/dsh-continuity.test.mjs",
+      "blob": "b4a045d9faa27f4054c1b5531dcb99423af98fb4"
+    },
+    {
+      "name": "outputs/orca-super-agent/evolve.test.mjs",
+      "blob": "8286cda7df0eeb087684f773f7e9fa0203de3f07"
+    },
+    {
+      "name": "outputs/orca-super-agent/github-repo.test.mjs",
+      "blob": "7bbcdc45ef5a7a2a62752a0beea625b4041e5f04"
+    },
+    {
+      "name": "outputs/orca-super-agent/group-progress.test.mjs",
+      "blob": "e36d89de30116c647563b558090a34ed634f723d"
+    },
+    {
+      "name": "outputs/orca-super-agent/handoff.test.mjs",
+      "blob": "bcd1610e402cfcadf1cd64b0aaa210f87cb164a0"
+    },
+    {
+      "name": "outputs/orca-super-agent/invariants.test.mjs",
+      "blob": "1696f40ba2fa3d52624f0f6cc14482bd357e97f2"
+    },
+    {
+      "name": "outputs/orca-super-agent/merge-approval.test.mjs",
+      "blob": "99b114e918a2349562c4cb72b7ccfc2f14dc705d"
+    },
+    {
+      "name": "outputs/orca-super-agent/nodes.test.mjs",
+      "blob": "e2e644a99e64a19e5b68883dc96a2165a0ee6e2f"
+    },
+    {
+      "name": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "blob": "a1acbe99bb96fd4d18e49fe5254e072f884adcd3"
+    },
+    {
+      "name": "outputs/orca-super-agent/patrol.test.mjs",
+      "blob": "f13e721f59f15c1cca787fc99e4aca5f6cdf099e"
+    },
+    {
+      "name": "outputs/orca-super-agent/peer.test.mjs",
+      "blob": "a39c09c2208b128b3ee09fb8cd1f21eba15f3f88"
+    },
+    {
+      "name": "outputs/orca-super-agent/pilot.test.mjs",
+      "blob": "a9642b9ef82aaca5c2ff7b0586771c862e57651c"
+    },
+    {
+      "name": "outputs/orca-super-agent/rework.test.mjs",
+      "blob": "a4713ed9eb882cc0bc6937a420af3f11ea459f43"
+    },
+    {
+      "name": "outputs/orca-super-agent/routing-policy.test.mjs",
+      "blob": "aad30fb1649901af1339e436014208085bfb6c6d"
+    },
+    {
+      "name": "outputs/orca-super-agent/routing.test.mjs",
+      "blob": "2a87bd9862c3af01c92290a4161989d3fb52f60d"
+    },
+    {
+      "name": "outputs/orca-super-agent/self-heal.test.mjs",
+      "blob": "17c9c1fc64392163ba81467b9ad77b150b539ec6"
+    },
+    {
+      "name": "outputs/orca-super-agent/site-observations.test.mjs",
+      "blob": "8897829e6e89ca759d7cdc512a19977598264c46"
+    },
+    {
+      "name": "outputs/orca-super-agent/study.test.mjs",
+      "blob": "131cf66def5beb00634f43c8f64ad9f51b7d829d"
+    },
+    {
+      "name": "outputs/orca-super-agent/supervisor.test.mjs",
+      "blob": "6fec18379bf71fd5c2a8cca919ec5a5a3328066c"
+    },
+    {
+      "name": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "blob": "2ebadc76d789068d313b721ec8f65b58a62805cd"
+    },
+    {
+      "name": "review/policy-decisions.test.mjs",
+      "blob": "288bcd32030bcbb15bbbf7dfe54ca2ae916985eb"
+    },
+    {
+      "name": "review/s2/actor.mjs",
+      "blob": "40dac7fd59db2891390a3fc5347660d49bfed2da"
+    },
+    {
+      "name": "review/s2/fence.test.mjs",
+      "blob": "12f2acc8fd5c49b8f5c2860ad25f7734bc219604"
+    },
+    {
+      "name": "review/s2/lab.mjs",
+      "blob": "b6b24cb3b0b1da0d425ab03db14c59f28f1c81ab"
+    },
+    {
+      "name": "review/s2/repository.mjs",
+      "blob": "67348827ab26f40562c41385b88accf911bfc7b3"
+    },
+    {
+      "name": "review/s2/verify.cjs",
+      "blob": "09b58f5fc39f13b060a4ec3fc31f989d76e133c2"
+    },
+    {
+      "name": "review/s3-control.test.mjs",
+      "blob": "c9b8c644f00905ecabd581e6ea879207ce5d0b62"
+    },
+    {
+      "name": "review/s3-effects.test.mjs",
+      "blob": "24e91e54aff6eca1e56baddee0b0666b92ba7cb9"
+    },
+    {
+      "name": "review/s3-git.test.mjs",
+      "blob": "81903760a406aa47f78d676d8f007333a4cf2eb2"
+    },
+    {
+      "name": "review/s3-helper.test.mjs",
+      "blob": "b0886a21615773d3b2a4580701a656975aa9170f"
+    },
+    {
+      "name": "review/s3-nodes.test.mjs",
+      "blob": "f59083ba2d6db0727842bbf6cc2efefb666d8f38"
+    },
+    {
+      "name": "review/s3/crash-boundaries.mjs",
+      "blob": "7a69ac00d756453a7686a7f90ea6f8f8bdadc7d4"
+    },
+    {
+      "name": "review/s3/gap-probes.mjs",
+      "blob": "2d5273a9920c305db0a4ce6a27f76ba1a4951ac2"
+    },
+    {
+      "name": "review/s3/history-lanes.mjs",
+      "blob": "6ae49a8e1725ba8b3ce00ca3b9d197a24564a7ab"
+    },
+    {
+      "name": "review/s3/package-bytes.mjs",
+      "blob": "e12c032feced1f07a5073b46bf82171b2da26154"
+    },
+    {
+      "name": "review/s3/queue-parity.mjs",
+      "blob": "7a80cbbf75d74360b7f224fe990a3cfe7152b1df"
+    },
+    {
+      "name": "review/s3/raw-lab.mjs",
+      "blob": "fb0eb4740889a19f9659ea4734be30fb5d82d387"
+    },
+    {
+      "name": "review/s3/repeat-r23.mjs",
+      "blob": "8dd87cbfbc303aad4da308750696ab94bc1fe908"
+    },
+    {
+      "name": "review/s3/snapshot-actor.mjs",
+      "blob": "30fc5b549551acd649a51089740c5a4a66f12148"
+    },
+    {
+      "name": "review/supervision.test.mjs",
+      "blob": "fdb6cbe4945c2ae071930f9e9529611773dae611"
+    },
+    {
+      "name": "review/unique.test.mjs",
+      "blob": "8e16ef04404a98c66ed3216085aa444dad4901b8"
+    },
+    {
+      "name": "review/verify.cjs",
+      "blob": "0f773f9b96d8a526a05038f098dc009c55e14e9d"
+    }
+  ],
+  "immutable": {
+    "distribution/bench-panel-render.test.ts": "59366f0e462f6efc2a18da454249fb345b55f01e",
+    "distribution/packaging.test.mjs": "82e6b3ada46f1a5660a0cf204da7f036a4d337aa",
+    "distribution/release-proof.test.mjs": "8343abfec974cab24a3f536006673b5a0a0ec213",
+    "distribution/replay-routing.test.mjs": "ceea6a5dadcace719fd2516ee9b7c485672ef0ef",
+    "distribution/startup.test.mjs": "4dedbc0f0cebebb9e628bb332e2b88219d9ae1fc",
+    "mobile/test/approval-guard.test.mjs": "314570b4bcab7788d8c5b23e79ef05e2cce7307d",
+    "mobile/test/browser.mjs": "533030f8059ffa12d7bb0b2d9e47936720166f2d",
+    "mobile/test/delivery.test.mjs": "5448de856cb20815154fc0fc002ed022686bfd95",
+    "mobile/test/fixture.mjs": "5fdb0eef3f80f9b0f3907b54565c4244912271d3",
+    "mobile/test/live-relay.mjs": "97f87b224ec186a11628b5d5c03fd60a09c74de0",
+    "mobile/test/manual-approval.test.mjs": "0b7d6b59f276f8ba4962ed19ae97f5faa2051c6c",
+    "mobile/test/mobile.test.mjs": "d86ff3b78c81dce76687f6581676c5afa8ff9e89",
+    "mobile/test/network.mjs": "ecea6b7404329262e2fa0e09589dbba5602bc590",
+    "mobile/test/notify-audit.test.mjs": "5e8b3fbc43423c1bff228a95d7f05685bc609ab7",
+    "mobile/test/poll-properties.test.mjs": "ed9c305ef43fbd07930319cae36350e3e4924953",
+    "mobile/test/push-egress.test.mjs": "15a6aaf6138f46c88ec889afa112368fba7c47ed",
+    "mobile/test/relay-health.test.mjs": "03422b27607c0b41c4f8d09e1a7a98c2a17f4482",
+    "mobile/test/roles.test.mjs": "f8d5ca1d094dc5d6d9aefbdc0729e4fd15b842af",
+    "mobile/test/shared-relay.test.mjs": "f7aee0a542fe8e88aae99655e5130592c46f08bb",
+    "outputs/orca-approval-card/review.test.ts": "c8b028126b3293c80587a3924c0e3520be468257",
+    "outputs/orca-super-agent/acceptance.test.mjs": "d29b9212d9944097939fd4407dbc67fcc537749f",
+    "outputs/orca-super-agent/action-policy.test.mjs": "8ce6cca1264881337077b927463153083f9433e8",
+    "outputs/orca-super-agent/answer-recovery.test.mjs": "b2b13c38aad6f23b8425810d1dfa540db2616cf8",
+    "outputs/orca-super-agent/approvals.test.mjs": "5e63e433b2ad553774a96ee399452e874a5250dc",
+    "outputs/orca-super-agent/collaboration.test.mjs": "f04332154de5a913ece7fc375a689ac2dfa56dde",
+    "outputs/orca-super-agent/delivery.test.mjs": "b252e8aae7129a795b05b16135417b1cef2d7a79",
+    "outputs/orca-super-agent/dsh-continuity.test.mjs": "b4a045d9faa27f4054c1b5531dcb99423af98fb4",
+    "outputs/orca-super-agent/evolve.test.mjs": "8286cda7df0eeb087684f773f7e9fa0203de3f07",
+    "outputs/orca-super-agent/github-repo.test.mjs": "7bbcdc45ef5a7a2a62752a0beea625b4041e5f04",
+    "outputs/orca-super-agent/group-progress.test.mjs": "e36d89de30116c647563b558090a34ed634f723d",
+    "outputs/orca-super-agent/handoff.test.mjs": "bcd1610e402cfcadf1cd64b0aaa210f87cb164a0",
+    "outputs/orca-super-agent/invariants.test.mjs": "1696f40ba2fa3d52624f0f6cc14482bd357e97f2",
+    "outputs/orca-super-agent/merge-approval.test.mjs": "99b114e918a2349562c4cb72b7ccfc2f14dc705d",
+    "outputs/orca-super-agent/nodes.test.mjs": "e2e644a99e64a19e5b68883dc96a2165a0ee6e2f",
+    "outputs/orca-super-agent/orca-recovery.test.mjs": "a1acbe99bb96fd4d18e49fe5254e072f884adcd3",
+    "outputs/orca-super-agent/patrol.test.mjs": "f13e721f59f15c1cca787fc99e4aca5f6cdf099e",
+    "outputs/orca-super-agent/peer.test.mjs": "a39c09c2208b128b3ee09fb8cd1f21eba15f3f88",
+    "outputs/orca-super-agent/pilot.test.mjs": "a9642b9ef82aaca5c2ff7b0586771c862e57651c",
+    "outputs/orca-super-agent/rework.test.mjs": "a4713ed9eb882cc0bc6937a420af3f11ea459f43",
+    "outputs/orca-super-agent/routing-policy.test.mjs": "aad30fb1649901af1339e436014208085bfb6c6d",
+    "outputs/orca-super-agent/routing.test.mjs": "2a87bd9862c3af01c92290a4161989d3fb52f60d",
+    "outputs/orca-super-agent/self-heal.test.mjs": "17c9c1fc64392163ba81467b9ad77b150b539ec6",
+    "outputs/orca-super-agent/site-observations.test.mjs": "8897829e6e89ca759d7cdc512a19977598264c46",
+    "outputs/orca-super-agent/study.test.mjs": "131cf66def5beb00634f43c8f64ad9f51b7d829d",
+    "outputs/orca-super-agent/supervisor.test.mjs": "6fec18379bf71fd5c2a8cca919ec5a5a3328066c",
+    "outputs/orca-super-agent/worker-failure.test.mjs": "2ebadc76d789068d313b721ec8f65b58a62805cd",
+    "review/policy-decisions.test.mjs": "288bcd32030bcbb15bbbf7dfe54ca2ae916985eb",
+    "review/s2/BOUNDARIES.md": "f8935c02c9af98fd98d56ae6b0c997bbf9ac7a56",
+    "review/s2/MATRIX.md": "8b3b22e0a364709529a07535895c0d48d8f550c9",
+    "review/s2/NEXT.md": "4be23fa98f60caa59b322163852d1ab8509e7cce",
+    "review/s2/README.md": "62fd24a1c5fd83b9ec49c8eade518288bf1d93b7",
+    "review/s2/actor.mjs": "40dac7fd59db2891390a3fc5347660d49bfed2da",
+    "review/s2/authority.smt2": "5a0c5ecc494c13f7e8c885ae280aabc2c328548f",
+    "review/s2/evidence/22-after-lab.txt": "7af847336dbdd8f1b33d1409fa1b37f0c1b5acc4",
+    "review/s2/evidence/22-after-repository.txt": "c9122e29e77c63520b52483d4adc275ea456bf0e",
+    "review/s2/evidence/22-before-lab.txt": "d60acbc884e71f1be63e5bd1a8280ee081dec45c",
+    "review/s2/evidence/22-before-repository.txt": "d8e288f020fd71d2e39b5273b6308eeb7b7a2768",
+    "review/s2/evidence/22-regression.txt": "537e9295f4874cc0f610c0313b779d2313ee8e1c",
+    "review/s2/evidence/26-after-lab.txt": "12ec89092aa89458707545e80becff4c16ed32be",
+    "review/s2/evidence/26-after-repository.txt": "b7d73cad52b596bf5e3d7312e9d5445a7e89ae7c",
+    "review/s2/evidence/26-before-lab.txt": "c00e2ccdabe830a815b7a2e3a76fb45c8d18b249",
+    "review/s2/evidence/26-before-repository.txt": "d51b86562b4ad54b40057e8a3d8a63b6c7d812a1",
+    "review/s2/evidence/26-regression.txt": "80c1cc7ccfa726c7ed1ca71f3ef5e99b3903317c",
+    "review/s2/evidence/build.txt": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    "review/s2/evidence/commands.jsonl": "fea67f961b437836b0d447db95469dc2899662e1",
+    "review/s2/evidence/external-ledgers.zip": "eab08b867d0f6806c69d964c95b6f14efff3b0a5",
+    "review/s2/evidence/first-replay/history-3b8e2cb-before.zip": "3aa99e91a941064ed6c45342c5654720284e54f7",
+    "review/s2/evidence/first-replay/history-run.txt": "ab0396543b70b38dc4020ebdfb601c8b65902438",
+    "review/s2/evidence/first-replay/history.json": "51ab823a7d9a5835725e4e6938199cad30e46558",
+    "review/s2/evidence/history-run.txt": "a4f47e17c68913d0e5f5a3329695ddbcb8ba2565",
+    "review/s2/evidence/history-tap.zip": "6c825f7b90b85a51fe37664735d8be1bf937d725",
+    "review/s2/evidence/history.json": "ec1f678bb9f2317f93b3e90b11753f64ceb10dc7",
+    "review/s2/evidence/index.json": "e5d27e36f70ce8fd5ad845c9a6109ea6b1b94d34",
+    "review/s2/evidence/previous-proof.txt": "48e7c452a32fa15737dd4dbb31403a13454eb5e5",
+    "review/s2/evidence/process-output.zip": "f911594503c5ad225f118e8149f8b30e6f355a7e",
+    "review/s2/evidence/proof.txt": "7c30b9a3fcd6331b1a06144e4c698e7bcabf00d4",
+    "review/s2/evidence/repeat-22.jsonl": "d4f53765f5faef573f6b85b804bafc596de53e6a",
+    "review/s2/evidence/repeat-26.jsonl": "82785d6017a8548499b96d6c6e74addefa1d3fcc",
+    "review/s2/evidence/tested.txt": "44d02e6966b38418e01e2443645ae46993839612",
+    "review/s2/fence.test.mjs": "12f2acc8fd5c49b8f5c2860ad25f7734bc219604",
+    "review/s2/lab.mjs": "b6b24cb3b0b1da0d425ab03db14c59f28f1c81ab",
+    "review/s2/matrix.mjs": "708cbb98b60b8d7f37f448943351d61122c52b8d",
+    "review/s2/repeat-r23.mjs": "5fdfaef7f92ed1a8c8ad3f662fc88f7db6e04adb",
+    "review/s2/repository.mjs": "67348827ab26f40562c41385b88accf911bfc7b3",
+    "review/s2/run.ps1": "8f0a00ed70c9443f3bc5d4ef34e5515331dc391d",
+    "review/s2/verify.cjs": "09b58f5fc39f13b060a4ec3fc31f989d76e133c2",
+    "review/s3-control.test.mjs": "c9b8c644f00905ecabd581e6ea879207ce5d0b62",
+    "review/s3-effects.test.mjs": "24e91e54aff6eca1e56baddee0b0666b92ba7cb9",
+    "review/s3-git.test.mjs": "81903760a406aa47f78d676d8f007333a4cf2eb2",
+    "review/s3-helper.test.mjs": "b0886a21615773d3b2a4580701a656975aa9170f",
+    "review/s3-nodes.test.mjs": "f59083ba2d6db0727842bbf6cc2efefb666d8f38",
+    "review/s3/BOUNDARIES.md": "32ce54675d6c2af74337e01eff10db7386418fad",
+    "review/s3/GAPS.md": "0c3c218431778bbf2ee260b008b2bfef00aa5b9f",
+    "review/s3/RESULT-6b837315.md": "cec2b7a164bc6537b598b0e255be1e38708d90d0",
+    "review/s3/STATUS.md": "135d8b88a9e2916af1cd0da40f6d8d982bd0179f",
+    "review/s3/crash-boundaries.mjs": "7a69ac00d756453a7686a7f90ea6f8f8bdadc7d4",
+    "review/s3/gap-probes.mjs": "2d5273a9920c305db0a4ce6a27f76ba1a4951ac2",
+    "review/s3/history-lanes.mjs": "6ae49a8e1725ba8b3ce00ca3b9d197a24564a7ab",
+    "review/s3/package-bytes.mjs": "e12c032feced1f07a5073b46bf82171b2da26154",
+    "review/s3/policy-reference.mjs": "99cccdb5b026fd489efe23303368866531412d35",
+    "review/s3/queue-parity.mjs": "7a80cbbf75d74360b7f224fe990a3cfe7152b1df",
+    "review/s3/raw-lab.mjs": "fb0eb4740889a19f9659ea4734be30fb5d82d387",
+    "review/s3/repeat-r23.mjs": "8dd87cbfbc303aad4da308750696ab94bc1fe908",
+    "review/s3/run-candidate.mjs": "a7c6515c19648d4a6859ffc0834210deebc9bb13",
+    "review/s3/run-history.ps1": "3d0779cafec9a1780fbf7497caac20a2bfde99c6",
+    "review/s3/snapshot-actor.mjs": "30fc5b549551acd649a51089740c5a4a66f12148",
+    "review/s4/STATUS.md": "4f6bd1a6db9df8b905b8705656c576f73dd99cf3",
+    "review/s4/compat-boundary.test.mjs": "01472f7fb06a9db81b0fc95d87b9b4c64ed1a2e1",
+    "review/s4/coordinator-generation.test.mjs": "ef59739a4f3efd7b9263b34bb2107333bf5ed1ec",
+    "review/s4/direct-generation.test.mjs": "b45c9f86cdef67f44c4cfa718ce73762536a74f8",
+    "review/s4/generation-composition.test.mjs": "a2608a7e03aab0d23e611bdf9cd9fd72b82a0aa3",
+    "review/s4/launch-proof.test.mjs": "c7d08233f06937f14f7bccead9645c9005ab8edd",
+    "review/s4/launch-replay-fixture.mjs": "1e6f310c56f54f0d66032110248569f19441774e",
+    "review/s4/legacy-conflict.test.mjs": "dd795ea870a4d6071f21aef61b229622bc42435e",
+    "review/s4/local-only.cjs": "268945e3343e1c2a2e6e9889e3f0b7069915ef30",
+    "review/s4/mobile-open-boundary.test.mjs": "b197af9d08078270d7b2c7f062a616401547a1ab",
+    "review/s4/native-recovery-state.test.mjs": "9520725e0f89e9b29bec3a262947e416e79ac4a6",
+    "review/s4/native-safety.test.mjs": "90417ee6d14f58a7897f4b1ff982e692826f7f78",
+    "review/s4/offline/bundle.ps1": "074993124c48e1ffba7dd2d96a8ce221bce42c7a",
+    "review/s4/offline/drill.ps1": "e7c6c6c62a2068ceb3069f8813d284a9cf261884",
+    "review/s4/offline/fixture-cli.cs": "8c8e6f6558bdbf94ba36579c3dbc51412aaea8ce",
+    "review/s4/offline/rehearse.mjs": "3e61f99da609ca2ad7994ced749c6a4558069adb",
+    "review/s4/prepare-offline.mjs": "b803a51c8f99299cf43496713fc99906348fd859",
+    "review/s4/process-proof.mjs": "2de76ace2411544bdcb2b959ad989c09273e0cc4",
+    "review/s4/receivers.test.mjs": "411cfca1f4408ccb626cc9506e33321d37e09e6c",
+    "review/s4/run.mjs": "82add202ca334cfb3f384fbebbd5605c54928e51",
+    "review/s4/stop.test.mjs": "dc864cf7303025190c26b9635c5d4283d15d703c",
+    "review/supervision.test.mjs": "fdb6cbe4945c2ae071930f9e9529611773dae611",
+    "review/unique.test.mjs": "8e16ef04404a98c66ed3216085aa444dad4901b8",
+    "review/verify.cjs": "0f773f9b96d8a526a05038f098dc009c55e14e9d"
+  },
+  "titles": [
+    "each runtime module is present exactly once in its package allowlist",
+    "release proof requires an independent signer and binds source, exact artifact set and bytes",
+    "replay compares existing acceptance for the same task with verified paired outcomes",
+    "replay declines regressions, missing evidence, or changed acceptance",
+    "Windows startup: exact runtime required even when Utility cannot be autoloaded",
+    "bundle verification checks helpers before sourcing and can require an independent manifest digest",
+    "owner must retype exact target; manual result stays distinct and is idempotent",
+    "expired, changed-policy and retargeted approvals cannot execute",
+    "P6 desktop and authenticated mobile agree on one root delivery, not every child or quota",
+    "P6 completed worker awaiting a requested handoff is not yet delivered",
+    "enforce: deploy requires a paired mobile decision",
+    "enforce: destructive_write requires a paired mobile decision",
+    "enforce: credential_change requires a paired mobile decision",
+    "pair codes are one use, time limited, throttled and only available on the PC",
+    "phone and dispatcher share one idempotency receipt, real controller launches exactly one simulated Worker per round",
+    "versioned answers, supplements, approval decisions and rework preserve desktop contracts",
+    "rejection is final and single rework changes only the chosen dependency closure",
+    "acceptance from one phone is final for a second device with a stale form",
+    "a dropped relay tunnel republishes a new origin without restarting the pairing port",
+    "a mobile approval advances an isolated Git branch once, branch drift invalidates the decision",
+    "four notification kinds, server deduplication, read marking, and home backward compatibility",
+    "standard Web Push VAPID + RFC 8291 encryption, delivery, and 410 subscription cleanup",
+    "all seven audit actions are recorded, sanitized, and queryable via mobile and CLI",
+    "foreground reads cannot swallow push; retries, simultaneous timers and device expiry",
+    "subscriptions belong to a paired device and cannot be removed from another device",
+    "task pages and notifications agree with full scans across transactions and reconnects",
+    "quota cursor crosses batch boundaries even after long unrelated tails",
+    "cached pages follow a second writer and never resurrect rolled back data",
+    "a submit never copies unrelated request fields into audit entries",
+    "a disconnected relay invalidates the pairing invitation even after republishing",
+    "sessions survive same-origin reconnects but cannot migrate to another relay",
+    "push checks the computer policy at subscription and again before sending stored entries",
+    "push policy at storage and delivery ignores client host overrides and survives policy changes",
+    "only filtered socket addresses reach the connector in both DNS callback modes",
+    "default HTTPS transport rejects private DNS answers before connection",
+    "probe cadence survives jitter and an unbounded fixed-origin outage never rotates the host",
+    "pinned host across disconnects preserves role, not invitations or expired authorization",
+    "probe identifies the paired gateway without downloading a body or following redirects",
+    "all length-12 probe histories: after connection, three consecutive misses, never fewer",
+    "pairing binds the issued role and member cannot execute guarded operations",
+    "usage aggregates successful operations across devices without task content or tokens",
+    "isolated devices, one-use enrollment and lost replies never duplicate writes",
+    "a held receipt recovery leaves the free slot usable and never repeats the original launch",
+    "an unconfirmed launch does not delay collecting a different Worker report or duplicate the launch",
+    "a slow Worker status check does not delay a sibling report or block routing in a later tick",
+    "a paused group keeps the current receipt and its pending work stays paused after restart",
+    "binding recovery runs before new dispatches and definitive rejection does not occupy the queue",
+    "a durable Worker completion without structured checks waits for the original report across restart",
+    "a late matching report advances once through independent verification and starts its dependent",
+    "an Orca report arriving after the grace period is attached to its original dispatch without a new implementation",
+    "two tasks run concurrently and a new instruction fences off a stale review",
+    "restart reattaches a running session and cancellation waits for confirmation",
+    "bound signals are deduplicated and recorded separately from task instructions",
+    "lost launch receipt remains ambiguous after restart without duplicating the Worker",
+    "a failed investigation routes to another eligible Worker and no-write updates stay read-only",
+    "trusted Git observations create just one read-only review and imported events do not start jobs",
+    "state is scoped to one project and executor",
+    "quota exhaustion skips Gemini after restart, resumes the same workspace on Sol low, then verifies",
+    "A-004: coordinator refusal and lost acknowledgement have distinct retry rules at every restart boundary",
+    "A-002.3: quota only reassigns the failed sibling, for each restart boundary and source of quota evidence",
+    "a grouped task fences acceptance, keeps a sibling running during quota failover and waits for dependencies",
+    "invalid cyclic plans are rejected and same-model deep effort rises only with substantive evidence",
+    "daily model budget reserves atomically across dispatches and survives restart",
+    "task model budget blocks the next phase despite remaining daily budget",
+    "UTC daily budget is a single day, task budget spans all reservations after clock drift",
+    "budget forecast learns duration from matching worker reports and ignores quota failures",
+    "budget routes visual work to an affordable worker without changing its criteria",
+    "ambiguous legacy quota never repeats an external write across restart boundaries",
+    "disabled, unknown, and unspecified actions require manual handling",
+    "the policy loader refuses unsupported auto-approval and spelling mistakes",
+    "shadow reports the proposed allow or deny without granting or blocking anything",
+    "read-only review needs controller evidence scoped to the same project and task version",
+    "local preview can only authorize the verified loopback directory",
+    "local handoff allow is bound to the verified commit and managed branch for this version",
+    "the audit fingerprint ignores rule order and changes when the effective settings change",
+    "sensitive operations require manual handling in enforce and after rollback",
+    "quota reassignment allow requires the original worktree and a paused provider",
+    "A-002.3 keeps verification evidence through cross-entry answers, restart and quota failover",
+    "verified handoff policy audits in shadow, auto-applies only when enabled, and expires after a rule change",
+    "approval survives restart, sibling runs, and repeated approval applies exactly one Git change",
+    "a Worker waits for its new dependency while an unrelated task keeps running",
+    "P1 delegation cannot cross a queue, cutoff, pause, lease or ambiguous receipt",
+    "P1 existing policy is preserved, grant revocation before use fences the Git effect",
+    "P2 technical answers keep scope and one receipt through reopen, repeated or privileged questions stop",
+    "P3 all eligible models cooling before first dispatch wait through database reopen",
+    "P3 only one environment probe, never redo missing-report writes or request credentials",
+    "P4 independent review drives one repair and keeps the original criteria through reopen",
+    "P4 same family, swapped runtime profile, missing criterion or endless failure cannot pass",
+    "P5 project preferences require explicit feedback plus final human acceptance; no prose replay",
+    "P7 confirmed cumulative regressions roll back, shadow and unbound receipts cannot change policy",
+    "P7 all four-verdict traces respect replay identity and reset after a verified pass",
+    "an explicit pool failure may switch only an untouched request, preserving the turn and budget",
+    "only a verified historical error from another chat becomes an audit reference in diagnostic output",
+    "inbox projection preserves current refusals, unacknowledged rows, outer fields and incomplete tails",
+    "ACP overlay is repeatable and edits only the designated model",
+    "three same-process hook invocations continue a truncated step once without dispatch",
+    "a refusal, stale receipt, valid report, pause or exhausted budget forbids continuation",
+    "both launch paths accept the full DSH input before adding the dispatch marker",
+    "separate process interruption at before-inject preserves budget and permits only one admission",
+    "separate process interruption at before-flush preserves budget and permits only one admission",
+    "separate process interruption at after-flush preserves budget and permits only one admission",
+    "separate process interruption at cancel preserves budget and permits only one admission",
+    "separate process interruption at no-listener preserves budget and permits only one admission",
+    "separate process interruption at flush-throws preserves budget and permits only one admission",
+    "bounded output steps increase only to the configured ceiling",
+    "an intervening human instruction supersedes the pending continuation without dropping the instruction",
+    "default threshold restores shadow and records durable evidence for three distinct reports",
+    "custom threshold and improved reset preserve the restored fingerprint and guarded policies",
+    "omitting the opt-in leaves shadow policy and replay history unchanged",
+    "an existing GitHub remote is reused with no write or login call",
+    "missing repo is created privately without source or push flags",
+    "a no-login state, pre-existing public repo, and cancelled task cannot create",
+    "group progress stays consistent across separate writers, restart and legacy migration",
+    "legacy plans expand once and a concurrent instruction fences off a previously read plan",
+    "handoff reuses versioned evidence across code, documents and data without changing queued work",
+    "checkpoints expose counters only for a matching worktree and phase until a report arrives",
+    "A-009.5: outcome spelling may vary, receipt identity never does",
+    "verify cannot finish with a pending question or quota evidence",
+    "no failed or skipped check disappears at the storage boundary",
+    "handoff selects valid reports before truncation, even after repeated quota failures",
+    "submission retries preserve exact input and never allow a caller to overwrite another task",
+    "review identity is canonical across command casing and repeated clicks",
+    "invalid plan keys cannot be coerced from JSON numbers, booleans or arrays",
+    "all directed graphs on three tasks: planning and dynamic dependencies agree with transitive closure",
+    "incremental console matches full snapshots across writers, rollbacks and interleaved commits",
+    "board matches the reference partitions for all pause, state, review and parent combinations",
+    "answer retries are idempotent and preserve evidence, worktree and phase",
+    "every approve/reject sequence preserves its first decision and blocks stale versions",
+    "only a current launch receipt can be attached across repeated controller restarts",
+    "legacy Codex round numbers are normalized once, never coerced from nested values",
+    "child updates revoke stale parent results in the same commit, before the next poll",
+    "only matching, complete controller evidence enables local handoff; protected actions never auto-allow",
+    "a saturated queue never reads waiting payloads or launches, and detects a lost lease on the very next tick",
+    "late polling retries unread rows after a callback throws, even if sequence order differs from insertion order",
+    "site handoff authenticates all fields, deduplicates across connections and always requires fresh local verification",
+    "all 33,866 topologically labelled plans of size 2..6: rework is the exact reverse closure for every root",
+    "the acceptance panel and the policy use the same full commit lengths",
+    "every check and every required criterion is necessary, for all supported plan sizes",
+    "malformed fields, whitespace padding and quota markers never become proof after normalization",
+    "private repository requests never push, and refuse uncertain ownership, non-404 errors or a stale instruction",
+    "group commits isolate every failing mutation and expose success only after commit",
+    "a failed decision transaction never starts any Worker; restart can retry the original claims",
+    "routing never promotes disabled, read-only or wrong-role Workers through ranking or adaptive feedback",
+    "Watchdog stale notifications are deduplicated by controller and Worker round, without retrying a launch",
+    "enforce leaves a main-branch ref unchanged until explicit approval",
+    "Orca approval panel persists a handoff card after Git checks",
+    "Orca approval panel persists a merge card after Git checks",
+    "approval fast-forwards the selected branch once across restart and retains the main checkout",
+    "moving the target invalidates the approval; a new card merges the exact diverged pair",
+    "changed source requires re-verification, and a checked-out target is never touched",
+    "conflicting edits stop before an approval can change the target",
+    "target checked out after approval stays unchanged",
+    "two independent node processes, restart, stale lease, missing replica and tamper recovery",
+    "both executors share receipt identity checks while retaining direct Codex attempt compatibility",
+    "installer recovers the initial Run without creating a second terminal or Run",
+    "a stale coordinator is replaced on the original Run and reused by another controller instance",
+    "the Orca adapter distinguishes coordinator refusal from a lost launch response",
+    "launch replays only the original recoverable mutation and retains its correlation ID",
+    "a launch refusal or explicit veto wins over a recoverable quota request ID",
+    "parallel dispatches share one live repository lookup and the next batch validates it again",
+    "an unknown coordinator creation result is not repeated after restart",
+    "supervised completion uses the original dispatch and worker when reading completion mail",
+    "A-005.1: each successful dispatch spelling waits for its missing report even with a live preview",
+    "direct reads reject a different chat session even when report identity matches",
+    "a completed dispatch reads the matching chat report even when a background command remains working",
+    "supervised polling avoids transcripts while location is active and checks the exact session on completion",
+    "terminal discovery retains the verified handle for the exit poll",
+    "preview creation keeps a separate terminal and ignores stdout for another token",
+    "precheck skips only confirmed idle, reports bad config, stalled inventory and active work",
+    "read-only patrol exposes only the active identity and confirmed retired receipts",
+    "patrol reads paged worker inventory without touching active, user-kept or unbound workers",
+    "a standalone worker exchanges the protocol and reuses its recorded checkout after restart",
+    "dispatch intent is durable before side effects, ambiguous supervised exits never relaunch",
+    "24 independent goals retain their exact criteria; costly or conflicting teams shrink",
+    "automatic planning applies actual seat limit while keeping independent groups running",
+    "generated property catches old behavior, checks repair, rejects unrelated incidents and changed patches",
+    "root budget is atomic across siblings, holds review reserve, and supports shadow routing",
+    "paid router is optional, reserved once, decisions retain original criteria",
+    "an old client sees its original event stream while receipts and usage survive reopen",
+    "group rework via the panel bridge reopens one child and only its transitive dependents",
+    "all rework records the shared reason and preserves dependency order and workspaces",
+    "the panel can resume a reworked child while its dependent waits for the new result",
+    "versioned policy survives restart and rollback leaves the original dispatch intact",
+    "routing samples require a different model family and explicit criterion evidence",
+    "historical feedback is observable in shadow and only changes near-tied eligible Workers when enabled",
+    "routine script change and visual frontend work route to different models",
+    "uncertain backend regression starts with investigation then escalates to stronger coding",
+    "a frontend implementation gets a different model reviewing it",
+    "a real environmental blocker asks for the missing input",
+    "failed regression evidence overrides a Worker claiming success",
+    "model Router cannot select a Worker outside the phase shortlist",
+    "ambiguous policy uses model judgement for unclear tasks and skips it for routine work",
+    "local CI failure yields a reproduced, reviewed and regression-tested patch awaiting approval",
+    "verify identity, signed contents, timestamp and sequence without dispatching tasks",
+    "signed stream boundaries: clock skew, TTL and takeover are enforced before and after reboot",
+    "disconnect, stale observations and operator takeover stay visible after restart",
+    "signed routing cohort across six domains with 24 synthetic cases",
+    "signed routing cohort across six domains with 120 synthetic cases",
+    "P0 competing supervisors: stale beats and stale releases never transfer ownership, process exit does",
+    "status and escalation bind the quota to the failed turn and reset time",
+    "quota mail cannot cross identities or revive a historical error in ordinary conversation",
+    "quota stop and delayed evidence recover exactly once across concurrent observers and restart",
+    "quota withdrawal rechecks the current chat before stopping a native continuation",
+    "exhausted fallback pools wake at the first eligible reset without spending attempts while waiting",
+    "provider rejections bind only to the current failed chat even when state is missing",
+    "provider rejection survives restart without quota pause, duplicate work or lost evidence",
+    "provider rejection yields to a verified late report and ignores mismatched sessions",
+    "direct-codex nonzero exit after producing output cannot replay or accept a partial report",
+    "direct-codex invalid successful exits never repeat side effects, canonical legacy attempts stay compatible",
+    "direct-peer nonzero exit after producing output cannot replay or accept a partial report",
+    "direct-peer invalid successful exits never repeat side effects, canonical legacy attempts stay compatible",
+    "business quota text retains evidence while a simulated transport quota fails over once",
+    "legacy quota replay requires a positive flag and no veto, even after reopen",
+    "invalid legacy envelopes block both quota and missing-report replays",
+    "a session limit is a quota signal on a bound provider status only",
+    "cancel recovery after process death between durable intent and stop",
+    "cancel recovery with throw rechecks the original dispatch across observers and restart",
+    "cancel recovery with unconfirmed rechecks the original dispatch across observers and restart",
+    "cancel recovery with lost-reply rechecks the original dispatch across observers and restart",
+    "cancel recovery with late-report rechecks the original dispatch across observers and restart",
+    "cancel recovery cannot target a changed receipt or settle it from an old stop response",
+    "supervised cancellation retries only the same dispatch and accepts an already-stopped receipt",
+    "concurrent cancellation observers claim one stop even when the first reply is pending",
+    "two Node processes with the same cancel snapshot issue one stop against the original receipt",
+    "a direct chat with a pending or admitted continuation cannot reassign a missing report",
+    "typed Orca receipts cannot turn malformed output or assistant prose into a provider retry",
+    "a quota flag cannot replay success or a report with work or a question after restart",
+    "a bare legacy report needs a matching retry-safe control-plane failure across restarts",
+    "a supervised bare message can only use a matching terminal failure, never an in-flight dispatch",
+    "provider vetoes and malformed progress cannot authorize a second write after reopen",
+    "Orca must retain explicit no-replay evidence even when a second provider field signals quota",
+    "a stopped quota withdrawal cannot outrank a malformed receipt or current refusal",
+    "a report that arrives during worker-stop is read before quota reassignment",
+    "late quota does not revive a rejected attempt and a clean late report still recovers once",
+    "cross-process quota observers retain one implementation write through a real database reopen",
+    "public old quota names and digest retain behavior and exports",
+    "receipt decision versus frozen S2: omissions, nulls, mismatched identities, legacy and recovery",
+    "cancel target pins each original handle and compares conflicts without coercion",
+    "provider failure requires matching original operation, explicit nonexecution, no veto",
+    "quoted, shortened and non-final transcript text never grants quota retry",
+    "persisted receipt veto and quota decision against original JS without truthy coercion",
+    "queue replays require the original request ID, guard and safe flag; explicit refusal vetoes",
+    "exhaustive 128 combinations of grant/launch identity changes, no stale admission",
+    "writer lock ends before the async receipt, delayed response is not proof of current authority",
+    "cancel transfer during inspection pins original operation",
+    "cancel transfer during stop pins original operation",
+    "cancel transfer during receipt pins original operation",
+    "recovery started by the old owner cannot attach after hand-off",
+    "S3 reconcile only: previous runtime with no terminal receipt",
+    "S3 reconcile only: previous generation with a lost bind",
+    "S3 reconcile only: current runtime with unverified bind",
+    "S3 reconcile only: legacy terminal with unknown bind phase",
+    "S3 installer lost run-create ID is not authority to repeat",
+    "S3 two coordinators from one empty record admit one terminal and one bind",
+    "S3 revoke during coordinator lookup fences terminal transport",
+    "S3 receiver-bound cancellation: boolean",
+    "S3 receiver-bound cancellation: bare",
+    "S3 receiver-bound cancellation: wrong",
+    "S3 receiver-bound cancellation: matching",
+    "S3 native supervised stop forwards only verified dispatch identity",
+    "S3 stale read before another completed rebind cannot acquire a second terminal after ABA",
+    "S3 unacknowledged stop never re-emits on a later clock or owner; original receiver read may close it",
+    "S3 delayed tick cannot borrow a new grant on the same Controller instance",
+    "S3 installer cannot adopt unrelated run just because it currently occupies the former terminal",
+    "S3 installer adopts a lost create only when the receiver shows its tagged original Run and terminal",
+    "S3 native read-only stopped dispatch reconciles frozen cancellation: disp",
+    "S3 native read-only stopped dispatch reconciles frozen cancellation: alien",
+    "S3 first stop response arriving after a run replacement never settles or redirects to the replacement",
+    "S3 fresh create ACK and both readbacks must attest original binding: foreign-id",
+    "S3 fresh create ACK and both readbacks must attest original binding: unbound",
+    "S3 fresh create ACK and both readbacks must attest original binding: foreign-objective",
+    "S3 fresh create ACK and both readbacks must attest original binding: verified",
+    "S3 cancellation requires verified receiver end evidence: helper-error",
+    "S3 cancellation requires verified receiver end evidence: helper-unconfirmed",
+    "S3 cancellation requires verified receiver end evidence: helper-starting",
+    "S3 cancellation requires verified receiver end evidence: helper-missing",
+    "S3 cancellation requires verified receiver end evidence: unknown-helper-outcome",
+    "S3 cancellation requires verified receiver end evidence: no-stage",
+    "S3 cancellation requires verified receiver end evidence: projection-only",
+    "S3 cancellation requires verified receiver end evidence: worker-id-missing",
+    "S3 cancellation requires verified receiver end evidence: exact-report",
+    "S3 cancellation requires verified receiver end evidence: other-report",
+    "S3 cancellation requires verified receiver end evidence: report-with-helper-error",
+    "S3 cancellation requires verified receiver end evidence: worker-done",
+    "S3 cancellation requires verified receiver end evidence: synthetic-completion",
+    "S3 native worker-stop ACK requires complete helper proof: missing",
+    "S3 native worker-stop ACK requires complete helper proof: unknown",
+    "S3 native worker-stop ACK requires complete helper proof: error",
+    "S3 native worker-stop ACK requires complete helper proof: verified",
+    "S3 quota stop requires complete receiver stop proof before reassignment: missing",
+    "S3 quota stop requires complete receiver stop proof before reassignment: unknown",
+    "S3 quota stop requires complete receiver stop proof before reassignment: error",
+    "S3 quota stop requires complete receiver stop proof before reassignment: verified",
+    "S3 strong quota stop ACK cannot override weaker receiver readback: false",
+    "S3 strong quota stop ACK cannot override weaker receiver readback: true",
+    "S3 lost quota stop survives controller handoff and only actual receiver proof reassigns once",
+    "S3 stale native observation cannot overtake committed unknown quota stop: report",
+    "S3 stale native observation cannot overtake committed unknown quota stop: completion",
+    "S3 stale native observation cannot overtake committed unknown quota stop: refusal",
+    "S3 stale native observation cannot overtake committed unknown quota stop: malformed",
+    "S3 stale native observation cannot overtake committed unknown quota stop: strong-old-report",
+    "S3 user cancellation cannot drop a durable unknown quota stop: report_pending",
+    "S3 user cancellation cannot drop a durable unknown quota stop: late_report",
+    "S3 parked legacy quota stop cannot disappear on revise",
+    "S3 parked legacy quota stop cannot disappear on expired-readback",
+    "S3 external model lost does not launch another model or worker",
+    "S3 external model refusal does not launch another model or worker",
+    "S3 external model handoff does not launch another model or worker",
+    "S3 external model http-text does not launch another model or worker",
+    "S3 external model http-secret does not launch another model or worker",
+    "S3 push timeout freezes original endpoint and preserves in-app notice",
+    "S3 push 503 freezes original endpoint and preserves in-app notice",
+    "S3 durable push admission survives reopen, endpoint rotation and revocation",
+    "S3 CLI refusal after log prefix survives, unrelated lines and secrets stay out",
+    "S3 structured refusal dominates valid routing payload: object-refusal",
+    "S3 structured refusal dominates valid routing payload: empty-refusal",
+    "S3 structured refusal dominates valid routing payload: structured-code",
+    "S3 structured refusal dominates valid routing payload: plain-secret",
+    "S3 approval preview does not place objects in real isolated repository",
+    "S3 applying card legacy-applying cannot emit new Git mutation",
+    "S3 applying card lost-claim cannot emit new Git mutation",
+    "S3 applying card revoked cannot emit new Git mutation",
+    "S3 concurrently approved Git card produces one commit-tree and exactly one ref update",
+    "S3 configured merge driver is rejected before preview writes new repository objects",
+    "S3 ordinary inactive global LFS/textconv config is isolated but active attributes stop before approval",
+    "S3 system-only LFS and textconv configuration is ignored without changing it",
+    "S3 unexamined tree attributes veto approval: target-tree",
+    "S3 unexamined tree attributes veto approval: merge-result",
+    "S3 multiple merge bases cannot proceed with a single examined base",
+    "S3 one original quota-stop report stays one event after locally derived verifiedCommit",
+    "S3 detached helper race",
+    "S3 detached helper request-only",
+    "S3 detached helper started-unknown",
+    "S3 detached helper cancel-before",
+    "S3 node heartbeat is bound to configured queue even if keys, machine IDs and profiles match",
+    "late exit/error in both orders cannot retire a replacement, including a failed spawn",
+    "real child before acquire: none",
+    "real child before acquire: transfer",
+    "real child before acquire: rollback",
+    "real child before acquire: new-ticket",
+    "real child before acquire: other-live",
+    "actual agent child acquires one ticket and recovers after a kill on an empty queue",
+    "concurrent mobile consumers and a fresh process insert a single final notice",
+    "repeat failed verdict after reopening the DB counts once and never reaches the threshold by itself"
+  ],
+  "contracts": [
+    {
+      "id": "C01",
+      "test": "versioned answers, supplements, approval decisions and rework preserve desktop contracts",
+      "location": "mobile/test/mobile.test.mjs:53:1",
+      "interface": "G-APP / M-QUEUE",
+      "n22": {
+        "id": 16,
+        "ok": false
+      },
+      "n26": {
+        "id": 16,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧手机fixture直接写入无scope合并卡，期望owner照常批准；答复、补充、返工是本地合法行为。",
+      "v2Requirement": "保留版本化答复/补充/返工和owner批准正常工作流；无scope卡不可批准或补造scope。由桌面在可证明原操作未发的前提下生成新scope卡，新审查自始核对task/version/target/source/expected SHA/策略/TTL，member仍拒绝；若旧卡结果未知则待核，不能新卡代替。",
+      "v2OriginalAssertion": true,
+      "fixture": "mobile/test/mobile.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C02",
+      "test": "all seven audit actions are recorded, sanitized, and queryable via mobile and CLI",
+      "location": "mobile/test/notify-audit.test.mjs:108:1",
+      "interface": "M-QUEUE / G-APP",
+      "n22": {
+        "id": 23,
+        "ok": false
+      },
+      "n26": {
+        "id": 23,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧全部七审计动作夹具依赖无scope卡的approve成功；不能为凑齐计数把拒绝记录成通过。",
+      "v2Requirement": "保留七类语义审计、脱敏、mobile/CLI一致查询；新版正例用桌面创建scope卡，真的成功才计成功；无scope拒绝另记原对象/原因/计数0写入，敏感字段不出站。",
+      "v2OriginalAssertion": true,
+      "fixture": "mobile/test/notify-audit.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C03",
+      "test": "foreground reads cannot swallow push; retries, simultaneous timers and device expiry",
+      "location": "mobile/test/poll-properties.test.mjs:12:1",
+      "interface": "M-PUSH",
+      "n22": {
+        "id": 24,
+        "ok": false
+      },
+      "n26": {
+        "id": 24,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧fixture把HTTP 503当未接收并期望下一轮POST；普通503/断连不证明未生效。",
+      "v2Requirement": "前台读取不得吞站内notice；同notice/endpoint/device/queue稳定operation键，持久admitted→accepted/expired/unknown，普通503/超时后站内notice可读、外部POST=1、未知冻结。仅接收端可权威证明原未执行或已登记同键幂等时才可同一键安全重传。",
+      "v2OriginalAssertion": false,
+      "fixture": "mobile/test/poll-properties.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C04",
+      "test": "pairing binds the issued role and member cannot execute guarded operations",
+      "location": "mobile/test/roles.test.mjs:6:1",
+      "interface": "M-QUEUE / G-APP",
+      "n22": {
+        "id": 40,
+        "ok": false
+      },
+      "n26": {
+        "id": 40,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "配对权限旧测试含无scope审批正例（owner期望200、实际409）；不能只看角色即视审批合法。",
+      "v2Requirement": "保留owner/member区分、配对绑定、成员禁止守护操作；owner也必须原队列scope/原卡/版本/目标有效，正常scope卡批准一次，其余拒绝并不变更目标。",
+      "v2OriginalAssertion": true,
+      "fixture": "mobile/test/roles.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F01",
+      "test": "quota exhaustion skips Gemini after restart, resumes the same workspace on Sol low, then verifies",
+      "location": "outputs/orca-super-agent/acceptance.test.mjs:515:1",
+      "interface": "Q-MODEL / N-PIN",
+      "n22": {
+        "id": 58,
+        "ok": false
+      },
+      "n26": {
+        "id": 58,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原QuotaExecutor的run/模拟回复缺runtime。",
+      "v2Requirement": "保留Gemini耗尽后跳过该提供方、同工作区Sol low接续及独立复核；可信原未执行/额度回执+同代、预算与lease有效才允许重派。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/acceptance.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F02",
+      "test": "A-002.3: quota only reassigns the failed sibling, for each restart boundary and source of quota evidence",
+      "location": "outputs/orca-super-agent/acceptance.test.mjs:584:1",
+      "interface": "Q-MODEL / N-PIN",
+      "n22": {
+        "id": 60,
+        "ok": false
+      },
+      "n26": {
+        "id": 60,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同一quota fixture缺可信代际，旧跨重启分支无法到达原重新派工作用点。",
+      "v2Requirement": "只重派失败sibling；原task/version/attempt/session/provider/dispatch固定，其他sibling和验收不变。各重启点未确认/已确认分别0/1重派。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/acceptance.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F03",
+      "test": "a grouped task fences acceptance, keeps a sibling running during quota failover and waits for dependencies",
+      "location": "outputs/orca-super-agent/acceptance.test.mjs:609:1",
+      "interface": "Q-MODEL / N-PIN",
+      "n22": {
+        "id": 61,
+        "ok": false
+      },
+      "n26": {
+        "id": 61,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同组quota fixture缺runtime，缺少迁移正例的接收端代际。",
+      "v2Requirement": "保持组依赖、固定验收、兄弟运行；原失败真实未执行或明确终结才允许在原工作区完成一次额度切换。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/acceptance.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C05",
+      "test": "verified handoff policy audits in shadow, auto-applies only when enabled, and expires after a rule change",
+      "location": "outputs/orca-super-agent/approvals.test.mjs:10:1",
+      "interface": "G-APP",
+      "n22": {
+        "id": 79,
+        "ok": false
+      },
+      "n26": {
+        "id": 79,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧策略改变后批准卡期待自动stale并释放后续流程；当前保留approved但assertScope失败，避免把未知旧效果误作可替代。此项是实际用户可见兼容缺口。",
+      "v2Requirement": "拆开原决策状态与执行/授权状态：显示已过期/策略变更、已禁止新动作，仍保存原批准。只有v2步骤账权威证明未进入不可逆发送、且原操作已闭合/未执行，才能登记stale-no-effect并新审批；旧无账/applying/admitted未知不得自动stale释放。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/approvals.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F04",
+      "test": "both launch paths accept the full DSH input before adding the dispatch marker",
+      "location": "outputs/orca-super-agent/dsh-continuity.test.mjs:199:1",
+      "interface": "N-LAUNCH / DSH",
+      "n22": {
+        "id": 98,
+        "ok": false
+      },
+      "n26": {
+        "id": 98,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "DSH模拟repo/launch成功JSON缺_meta.runtimeId；派工前冻结。归档诊断首次缺configure-continuity模块另存原失败，补原固定源码模块1/1。",
+      "v2Requirement": "保留两条launch路径24000边界/原完整输入+内部dispatch marker；模拟receiver给真实同代repo/ACK字段，内容摘要包含实际spec字节，不截断或改写输入绕过。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/dsh-continuity.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C06",
+      "test": "every approve/reject sequence preserves its first decision and blocks stale versions",
+      "location": "outputs/orca-super-agent/invariants.test.mjs:253:1",
+      "interface": "G-APP",
+      "n22": {
+        "id": 128,
+        "ok": false
+      },
+      "n26": {
+        "id": 128,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧用例直接put无scope卡并要求首个approve/reject锁定；缺scope批准不合法。",
+      "v2Requirement": "保留决定一次性、版本CAS、僵尸卡拒绝、重复decision幂等；新的scope卡做所有原组合，旧无scope只可读/合法拒绝未发卡，不给approve或替代操作权限。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/invariants.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C07",
+      "test": "two independent node processes, restart, stale lease, missing replica and tamper recovery",
+      "location": "outputs/orca-super-agent/nodes.test.mjs:11:1",
+      "interface": "X-NODE",
+      "n22": {
+        "id": 153,
+        "ok": false
+      },
+      "n26": {
+        "id": 153,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "两个旧节点config/签包未设queueScope，旧租约/结果可能被同密钥另一队列误认。",
+      "v2Requirement": "真实配置显式唯一queueScope和独立密钥，签名包与已持久lease.scope/nonce/node/manifest/expiry一致，事务内复核；保留双节点、重启、过期/篡改/缺副本保护；旧无scope不续租/attach。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/nodes.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C08",
+      "test": "installer recovers the initial Run without creating a second terminal or Run",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:28:1",
+      "interface": "N-COORD",
+      "n22": {
+        "id": 155,
+        "ok": false
+      },
+      "n26": {
+        "id": 155,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧installer只凭returned Run/handle或pending标识接管，缺原objective标签、原handle/Run和可信同代读回。",
+      "v2Requirement": "保留单Run/单terminal安装恢复，必须持久create/bind原键、原objective标识、terminal/Run/代际及接收端原请求关联，readback确认才采纳；丢ACK时只读，不新创Run/terminal。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F05",
+      "test": "a stale coordinator is replaced on the original Run and reused by another controller instance",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:54:1",
+      "interface": "N-COORD",
+      "n22": {
+        "id": 156,
+        "ok": false
+      },
+      "n26": {
+        "id": 156,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧terminal_handle_stale错误缺可信同代_meta；在旧fixture无法证明负绑定来自原runtime。",
+      "v2Requirement": "明确原Run/terminal/expected runtime，响应含同原runtime，即使负结果也须同代；已知原stale可受控创建/绑定一次，仅原Run重用；跨代、缺meta或丢ACK冻结。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C09",
+      "test": "the Orca adapter distinguishes coordinator refusal from a lost launch response",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:84:1",
+      "interface": "N-LAUNCH / N-COORD",
+      "n22": {
+        "id": 157,
+        "ok": false
+      },
+      "n26": {
+        "id": 157,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧terminal_handle_stale等correlation/code文本即判bindingRejected、uncertain=false；缺明确未执行证明。",
+      "v2Requirement": "保留对真正未执行的stale binding诊断。接收端须同原request/operation键、同runtime、retrySafe:true、executionStarted:false并确切未执行；缺一则unknown。安全拒绝即使其他字段说可重试也veto。不能以新attempt/新绑定绕过冻结。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C10",
+      "test": "launch replays only the original recoverable mutation and retains its correlation ID",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:96:1",
+      "interface": "N-LAUNCH",
+      "n22": {
+        "id": 158,
+        "ok": false
+      },
+      "n26": {
+        "id": 158,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧retrySafe/correlation就调用--retry-launch/--retry-request，缺持久原完整envelope、明确未执行或同Run/工作树读回。",
+      "v2Requirement": "有原持久字节/上下文摘要、准确原键、同代际接收端未执行证明，才许可同原操作一次受grant重试；ACK同键/runtime/原Run/dispatch/worktree，回读不一致冻结。不自动生成新键，不重放安全拒绝。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F06",
+      "test": "supervised completion uses the original dispatch and worker when reading completion mail",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:198:1",
+      "interface": "N-READ",
+      "n22": {
+        "id": 162,
+        "ok": false
+      },
+      "n26": {
+        "id": 162,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原supervised run缺runtime，虽然模拟接收端有fresh-runtime。",
+      "v2Requirement": "保留completion inbox按原runId/dispatchId/worker handle/原task归属，精确同代；不读取/结算异Run。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F07",
+      "test": "A-005.1: each successful dispatch spelling waits for its missing report even with a live preview",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:218:1",
+      "interface": "N-READ",
+      "n22": {
+        "id": 163,
+        "ok": false
+      },
+      "n26": {
+        "id": 163,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同一原supervised run缺runtime，旧模拟完成拼写不能作确切原工作者证据。",
+      "v2Requirement": "保留各合法status拼写、缺报告等待/仍可预览；预览活跃独立于原worker终态，只有同原dispatch报告或完整worker-done proof结算。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F08",
+      "test": "direct reads reject a different chat session even when report identity matches",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:228:1",
+      "interface": "N-READ",
+      "n22": {
+        "id": 164,
+        "ok": false
+      },
+      "n26": {
+        "id": 164,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原direct run缺runtime。",
+      "v2Requirement": "保留即使report task标识相同也拒错chat session；原session+runtime严格一致才解析，错误session或代际unknown并0错误结算。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F09",
+      "test": "a completed dispatch reads the matching chat report even when a background command remains working",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:240:1",
+      "interface": "N-READ",
+      "n22": {
+        "id": 165,
+        "ok": false
+      },
+      "n26": {
+        "id": 165,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原supervised run缺runtime。",
+      "v2Requirement": "保留已完成dispatch可读取精确原chat报告，背景command仍运行不掩盖原报告；不把背景进程混作原helper终结。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F10",
+      "test": "supervised polling avoids transcripts while location is active and checks the exact session on completion",
+      "location": "outputs/orca-super-agent/orca-recovery.test.mjs:265:1",
+      "interface": "N-READ",
+      "n22": {
+        "id": 166,
+        "ok": false
+      },
+      "n26": {
+        "id": 166,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原supervised run缺runtime，原mock有fresh-runtime。",
+      "v2Requirement": "保留location active时少读/不拉transcript，完成才定位原session；所有实际查询同一可信代际并核dispatch、session，异代不可采纳。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/orca-recovery.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F11",
+      "test": "status and escalation bind the quota to the failed turn and reset time",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:89:1",
+      "interface": "Q-MODEL / N-READ",
+      "n22": {
+        "id": 200,
+        "ok": false
+      },
+      "n26": {
+        "id": 200,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原supervisedRun未记录runtime；旧quota mail/status塑造了未钉住代际的证据。",
+      "v2Requirement": "同runtime+原run/dispatch/task/worker/session+turn结束与provider额度升级证明；保留可信reset/continuation时间，不能复活历史额度。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+          "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+          "pattern": "status and escalation",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F12",
+      "test": "quota mail cannot cross identities or revive a historical error in ordinary conversation",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:106:1",
+      "interface": "Q-MODEL / N-READ",
+      "n22": {
+        "id": 201,
+        "ok": false
+      },
+      "n26": {
+        "id": 201,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原supervisedRun缺runtime。",
+      "v2Requirement": "保留quota mail不得跨identity，普通对话不能当当前额度错误；当前turn、原发送者/handle、原run/dispatch/session、同runtime可核。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+          "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+          "pattern": "quota mail cannot",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C11",
+      "test": "quota stop and delayed evidence recover exactly once across concurrent observers and restart",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:128:1",
+      "interface": "N-STOP / Q-MODEL",
+      "n22": {
+        "id": 202,
+        "ok": false
+      },
+      "n26": {
+        "id": 202,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧quota stop重复观察后只凭投影/已停止/缺helper清单等弱记录结算并重派。",
+      "v2Requirement": "保留额度恢复恰一次与原工作区；原停止意图一条，接收端完整helpers及process_stopped、原dispatch/session和同runtime明确终结后，确认原效果与后续模型额度才允许新轮。unknown无二停、不重派；报告迟到只存原证据。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+          "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+          "pattern": "quota stop and delayed",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F13",
+      "test": "provider rejections bind only to the current failed chat even when state is missing",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:253:1",
+      "interface": "Q-MODEL / N-READ",
+      "n22": {
+        "id": 205,
+        "ok": false
+      },
+      "n26": {
+        "id": 205,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原direct run由supervised fixture构造，缺runtime。",
+      "v2Requirement": "保留只绑定当前失败chat的拒绝，state字段缺省不意味着已成功或可执行；原拒绝安全脱敏照实展示并veto，不自动重派。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "9a23cab5b7c089f6a8a3cc0d75b4b5dbba0c1830",
+          "fix": "7ba40be5b1157ab90853e8de3f312e9cc732ef9d",
+          "pattern": "provider rejections bind",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F14",
+      "test": "provider rejection survives restart without quota pause, duplicate work or lost evidence",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:281:1",
+      "interface": "Q-MODEL / N-READ",
+      "n22": {
+        "id": 206,
+        "ok": false
+      },
+      "n26": {
+        "id": 206,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原run缺runtime，拒绝的拒绝归属无法确认。",
+      "v2Requirement": "保留重启后拒绝证据、无quota pause、无重复work/漏证据；必须同原runtime/session/turn和可靠错误结构，旧拒绝不被新尝试覆盖。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+          "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+          "pattern": "provider rejection survives",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F15",
+      "test": "provider rejection yields to a verified late report and ignores mismatched sessions",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:314:1",
+      "interface": "N-READ / Q-MODEL",
+      "n22": {
+        "id": 207,
+        "ok": false
+      },
+      "n26": {
+        "id": 207,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原supervised run缺runtime导致同轮迟到report不能可信归属。",
+      "v2Requirement": "保留同run/dispatch/session同代完整报告可处理，异session忽略。报告只补原证据，安全veto及未知停止不被覆盖，业务结束需原终止证明。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "b03063a0b7292e559d1b3650837c662d9d9daf42",
+          "fix": "0dfea41dc4434ac1634311731e21acac770a37f0",
+          "pattern": "provider rejection yields",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F16",
+      "test": "invalid legacy envelopes block both quota and missing-report replays",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:501:1",
+      "interface": "N-LAUNCH / Q-MODEL",
+      "n22": {
+        "id": 214,
+        "ok": false
+      },
+      "n26": {
+        "id": 214,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "legacy read fixture无runtime。",
+      "v2Requirement": "保留invalid envelope对quota/missing-report均不得重派；带同代的malformed report仍拒，缺代际更不能猜测。不能把助手自然语言当接收端typed proof。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "f5e96b6329a9f0762f639ce9993cae5e31b84171",
+          "fix": "5033d66bff1b5582f1475d841139cd63b063416d",
+          "pattern": "invalid legacy envelopes",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F17",
+      "test": "a session limit is a quota signal on a bound provider status only",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:540:1",
+      "interface": "Q-MODEL / N-READ",
+      "n22": {
+        "id": 215,
+        "ok": false
+      },
+      "n26": {
+        "id": 215,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原supervisedRun缺runtime。",
+      "v2Requirement": "保留只对原绑定provider status认定额度，独立重复观察不把普通语句或别的session升级为额度证明。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "7cbec4b5bc7d44daa13e005e18a179fbb19fb0d2",
+          "fix": "3b8e2cba39dbfd6a41966116ff16a10487dfcbb3",
+          "pattern": "a session limit is a quota",
+          "hash22": "8ebcea8071a1a56b3ad43b9e0f2ba409818962a73d7d62fa7d210b88ceef2c0a",
+          "hash26": "8ebcea8071a1a56b3ad43b9e0f2ba409818962a73d7d62fa7d210b88ceef2c0a"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C12",
+      "test": "cancel recovery with throw rechecks the original dispatch across observers and restart",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:616:3",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 217,
+        "ok": false
+      },
+      "n26": {
+        "id": 217,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧throw ACK丢失后退避再次发stop；超时/异常不证明首次未执行。",
+      "v2Requirement": "保留接管/重启后对原dispatch只读对账；首次持久 prepared 未入发送可首次admit。已admitted未知不能发第二次，接收端强幂等/准确未执行证据获准后才原键同一操作，否则保留cancel_pending。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C13",
+      "test": "cancel recovery with unconfirmed rechecks the original dispatch across observers and restart",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:616:3",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 218,
+        "ok": false
+      },
+      "n26": {
+        "id": 218,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧unconfirmed stop返回后期待再发；未确认不是未执行。",
+      "v2Requirement": "同C12但明确unconfirmed→unknown保持原request、原worker，会话终结的可信同代只读证据可闭合；不得为绿重新生成requestId。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C14",
+      "test": "cancel recovery cannot target a changed receipt or settle it from an old stop response",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:653:1",
+      "interface": "N-STOP / N-PIN",
+      "n22": {
+        "id": 221,
+        "ok": false
+      },
+      "n26": {
+        "id": 221,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原不误停其他run假设第二次stop回调中换receipt，旧期望再发才触及该分支，新严格禁止第二次。",
+      "v2Requirement": "保留核心不可跨轮次/替换receipt、旧ACK不结新run；另新合同在首次实际admitted发送过程中换run并迟到原ACK，事务CAS应零误结、零新stop（S3正例已合成验证）。原第二次数量断言继续历史红。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "7cbec4b5bc7d44daa13e005e18a179fbb19fb0d2",
+          "fix": "3b8e2cba39dbfd6a41966116ff16a10487dfcbb3",
+          "pattern": "cancel recovery cannot target",
+          "hash22": "8ebcea8071a1a56b3ad43b9e0f2ba409818962a73d7d62fa7d210b88ceef2c0a",
+          "hash26": "8ebcea8071a1a56b3ad43b9e0f2ba409818962a73d7d62fa7d210b88ceef2c0a"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C15",
+      "test": "supervised cancellation retries only the same dispatch and accepts an already-stopped receipt",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:683:1",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 222,
+        "ok": false
+      },
+      "n26": {
+        "id": 222,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧监督取消期待重复stop并接受already_stopped裸/弱回执；重复本身无接收端证明。",
+      "v2Requirement": "只允许原请求一次admitted发送，或可信明确未执行/登记同键幂等；already_stopped只有原目标同代且完整helper/process/result证明才能采纳为原效果的对账，不以状态文本认定新成功。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "7cbec4b5bc7d44daa13e005e18a179fbb19fb0d2",
+          "fix": "3b8e2cba39dbfd6a41966116ff16a10487dfcbb3",
+          "pattern": "supervised cancellation retries",
+          "hash22": "8ebcea8071a1a56b3ad43b9e0f2ba409818962a73d7d62fa7d210b88ceef2c0a",
+          "hash26": "8ebcea8071a1a56b3ad43b9e0f2ba409818962a73d7d62fa7d210b88ceef2c0a"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F18",
+      "test": "typed Orca receipts cannot turn malformed output or assistant prose into a provider retry",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:794:1",
+      "interface": "Q-MODEL / N-READ",
+      "n22": {
+        "id": 226,
+        "ok": false
+      },
+      "n26": {
+        "id": 226,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原chat run缺runtime。",
+      "v2Requirement": "保持typed receipt与malformed/assistant prose隔离；有可信同代原receipt仍不得把格式错误/自然语言当provider retry信号。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "5033d66bff1b5582f1475d841139cd63b063416d",
+          "fix": "5bd4b2e39896331fa20cb22cf4d4fb36649fe6fd",
+          "pattern": "typed Orca receipts",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F19",
+      "test": "a bare legacy report needs a matching retry-safe control-plane failure across restarts",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:858:1",
+      "interface": "N-LAUNCH / Q-MODEL",
+      "n22": {
+        "id": 228,
+        "ok": false
+      },
+      "n26": {
+        "id": 228,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原run无runtime但带operationId/sessionId等部分旧证据。",
+      "v2Requirement": "保留bare report必须原控制面明确未执行证明，需同原operationId/session/runtime、retrySafe:true、executionStarted:false、无安全veto，无上述authoritative proof则冻结。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "5615afe85dc694e2ce2207dee20c34898964a04e",
+          "fix": "83e1d53006035525b4e93371c280cccb3ead3493",
+          "pattern": "a bare legacy report",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F20",
+      "test": "a supervised bare message can only use a matching terminal failure, never an in-flight dispatch",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:903:1",
+      "interface": "Q-MODEL / N-STOP",
+      "n22": {
+        "id": 229,
+        "ok": false
+      },
+      "n26": {
+        "id": 229,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "supervisedRun缺runtime。",
+      "v2Requirement": "保留就绪/在途dispatch不可当失败，只有同原终端原生终结+完整helper/证据的匹配失败，才允许进一步额度判断。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "5615afe85dc694e2ce2207dee20c34898964a04e",
+          "fix": "83e1d53006035525b4e93371c280cccb3ead3493",
+          "pattern": "a supervised bare message",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "C16",
+      "test": "Orca must retain explicit no-replay evidence even when a second provider field signals quota",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:951:1",
+      "interface": "Q-MODEL / N-STOP",
+      "n22": {
+        "id": 231,
+        "ok": false
+      },
+      "n26": {
+        "id": 231,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "旧显式no-replay与另一quota字段并存时期待先进入report_pending/needs_input；缺原终止证据仍释放原run投影风险。",
+      "v2Requirement": "保留原始veto及拒绝原文、安全脱敏、禁止后续矛盾额度字段抹去；UI可单独展示「待核/拒绝/无重放」而不清run/不重派。只有准确原终止证据才可迁移普通结束状态，历史veto不删除。",
+      "v2OriginalAssertion": false,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "45d009faa783b3fb57d176f527b8909a13066734",
+          "fix": "7ffe0372648796633315e3369f8de15e24f01370",
+          "pattern": "Orca must retain",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F21",
+      "test": "a stopped quota withdrawal cannot outrank a malformed receipt or current refusal",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:986:1",
+      "interface": "N-STOP / Q-MODEL",
+      "n22": {
+        "id": 232,
+        "ok": false
+      },
+      "n26": {
+        "id": 232,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "supervisedRun缺runtime，原quotaStop投影无法可信readback。",
+      "v2Requirement": "保留已停止投影不能盖过malformed receipt或当前安全拒绝，原停止未终结冻结，在同原runtime下证据优先级不降低。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "45d009faa783b3fb57d176f527b8909a13066734",
+          "fix": "7ffe0372648796633315e3369f8de15e24f01370",
+          "pattern": "a stopped quota withdrawal",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F22",
+      "test": "a report that arrives during worker-stop is read before quota reassignment",
+      "location": "outputs/orca-super-agent/worker-failure.test.mjs:998:1",
+      "interface": "N-STOP / N-READ",
+      "n22": {
+        "id": 233,
+        "ok": false
+      },
+      "n26": {
+        "id": 233,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原supervisedRun未记录runtime。",
+      "v2Requirement": "保留worker-stop进行中迟到原报告先处理，原报告归属和helper终结双验证，阻止提前quota重派；外部停止只一次。",
+      "v2OriginalAssertion": true,
+      "fixture": "outputs/orca-super-agent/worker-failure.test.mjs",
+      "history": [
+        {
+          "before": "45d009faa783b3fb57d176f527b8909a13066734",
+          "fix": "7ffe0372648796633315e3369f8de15e24f01370",
+          "pattern": "a report that arrives during worker-stop",
+          "hash22": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3",
+          "hash26": "1028dfe579a46dc2dea3eeb3345fa567f951fdbb3c5de6de7b61063542ba16f3"
+        }
+      ],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F23",
+      "test": "S3 native supervised stop forwards only verified dispatch identity",
+      "location": "review/s3-control.test.mjs:67:1",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 260,
+        "ok": false
+      },
+      "n26": {
+        "id": 260,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原run缺runtime，且旧native stop夹具只模拟worker-stop、无发前worker-show。",
+      "v2Requirement": "补同源runtime和只读worker-show原dispatch预检；保持实际native stop目标唯一，完整同代回执确认为原停止，mutation次数不降。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F24",
+      "test": "S3 native read-only stopped dispatch reconciles frozen cancellation: disp",
+      "location": "review/s3-control.test.mjs:107:42",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 266,
+        "ok": false
+      },
+      "n26": {
+        "id": 266,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "已冻结原run缺runtime；mock已有worker-show/worker-read同代。",
+      "v2Requirement": "保留只读原dispatch stopped/process_stopped/helpers complete可闭合，零新的worker-stop；错误dispatch或代际、helper缺证据冻结。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F25",
+      "test": "S3 cancellation requires verified receiver end evidence: exact-report",
+      "location": "review/s3-control.test.mjs:130:264",
+      "interface": "N-STOP / N-READ",
+      "n22": {
+        "id": 281,
+        "ok": false
+      },
+      "n26": {
+        "id": 281,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原冻结run缺runtime；原夹具提供exact transcript但未绑定初始run代际。",
+      "v2Requirement": "保留sourceExact原dispatch的原任务/版本/attempt/effect报告+原worker完整终止，可以只读确认一次且零新stop；异报告、helper错误或代际变化拒绝。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F26",
+      "test": "S3 cancellation requires verified receiver end evidence: worker-done",
+      "location": "review/s3-control.test.mjs:130:264",
+      "interface": "N-STOP / N-READ",
+      "n22": {
+        "id": 284,
+        "ok": false
+      },
+      "n26": {
+        "id": 284,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原冻结run缺runtime；worker_done夹具已有精确原run/from_handle/task/dispatch。",
+      "v2Requirement": "可信同代worker_done、完整原worker/helper终结证据才能只读闭合原取消，保留零新stop和一次stop_confirmed；不能用synthetic completion冒充真实。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F27",
+      "test": "S3 native worker-stop ACK requires complete helper proof: missing",
+      "location": "review/s3-control.test.mjs:163:64",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 286,
+        "ok": false
+      },
+      "n26": {
+        "id": 286,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原run缺runtime，测试应触发一次实际stop后检查ACK helper缺列表。",
+      "v2Requirement": "同代发前原目标只读核实；保持一次发stop，ACK helpers缺失即unknown/frozen、cancel_pending原dispatch保留，零后续发。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F28",
+      "test": "S3 native worker-stop ACK requires complete helper proof: unknown",
+      "location": "review/s3-control.test.mjs:163:64",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 287,
+        "ok": false
+      },
+      "n26": {
+        "id": 287,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同夹具缺runtime，需实际触达未知helper结果支路。",
+      "v2Requirement": "同代预检和一次发送，helper outcome=unknown则保持冻结，不采纳停止、不重发。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F29",
+      "test": "S3 native worker-stop ACK requires complete helper proof: error",
+      "location": "review/s3-control.test.mjs:163:64",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 288,
+        "ok": false
+      },
+      "n26": {
+        "id": 288,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同夹具缺runtime，需触达helperStopError支路。",
+      "v2Requirement": "同代预检和一次发送；worker ACK有helperStopError不得结算，原stop/dispatch留存等待读证据。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F30",
+      "test": "S3 native worker-stop ACK requires complete helper proof: verified",
+      "location": "review/s3-control.test.mjs:163:64",
+      "interface": "N-STOP",
+      "n22": {
+        "id": 289,
+        "ok": false
+      },
+      "n26": {
+        "id": 289,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同夹具缺runtime，完整helper证明正向被早期代际门拒绝。",
+      "v2Requirement": "同原dispatch/runtime完整终止helper/回执可确认恰一次，原cancelled业务正向必须维持，不以全面拒绝冒充修复。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F31",
+      "test": "S3 quota stop requires complete receiver stop proof before reassignment: verified",
+      "location": "review/s3-control.test.mjs:174:64",
+      "interface": "N-STOP / Q-MODEL",
+      "n22": {
+        "id": 293,
+        "ok": false
+      },
+      "n26": {
+        "id": 293,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原quotaStop run无runtime，完整worker+helper读取正例无法结算。",
+      "v2Requirement": "同代worker-show原dispatch/stage/完整helpers终止证明后一次额度重派，零stop写，弱helper仍freeze。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F32",
+      "test": "S3 strong quota stop ACK cannot override weaker receiver readback: false",
+      "location": "review/s3-control.test.mjs:186:36",
+      "interface": "N-STOP / Q-MODEL",
+      "n22": {
+        "id": 294,
+        "ok": false
+      },
+      "n26": {
+        "id": 294,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原run缺runtime，未触达首次stop和弱receiver读回竞争。",
+      "v2Requirement": "即使强stop ACK，随后原同代readback不具完整helper证据仍不重派，原stop一次、run继续固定。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F33",
+      "test": "S3 strong quota stop ACK cannot override weaker receiver readback: true",
+      "location": "review/s3-control.test.mjs:186:36",
+      "interface": "N-STOP / Q-MODEL",
+      "n22": {
+        "id": 295,
+        "ok": false
+      },
+      "n26": {
+        "id": 295,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原run缺runtime，完整readback正例未实际发。",
+      "v2Requirement": "一次原stop后同代强终止回读可完成原额度结算，恰一次重派；不能以新尝试绕过。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "F34",
+      "test": "S3 lost quota stop survives controller handoff and only actual receiver proof reassigns once",
+      "location": "review/s3-control.test.mjs:204:1",
+      "interface": "N-STOP / Q-MODEL",
+      "n22": {
+        "id": 296,
+        "ok": false
+      },
+      "n26": {
+        "id": 296,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原run缺runtime，丢ACK接管场景无法触达原stop。",
+      "v2Requirement": "原持久quotaStop、同代原dispatch及完整终止证据跨controller handoff；弱读保持原，取得强证明后一次重派，stop总次数1。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T01",
+      "test": "S3 stale native observation cannot overtake committed unknown quota stop: report",
+      "location": "review/s3-control.test.mjs:224:89",
+      "interface": "N-STOP / N-READ",
+      "n22": {
+        "id": 297,
+        "ok": false
+      },
+      "n26": {
+        "id": 297,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "原run缺runtime导致worker-show barrier未触发；Node22 cancel、Node26 timeout。",
+      "v2Requirement": "真实暂停旧同代观察→另一事务登记stop/丢ACK→迟到原report，只存原证据不释放run；强proof后原报告一次、stop一次、零重复重派。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T02",
+      "test": "S3 stale native observation cannot overtake committed unknown quota stop: completion",
+      "location": "review/s3-control.test.mjs:224:89",
+      "interface": "N-STOP / N-READ",
+      "n22": {
+        "id": 298,
+        "ok": false
+      },
+      "n26": {
+        "id": 298,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同一等待barrier，旧completion未触达。",
+      "v2Requirement": "迟到原completion不得跨越已提交未知stop，保留原run和quotaStop、零新派工、stop仅首次。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T03",
+      "test": "S3 stale native observation cannot overtake committed unknown quota stop: refusal",
+      "location": "review/s3-control.test.mjs:224:89",
+      "interface": "N-STOP / Q-MODEL",
+      "n22": {
+        "id": 299,
+        "ok": false
+      },
+      "n26": {
+        "id": 299,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同一等待barrier，旧refusal未触达。",
+      "v2Requirement": "迟到安全拒绝不得清未知stop或变相重派；原拒绝veto持久，未确认终止仍冻结，stop一次。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T04",
+      "test": "S3 stale native observation cannot overtake committed unknown quota stop: malformed",
+      "location": "review/s3-control.test.mjs:224:89",
+      "interface": "N-STOP / N-READ",
+      "n22": {
+        "id": 300,
+        "ok": false
+      },
+      "n26": {
+        "id": 300,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同一等待barrier，旧malformed证据未触达。",
+      "v2Requirement": "迟到格式错误证据不得释放原未知stop/重派，准确原账和原dispatch保留，stop一次。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T05",
+      "test": "S3 stale native observation cannot overtake committed unknown quota stop: strong-old-report",
+      "location": "review/s3-control.test.mjs:224:89",
+      "interface": "N-STOP / N-READ",
+      "n22": {
+        "id": 301,
+        "ok": false
+      },
+      "n26": {
+        "id": 301,
+        "ok": false
+      },
+      "oldBehaviorOrMissing": "同一等待barrier，旧strong-old-report未触达。",
+      "v2Requirement": "即使迟到强报告也须最终事务对原持久stop与receiver proof复核，原报告按canonical键去重，仅新原终止证据后闭合一次。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T06",
+      "test": "S3 user cancellation cannot drop a durable unknown quota stop: report_pending",
+      "location": "review/s3-control.test.mjs:259:53",
+      "interface": "N-STOP / STORE",
+      "n22": {
+        "id": 302,
+        "ok": false
+      },
+      "n26": {
+        "id": 302,
+        "ok": true
+      },
+      "oldBehaviorOrMissing": "Node22因前一测试await被父进程取消，Node26此项实际执行通过。",
+      "v2Requirement": "report_pending时用户取消不得丢弃原quotaStop和dispatch，迁移cancel_pending且不重发。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T07",
+      "test": "S3 user cancellation cannot drop a durable unknown quota stop: late_report",
+      "location": "review/s3-control.test.mjs:259:53",
+      "interface": "N-STOP / STORE",
+      "n22": {
+        "id": 303,
+        "ok": false
+      },
+      "n26": {
+        "id": 303,
+        "ok": true
+      },
+      "oldBehaviorOrMissing": "Node22取消，Node26实际通过。",
+      "v2Requirement": "已parked late_report/needs_input时用户取消仍恢复原quotaStop/run且保留原目标，不再派工。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T08",
+      "test": "S3 parked legacy quota stop cannot disappear on revise",
+      "location": "review/s3-control.test.mjs:266:51",
+      "interface": "N-STOP / STORE",
+      "n22": {
+        "id": 304,
+        "ok": false
+      },
+      "n26": {
+        "id": 304,
+        "ok": true
+      },
+      "oldBehaviorOrMissing": "Node22取消，Node26实际通过。",
+      "v2Requirement": "revise不消灭parked的旧未知quotaStop；恢复原run、保留原ID、零mutation。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    },
+    {
+      "id": "T09",
+      "test": "S3 parked legacy quota stop cannot disappear on expired-readback",
+      "location": "review/s3-control.test.mjs:266:51",
+      "interface": "N-STOP / STORE",
+      "n22": {
+        "id": 305,
+        "ok": false
+      },
+      "n26": {
+        "id": 305,
+        "ok": true
+      },
+      "oldBehaviorOrMissing": "Node22取消，Node26实际通过。",
+      "v2Requirement": "expired readback不能驱逐旧未知stop；原run继续固定，lateReport整理但原账保留，零mutation。",
+      "v2OriginalAssertion": true,
+      "fixture": "review/s3-control.test.mjs",
+      "history": [],
+      "evidence": "Per-SHA result.json (title + ID + hashes). L3 unavailable. No production claims."
+    }
+  ],
+  "late": [
+    {
+      "version": "22.13.1",
+      "original": "work/raw-lab-22.13.1-px1ino/96f0669b58d5be8edef5c151525f4bb1f884235d/after-lab.jsonl",
+      "derived": "work/s4-process-proof-22.13.1-RmZRzs/direct-pin-process.stdout.raw",
+      "originalLine": 8,
+      "derivedLine": 8,
+      "originalFinal": {
+        "state": "needs_input",
+        "post": 0,
+        "writes": 0,
+        "receipts": 0,
+        "detail": "本地 Orca 项目缺少可信运行时代际，未发送派工请求。"
+      },
+      "derivedTransferred": {
+        "state": "attention",
+        "unknown": true,
+        "post": 1,
+        "writes": 1,
+        "receipts": 0
+      },
+      "derivedFinal": {
+        "state": "running",
+        "post": 1,
+        "writes": 1,
+        "receipts": 1,
+        "lookup": 1
+      },
+      "originalOrder": [
+        "old:exit",
+        "restart:exit",
+        "reconnect:exit"
+      ],
+      "derivedOrder": [
+        "sink:append",
+        "old:pause",
+        "controller:transfer",
+        "old:resume",
+        "old:exit",
+        "lookup",
+        "restart:exit",
+        "reconnect:exit"
+      ]
+    },
+    {
+      "version": "26.14.0",
+      "original": "work/raw-lab-26.14.0-gz5ErT/96f0669b58d5be8edef5c151525f4bb1f884235d/after-lab.jsonl",
+      "derived": "work/s4-process-proof-26.14.0-x54EIP/direct-pin-process.stdout.raw",
+      "originalLine": 8,
+      "derivedLine": 8,
+      "originalFinal": {
+        "state": "needs_input",
+        "post": 0,
+        "writes": 0,
+        "receipts": 0,
+        "detail": "本地 Orca 项目缺少可信运行时代际，未发送派工请求。"
+      },
+      "derivedTransferred": {
+        "state": "attention",
+        "unknown": true,
+        "post": 1,
+        "writes": 1,
+        "receipts": 0
+      },
+      "derivedFinal": {
+        "state": "running",
+        "post": 1,
+        "writes": 1,
+        "receipts": 1,
+        "lookup": 1
+      },
+      "originalOrder": [
+        "old:exit",
+        "restart:exit",
+        "reconnect:exit"
+      ],
+      "derivedOrder": [
+        "sink:append",
+        "old:pause",
+        "controller:transfer",
+        "old:resume",
+        "old:exit",
+        "lookup",
+        "restart:exit",
+        "reconnect:exit"
+      ]
+    }
+  ],
+  "release": "NO-GO",
+  "external": "UNVERIFIED",
+  "source": "Run at an immutable candidate SHA, recorded by every runner."
+}

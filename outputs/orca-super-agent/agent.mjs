@@ -7,6 +7,7 @@ import { parseArgs, promisify } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { Store, Controller, controllerAlive, patrolSnapshot } from './controller.mjs';
+import { SupervisorChild } from './supervision.mjs';
 import { taskCommand } from './task-commands.mjs';
 import { taskQuestion } from './worker-report.mjs';
 import { decide, summarizeRoutingReplay, inspectRoutingReplay } from './router.mjs';
@@ -29,6 +30,7 @@ const help = `本地 Orca Super-agent
   node agent.mjs plan "任务目标"          预览自动调度，不启动 Worker
   node agent.mjs insights                查看本项目各阶段 Worker 的历史证据统计
   node agent.mjs ledger A-001             核对最近 40 轮派工意图、回执及耗用
+  node agent.mjs pending-effects          只读查看当前队列尚未确认的 V2 接收端操作
   node agent.mjs site <动作>              现场状态、人工接管、能力发现或签名交接
   node agent.mjs policy                  查看当前路由策略版本
   node agent.mjs policy pilot <版本> <签名对照.json>    小范围启用候选选人策略
@@ -73,10 +75,10 @@ const templates = [
   { id: 'reviewer', agent: 'codex', roles: ['verify', 'deep'] },
 ];
 
-export function loadConfig(path) {
+export function loadConfig(path,sourceBytes) {
   const file = resolve(path);
   const base = dirname(file);
-  const input = parseJson(readFileSync(file, 'utf8'));
+  const input=parseJson(sourceBytes===undefined?readFileSync(file,'utf8'):Buffer.from(sourceBytes).toString('utf8'));
   const config = {
     mode: 'orca', dataDir: './state', pollMs: 2000, staleMs: 300000,
     maxParallel: 2, maxAttempts: 12, workers: templates, selfHeal: { enabled: false }, ...input,
@@ -170,9 +172,9 @@ async function poll(tick, ms, signal, once, shouldStop = () => false) {
   } while (!signal.aborted && !shouldStop());
 }
 
-function serve(config, store, executor, signal, once = false, onSettled) {
-  const controller = new Controller(config, store, executor);
-  controller.start();
+function serve(config, store, signal, once = false, onSettled, ticket) {
+  const controller = new Controller(config, store, null,{requireVerifiedEffects:true});
+  controller.start(ticket);
   const reportChanges = onSettled && store.watchSettled(onSettled);
   let failed = false;
   const heartbeat = setInterval(() => {
@@ -201,7 +203,7 @@ const labels = {
 export async function main(args = process.argv.slice(2)) {
   const { values, positionals: [command, ...words] } = parseArgs({
     args, allowPositionals: true,
-    options: { config: { type: 'string' }, json: { type: 'boolean' }, once: { type: 'boolean' },
+    options: { ticket: { type:'string' }, config: { type: 'string' }, json: { type: 'boolean' }, once: { type: 'boolean' },
       follow: { type: 'boolean' }, recover: { type: 'boolean' }, ensure: { type: 'boolean' }, help: { type: 'boolean' },
       local: { type: 'boolean' }, precheck: { type: 'boolean' }, gemini: { type: 'boolean' }, port: { type: 'string' }, 'request-id': { type: 'string' } },
   });
@@ -233,6 +235,10 @@ export async function main(args = process.argv.slice(2)) {
   }
   if (!existsSync(configPath)) throw new Error(`未找到配置 ${configPath}，请先运行 init。`);
   const config = loadConfig(configPath);
+  if (command === 'pending-effects') {
+    if(words.length)throw new Error('pending-effects 仅列出当前队列的未决接收端操作。');
+    return print(Store.readPendingEffects(config));
+  }
   if (command === 'patrol') {
     if (values.local) {
       const { healthy, active } = patrolSnapshot(config, new Set());
@@ -254,8 +260,7 @@ export async function main(args = process.argv.slice(2)) {
     const input = parseJson(original);
     const executor = await executorFor(config);
     const workspace = words.length ? resolve(words.join(' ')) : config.projectPath;
-    const binding = values.ensure ? await Store.using(config, (store) => executor.setupCoordinator(workspace, store)) :
-      await executor.setupCoordinator(workspace);
+    const binding = await Store.using(config, (store) => executor.setupCoordinator(workspace, store));
     if (readFileSync(configPath, 'utf8') !== original) {
       throw new Error(`配置在运行时有变，未替换。已创建总控绑定 ${JSON.stringify(binding)}。`);
     }
@@ -367,6 +372,8 @@ export async function main(args = process.argv.slice(2)) {
       const adaptiveRouting = cohort({id:'PREVIEW'},config,policy);
       const feedback = adaptiveRouting === 'disabled' ? undefined : policy.pilot?.feedback ?? store.routingFeedback();
       const local = values.local || (config.router?.provider === 'gemini-cli' && store.quotaPaused('gemini'));
+      if(!local&&config.router&&(config.router.endpoint||config.router.provider==='gemini-cli'))
+        throw Error('预览不具备持久模型操作键，请使用 plan --local。');
       const decision = await decide({ task: { id: 'PREVIEW', version: 1, goal: planGoal, instructions: [] },
         workers, feedback, config: { ...config, adaptiveRouting, ...(local && { router: null }) } });
       const worker = config.workers.find(({ id }) => id === decision.workerId);
@@ -390,8 +397,11 @@ export async function main(args = process.argv.slice(2)) {
       if (policy.decision === 'deny') throw new Error('Local preview denied by project action policy.');
       const previous = store.list().find((entry) => entry.preview?.directory === directory && entry.worktreeId === task.worktreeId &&
         (!port || entry.preview.port === port))?.preview;
+      if(previous&&(!Number.isSafeInteger(previous.port)||previous.port<1||previous.port>65535||
+         previous.url!=='http://127.0.0.1:'+previous.port+'/'||!/^[a-z0-9-]+$/i.test(previous.token)))
+        throw Error('原预览端口或本机地址未核实，禁止探测或新建预览。');
       const live = previous && (await fetch(new URL(`/.orca-preview/${previous.token}`, previous.url),
-        { method: 'HEAD', signal: AbortSignal.timeout(1500) }).catch(() => null))?.status === 204;
+        { method: 'HEAD', redirect:'error', signal: AbortSignal.timeout(1500) }).catch(() => null))?.status === 204;
       const preview = live ? previous : await (await executorFor(config)).startPreview(task.worktreeId, directory, port);
       if (!live) store.change(task.id, (current) => {
         if (current.worktreeId !== task.worktreeId) return false;
@@ -429,15 +439,15 @@ export async function main(args = process.argv.slice(2)) {
       }
       print(receipt);
     } else if (command === 'console' || command === 'run') {
-      const executor = command === 'run' ? await executorFor(config) : null;
+      const runQueue = command === 'run';
       const input = createInterface({ input: process.stdin, output: process.stdout });
       const quit = new AbortController();
       let background;
       let failure;
       console.log('直接输入新任务。用“查看”“查看 A-001”“更新 A-001 补充要求”“暂停 A-001”“继续 A-001”或“取消 A-001”跟进。输入“退出”关闭。');
       try {
-        if (executor) {
-          background = serve(config, store, executor, quit.signal, false, (task) => {
+        if (runQueue) {
+          background = serve(config, store, quit.signal, false, (task) => {
             console.log();
             full(task);
             input.prompt(true);
@@ -478,14 +488,15 @@ export async function main(args = process.argv.slice(2)) {
       process.on('SIGINT', stop).on('SIGTERM', stop);
       const parentMessage = (message) => { if (message === 'stop') stop(); };
       if (process.send) process.on('message', parentMessage).once('disconnect', stop);
-      let child;
+      const slot = new SupervisorChild();
       let nextRestart = 0;
       let staleChild;
       try {
-        if (!controller) return await serve(config, store, await executorFor(config), quit.signal, values.once);
+        if (!controller) return await serve(config, store, quit.signal, values.once, undefined, values.ticket);
         await poll(() => {
           if (!store.renewWatchdog(supervisor)) return stop();
           const status = controller.watchdog();
+          const child = slot.current;
           if (child && child.pid === status?.pid && Date.now() - Date.parse(status.heartbeat) > config.staleMs) {
             // Only request a drain from our own child, never signal a PID from the database.
             // Busy or wedged processes remain visible for operator review.
@@ -498,18 +509,14 @@ export async function main(args = process.argv.slice(2)) {
             }
           } else staleChild = undefined;
           if (!values.recover || child || Date.now() < nextRestart || controllerAlive(status)) return;
-          child = fork(entryPath, ['serve', '--config', configPath], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
-          nextRestart = Date.now() + 15000;
-          store.event(null, 'controller_restart_requested', { previousPid: status?.pid ?? null, pid: child.pid });
-          const launched = child;
-          child.on('error', (error) => {
-            console.error(error.message);
-            if (!launched.pid && child === launched) child = null;
-          });
-          launched.once('exit', () => { if (child === launched) child = null; });
+          slot.restart(store,supervisor,controllerAlive,
+            ticket=>fork(entryPath,['serve','--config',configPath,'--ticket',ticket],
+              {stdio:['ignore','inherit','inherit','ipc']}),
+            error=>console.error(error.message));
+          nextRestart=Date.now()+15000;
         }, config.pollMs, quit.signal, values.once);
       } finally {
-        if (child?.connected) child.send('stop', () => {});
+        if (slot.current?.connected) slot.current.send('stop', () => {});
         if (controller) store.releaseWatchdog(supervisor);
         process.off('SIGINT', stop).off('SIGTERM', stop);
         process.off('message', parentMessage).off('disconnect', stop);

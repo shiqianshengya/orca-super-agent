@@ -1,6 +1,7 @@
+import {requestLaunch,ensureBound,setupBound,receiverHelpersStopped,receiverIdentityAgrees,providerRefusalText} from './control-flow.mjs';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { randomUUID, createHash } from 'node:crypto';
+import { existsSync, lstatSync, realpathSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,46 +10,15 @@ import { fileURLToPath } from 'node:url';
 import { workerMarker } from './dsh-continuity.mjs';
 import { isProviderRejection, isQuotaError, isStandaloneQuota } from './quota.mjs';
 import { hasReportMarker, parseWorkerReport } from './worker-report.mjs';
+import { quotaFromError, vetoesReplay, refused, retryableProviderLimit, quotaFromTranscript, sessionAddress, digest } from './policy-decisions.mjs';
+import { launchEnvelopeDigest,versionedFailure } from './execution-fence.mjs';
+import { CONTRACT,identifier,canonicalHash,validIntent,canonical } from './contract-v2.mjs';
+import {originalOperation} from './operation-journal.mjs';
+import { boundRun,channel,conditional,readPeer,recoverRun,runTarget,usableTarget,validateNativeRun,observeBound,stopBound,statusOnly } from './native-v2.mjs';
 
-function quotaFromError(error) {
-  return [error, error?.kind, error?.code, error?.message].some(isQuotaError);
-}
 
-function vetoesReplay(error) {
-  return error?.quota === false || error?.data?.quota === false ||
-    error?.data?.retrySafe === false || error?.data?.executionStarted === true;
-}
 
-function refused(error) {
-  return isProviderRejection(error?.message ?? error);
-}
 
-// A legacy summary can also be an error from the product under test. Only the
-// control plane can corroborate it. Launch retry safety alone says nothing
-// about actions already taken by a worker.
-function retryableProviderLimit(run, error) {
-  const data = error?.data;
-  if (!['insufficient_quota', 'RESOURCE_EXHAUSTED', 'usageLimitReached'].includes(error?.code) ||
-      data?.retrySafe !== true || data.executionStarted !== false ||
-      vetoesReplay(error) || refused(error)) return false;
-  const key = run.dispatchId ? 'dispatchId' : 'operationId';
-  return typeof run[key] === 'string' && run[key].trim() !== '' && data[key] === run[key] &&
-    (data.operationId === undefined || data.operationId === run.operationId) &&
-    (data.dispatchId === undefined || data.dispatchId === run.dispatchId) &&
-    Boolean(sessionAddress(run.sessionId)) &&
-    (data.sessionId === undefined || sessionAddress(data.sessionId) === sessionAddress(run.sessionId));
-}
-
-function quotaFromTranscript(entries) {
-  // Status rows are provider output. Quoted errors in prompts, tools and replies are not.
-  const last = Array.isArray(entries) && entries.at(-1);
-  if (!last || last.shortened) return false;
-  if (last.kind === 'error' || last.kind === 'status' || last.role === 'system') {
-    const text = last.text ?? last.message;
-    return quotaFromError(last.failure) || isQuotaError(text) || /^Codex hit its session limit\.?$/i.test(text);
-  }
-  return false;
-}
 
 const windows = process.platform === 'win32';
 const installedOrca = windows
@@ -69,6 +39,15 @@ const coordinatorRefusal = /^worker-start needs the coordinator bound to the Run
 function fault(code, detail, properties = {}) {
   return Object.assign(new Error(detail), { code, uncertain: false, ...properties });
 }
+
+function pinnedRuntime(id) {
+  return typeof id==='string'&&!!id.trim()&&!/[\x00-\x1f\x7f]/.test(id);
+}
+function assertRuntime(expected, actual) {
+  if(!pinnedRuntime(expected)||actual!==expected)
+    throw fault('orca_runtime_unconfirmed','原 Orca 运行时代际缺失或不一致，保留原记录并仅作人工核对。',{uncertain:true,runtimeUnconfirmed:true});
+}
+const optionalRead=error=>{if(error?.runtimeUnconfirmed)throw error;return null};
 
 function runTitle(task, attempt) {
   return `Super-agent ${task.id} #${attempt}${task.launchToken ? ' ' + task.launchToken : ''}`;
@@ -101,10 +80,6 @@ function belongsToRepo(worktreeId, selector) {
   return worktreeId && worktreeSelector(worktreeId).startsWith(`${selector}::`);
 }
 
-function sessionAddress(id) {
-  if (!id || typeof id !== 'string' || id.startsWith('term_')) return undefined;
-  return id.startsWith('orca_session_id:') ? id : `orca_session_id:${id}`;
-}
 
 function decodeJson(value) {
   try { return JSON.parse(value); } catch { return undefined; }
@@ -151,20 +126,19 @@ function launchReceipt(task, worker, attempt, { worktreePath, ...fields }) {
     requestedEffort: worker.effort || null, ...fields };
 }
 
-function claimRecovery(store, key, next, claimed) {
-  return store?.transaction(() => {
-    const current = store.coordinatorRecovery(key);
-    if (!claimed(current)) store.setCoordinatorRecovery(key, next);
-    return current;
-  });
-}
-
 export class Orca {
   #projectLookup;
 
-  constructor(config = {}, { execute = execFile } = {}) {
+  constructor(config = {}, { execute,receiver } = {}) {
     this.config = config;
-    this.execute = execute;
+    // A caller-supplied legacy adapter remains its own integration. The
+    // built-in CLI never learns write authority from a status or _meta field.
+    if(config.contract!==undefined&&config.contract!==CONTRACT)throw Error('未知执行协议，停止外部写入。');
+    this.contract=receiver||config.contract||!execute?CONTRACT:'legacy/adapter';
+    this.receiver=receiver;
+    this.receiverPin=receiver?Object.freeze({receiverId:receiver.principal?.receiverId,
+      queueScope:receiver.principal?.queueScope,runtimeId:receiver.principal?.runtimeId}):null;
+    this.execute = execute??execFile;
     this.coordinatorHandle = config.orcaCoordinatorHandle;
     this.executable = config.orcaPath || defaultOrca;
     if (windows && /\.(cmd|bat)$/i.test(this.executable)) {
@@ -174,6 +148,12 @@ export class Orca {
 
   #request(args, { timeout = 12_000, mutation = false } = {}) {
     const argv = [...args, '--environment', 'local', '--json'];
+    if(mutation&&this.contract===CONTRACT)return versionedFailure('missing-conditional-transport');
+    if(this.receiver){
+      return readPeer(this.receiver,{type:'native-read',argv},this.receiverPin).then(({result,runtimeId,revision})=>({
+        ok:true,result,_meta:{runtimeId,revision}
+      }));
+    }
     const windowsCommandLength = [this.executable, ...argv].reduce((total, value) => {
       // Reserve for libuv quoting of spaces, embedded quotes and backslashes.
       return total + value.length + (value.match(/["\\]/g)?.length || 0) + 3;
@@ -193,17 +173,31 @@ export class Orca {
         if (response?.ok === true && 'result' in response) return resolve(response);
         const error = response?.error;
         const code = error?.code || processError?.code || 'orca_bad_response';
-        const didNotStart = code === 'ENOENT' || code === 'EACCES' || code === 'EPERM';
-        const bindingRejected = args[0] === 'orchestration' && args[1] === 'worker-start'
-          && response?.ok === false && (staleCoordinatorErrors.has(code) || coordinatorRefusal.test(error?.message ?? ''));
-        const replayDenied = refused(error) || error?.data?.executionStarted === true ||
-          error?.data?.retrySafe === false || (quotaFromError(error) && vetoesReplay(error));
-        reject(fault(code, error?.message || `Orca CLI 无法完成 ${args.slice(0, 2).join(' ')}（${code}）。`, {
-          uncertain: mutation && !didNotStart && !bindingRejected && !safeLaunchRefusals.has(code),
+        const data = response?.ok === false ? error?.data : undefined;
+        const didNotStart = !response && ['ENOENT', 'EACCES', 'EPERM'].includes(processError?.code);
+        const safetyRefusal=refused(error);
+        const replayDenied = safetyRefusal || vetoesReplay(error) ||
+          (data?.executionStarted !== undefined && data.executionStarted !== false);
+        const bindingCandidate=args[0]==='orchestration'&&args[1]==='worker-start'&&
+          response?.ok===false&&(staleCoordinatorErrors.has(code)||coordinatorRefusal.test(error?.message??''));
+        const receiverKey=args[0]==='orchestration'&&args[1]==='worker-start'?data?.orchestrationRequestId:data?.operationId;
+        const receiverRuntimeId=response?._meta?.runtimeId;
+        const nonexecutionProof=response?.ok===false&&!replayDenied&&data?.executionStarted===false&&data?.retrySafe===true&&
+          typeof receiverRuntimeId==='string'&&!!receiverRuntimeId.trim()&&
+          typeof receiverKey==='string'&&!!receiverKey&&!receiverKey.startsWith('-')&&!/[\s\x00-\x1f\x7f]/.test(receiverKey);
+        const bindingRejected=bindingCandidate&&nonexecutionProof;
+        const knownRefusal=nonexecutionProof&&(bindingRejected||safeLaunchRefusals.has(code));
+        const detail=safetyRefusal
+          ? (providerRefusalText(error?.message,true)||'提供方已明确拒绝当前请求；原内容无法安全显示。')
+          : error?.message||`Orca CLI 无法完成 ${args.slice(0,2).join(' ')}（${code}）。`;
+        reject(fault(code, detail, {
+          uncertain: mutation&&!didNotStart&&!knownRefusal,
+          nativeMutation:mutation, localDidNotStart:didNotStart,nativeNonexecution:nonexecutionProof,receiverRuntimeId,
           bindingRejected, replayDenied,
-          operationId: error?.data?.operationId,
-          requestId: error?.data?.orchestrationRequestId,
-          retrySafe: error?.data?.retrySafe === true,
+          operationId: data?.operationId,
+          requestId: data?.orchestrationRequestId,
+          retrySafe: data?.retrySafe === true,
+          executionStarted: data?.executionStarted,
         }));
       });
     });
@@ -211,6 +205,23 @@ export class Orca {
 
   async #result(args, options) {
     return (await this.#request(args, options)).result;
+  }
+
+  async #atRuntime(args, runtimeId, options) {
+    assertRuntime(runtimeId,runtimeId);
+    let response;
+    try {response=await this.#request(args,options)}
+    catch(error){assertRuntime(runtimeId,error.receiverRuntimeId);throw error}
+    assertRuntime(runtimeId,response._meta?.runtimeId);
+    return response;
+  }
+
+  async #resultAt(args,runtimeId,options) {
+    return (await this.#atRuntime(args,runtimeId,options)).result;
+  }
+
+  async #dispatchAt(command,dispatchId,runtimeId,extra=[],options) {
+    return this.#atRuntime(['orchestration',command,'--dispatch',dispatchId,...extra,'--full'],runtimeId,options);
   }
 
   async retiredWorkers(deadline = Infinity) {
@@ -239,19 +250,47 @@ export class Orca {
     return new Set(pages.flat());
   }
 
-  async #requestLaunch(args, retryFlag, requestIdField, condition) {
-    const options = { timeout: 55_000, mutation: true };
-    try { return await this.#request(args, options); }
-    catch (error) {
-      const requestId = error[requestIdField];
-      if (error.replayDenied || !requestId || !error[condition]) throw error;
-      try { return await this.#request([...args, retryFlag, requestId], options); }
-      catch (replayError) {
-        replayError.uncertain = true;
-        replayError[requestIdField] ??= requestId;
-        throw replayError;
+  async #requestLaunch(args,retryFlag,requestIdField,condition,admission,context) {
+    const {task,worker,attempt,promptText,projectRepoId,previousWorktreeId,projectRuntimeId}=context;
+    const fingerprint=()=>{
+      const index=args.indexOf('--spec-file');
+      let bytes=Buffer.from(promptText,'utf8');
+      if(index!==-1){
+        const file=args[index+1],stat=lstatSync(file);
+        if(!stat.isFile()||stat.isSymbolicLink()||!sameLocalPath(realpathSync(file),file)||stat.size>4*1024*1024)
+          throw fault('orca_request_content_unverified','原派工说明文件身份不完整。',{uncertain:true,replayDenied:true});
+        const actual=readFileSync(file);
+        if(!actual.equals(bytes))throw fault('orca_request_content_changed','原派工说明内容已经变化，禁止重放。',{uncertain:true,replayDenied:true});
+        bytes=actual;
       }
+      const argumentsSHA256=digest([...args,'--environment','local','--json']);
+      const contentSHA256=createHash('sha256').update(bytes).digest('hex');
+      const runtimeId=projectRuntimeId??null;
+      const contextSHA256=digest([this.executable,process.cwd(),this.config.orcaPath,this.config.projectPath,
+        this.config.repoId,this.config.orcaRunId,this.config.baseRef,this.coordinatorHandle,projectRepoId,previousWorktreeId,
+        task.id,task.version,task.runVersion,attempt,task.launchToken,task.worktreeId,task.intent?.operationId,task.intent?.dispatchKey,
+        worker.id,worker.agent,worker.model,worker.effort,worker.surface,
+        ...(this.contract===CONTRACT?[worker.family,worker.modelVersion,worker.endpointSHA256,
+          this.config.workers?.find(w=>w.id===worker.id),this.config.modelBudget]:[])]);
+      return {field:requestIdField,argumentsSHA256,contentSHA256,contextSHA256,runtimeId,
+        requestSHA256:launchEnvelopeDigest(requestIdField,argumentsSHA256,contentSHA256,contextSHA256,runtimeId)};
+    };
+    if(this.contract===CONTRACT){
+      if(!this.receiver||!admission?.native)return versionedFailure('missing-original-admission');
+      const supervised=requestIdField==='requestId',kind=supervised?'worker.start':'agent.launch';
+      const target=runTarget(task,worker,projectRepoId,this.config.orcaRunId,this.coordinatorHandle);
+      if(!usableTarget(target)||task.workerId!==worker.id||task.attempt!==attempt||task.version!==task.runVersion||
+          (supervised&&(!identifier(target.runId)||!identifier(target.coordinator))))return versionedFailure('unverified-route');
+      const port=channel(this.receiver,[...args,'--environment','local','--json'],Buffer.from(promptText),target);
+      const run=await admission.native({port,pin:this.receiverPin,kind,target,snapshot:fingerprint,
+        resource:['launch',projectRepoId,previousWorktreeId??task.id],
+        validate:(r,proof)=>validateNativeRun(task,kind,projectRuntimeId,target,r,proof)});
+      return {run};
     }
+    return requestLaunch(args,retryFlag,requestIdField,condition,admission,
+      argv=>this.#request(argv,{timeout:55000,mutation:true}),fingerprint,async runtime=>{
+        const repo=await this.#project();return repo.runtimeId===runtime&&'id:'+repo.id===projectRepoId;
+      });
   }
 
   #dispatchRequest(command, dispatchId, extra = [], options) {
@@ -266,7 +305,8 @@ export class Orca {
 
   async #verifyProject() {
     const selector = repoSelector(this.config);
-    const { repo } = await this.#result(['repo', 'show', '--repo', selector]);
+    const shown=await this.#request(['repo','show','--repo',selector]);
+    const {repo}=shown.result;
     if (!repo?.id) throw fault('orca_repo_unknown', 'Orca 未返回目标项目的身份。');
     if (repo.kind === 'folder') throw fault('project_not_git', '当前版本为每项写任务建立 Git worktree，需要 Git 仓库。');
     if (repo.sshConnectionId || (repo.hostId && repo.hostId !== 'local')) {
@@ -275,7 +315,8 @@ export class Orca {
     if (this.config.projectPath && !sameLocalPath(repo.path, this.config.projectPath)) {
       throw fault('project_mismatch', 'projectPath 与 Orca 解析出的仓库路径不一致。请填写仓库根目录。');
     }
-    return repo;
+    const runtimeId=shown._meta?.runtimeId;
+    return {...repo,runtimeId:typeof runtimeId==='string'&&runtimeId.trim()?runtimeId:null};
   }
 
   async doctor() {
@@ -298,24 +339,60 @@ export class Orca {
     }
   }
 
-  async #createCoordinator(workspacePath = this.config.projectPath, store, key, pending) {
-    let handle;
-    try {
-      const repo = await this.#project();
-      const { worktree } = await this.#result(['worktree', 'show', '--worktree', `path:${path.resolve(workspacePath)}`]);
-      if (!belongsToRepo(worktree?.id, `id:${repo.id}`)) {
-        throw fault('project_mismatch', '总控终端必须建立在配置的 Orca 项目内。');
+  #coordinatorOps(store,workspacePath=this.config.projectPath,admission) {
+    if(!store)throw fault('orca_store_required','协调者写操作需要独立的持久队列，以便结果未知时不重复创建。');
+    const runId=this.config.orcaRunId;
+    const grant=store.acquiredOwner??null;
+    const peer=this.receiver,pin=this.receiverPin,scope=runId??'initial-supervision';
+    const send=async(kind,op,argv,target,validate)=>{
+      // The caller's transaction has already committed the original pending row.
+      await Promise.resolve();
+      const current=()=>{
+        const row=store.coordinatorRecovery(scope);
+        return row?.op===op&&row.runtimeId===peer.principal.runtimeId&&
+          (kind==='terminal.create'?row.phase==='terminal-pending'&&!row.handle:
+            row.phase==='bind-pending'&&row.handle===target.handle);
+      };
+      return conditional({db:store,owner:grant,peer,pin,kind,key:op+'-'+kind,argv,target,
+        resource:['coordinator',scope],content:Buffer.from(JSON.stringify(argv)),
+        eligible:current,validate});
+    };
+    const binding=(id,handle,op,initial)=>r=>r.runId===id&&r.handle===handle&&r.operationId===op&&
+      (!initial||r.objective==='Local Super-agent durable worker management [orca-supervision:'+op+']');
+    const proof=peer?{
+      verifyBinding:async(key,op,id,handle)=>{
+        const initial=key==='initial-supervision',kind=initial?'run.create':'run.bind';
+        const terminal=await statusOnly(store,grant,peer,'terminal.create',op+'-terminal.create',r=>r.handle===handle&&r.operationId===op);
+        return Boolean(terminal&&await statusOnly(store,grant,peer,kind,op+'-'+kind,binding(id,handle,op,initial)));
+      },
+      terminal:async(workspace,op)=>{
+        const argv=['terminal','create','--worktree',workspace,'--title','Super-agent coordinator','--keep-open'];
+        const r=await send('terminal.create',op,argv,{scope,workspace,operationId:op},
+          value=>value.operationId===op&&value.workspace===workspace&&typeof value.handle==='string'&&/^term_[a-z\d-]+$/i.test(value.handle));
+        return {handle:r.handle,runtimeId:peer.principal.runtimeId};
+      },
+      bind:(id,handle,op)=>send('run.bind',op,['orchestration','run-use','--id',id,'--from',handle],
+        {scope,runId:id,handle,operationId:op},binding(id,handle,op,false)),
+      createRun:async(handle,op)=>{
+        const objective='Local Super-agent durable worker management [orca-supervision:'+op+']';
+        const argv=['orchestration','run-create','--from',handle,'--objective',objective];
+        const r=await send('run.create',op,argv,{scope,handle,objective,operationId:op},
+          value=>identifier(value.runId)&&binding(value.runId,handle,op,true)(value));
+        return {runId:r.runId,runtimeId:peer.principal.runtimeId};
       }
-      handle = await this.#createPersistentTerminal(worktreeSelector(worktree.id), 'Super-agent coordinator');
-      if (!handle || !/^term_[a-z\d-]+$/i.test(handle)) {
-        throw fault('orca_terminal_unconfirmed', 'Orca 未返回专用终端句柄，请先在 Orca 核对是否已创建。', { uncertain: true });
-      }
-    } catch (error) {
-      if (!error.uncertain) store?.setCoordinatorRecovery(key, null);
-      throw error;
-    }
-    store?.setCoordinatorRecovery(key, { ...pending, handle });
-    return handle;
+    }:{};
+    return { db:store, fault, admission, stale:error=>staleCoordinatorErrors.has(error.code),
+      lookup:async()=>{const r=await this.#request(['orchestration','run-show','--id',runId,'--full']);return {runId:r.result.run?.id,bound:r.result.run?.coordinator_handle,runtimeId:r._meta?.runtimeId}},
+      current:async handle=>{const r=await this.#request(['orchestration','run-current','--from',handle]);return {runId:r.result.runId,runtimeId:r._meta?.runtimeId}},
+      prepare:async()=>{if(this.contract===CONTRACT&&!peer)return versionedFailure('coordinator-read-only');const repo=await this.#project();const r=await this.#atRuntime(['worktree','show','--worktree','path:'+path.resolve(workspacePath)],repo.runtimeId);const id=r.result.worktree?.id;
+        if(!belongsToRepo(id,'id:'+repo.id))throw fault('project_mismatch','总控终端必须建立在配置的 Orca 项目内。');
+        return {workspace:worktreeSelector(id),runtimeId:r._meta?.runtimeId}},
+      terminal:async workspace=>{const r=await this.#request(['terminal','create','--worktree',workspace,'--title','Super-agent coordinator','--keep-open'],{mutation:true});return {handle:r.result.terminal?.handle,runtimeId:r._meta?.runtimeId}},
+      bind:(id,handle)=>this.#request(['orchestration','run-use','--id',id,'--from',handle],{mutation:true}),
+      bindingFor:async id=>{const r=await this.#request(['orchestration','run-show','--id',id,'--full']);return {id:r.result.run?.id,handle:r.result.run?.coordinator_handle,objective:r.result.run?.objective,runtimeId:r._meta?.runtimeId}},
+      createRun:async (handle,op)=>{const r=await this.#request(['orchestration','run-create','--from',handle,'--objective','Local Super-agent durable worker management [orca-supervision:'+op+']'],{mutation:true});return {runId:r.result.runId,runtimeId:r._meta?.runtimeId}},
+      ...proof,
+    };
   }
 
   async #createPersistentTerminal(workspace, title, ...args) {
@@ -328,7 +405,7 @@ export class Orca {
     return this.#result(['orchestration', 'run-current', '--from', handle]);
   }
 
-  async ensureCoordinator(store) {
+  async ensureCoordinator(store,admission) {
     const runId = this.config.orcaRunId;
     if (this.config.managedSupervision && !runId) {
       throw fault('orca_run_unconfirmed', '此队列等待初始化监督 Run。重新运行试用安装程序继续配置。');
@@ -339,85 +416,33 @@ export class Orca {
       if (active) return;
       throw fault('orca_run_unconfirmed', '请为受监督模式配置原 Orca Run ID。');
     }
-    const shown = await this.#request(['orchestration', 'run-show', '--id', runId, '--full']);
-    const { run } = shown.result;
-    if (run?.id !== runId) throw fault('orca_run_unconfirmed', 'Orca 未确认原 Run，已暂停新派工。');
-    const runtimeId = shown._meta?.runtimeId;
-    const bound = run.coordinator_handle;
-    const pending = store.coordinatorRecovery(runId);
-    if (bound) {
-      const active = await this.#currentRun(bound).catch((error) => {
-        if (staleCoordinatorErrors.has(error.code)) return null;
-        throw error;
-      });
-      if (active?.runId === runId) {
-        if (pending) store.setCoordinatorRecovery(runId, null);
-        this.coordinatorHandle = bound;
-        return;
-      }
-      if (active?.runId) throw fault('orca_coordinator_conflict', '原协调者终端正绑定其他 Run，已暂停新派工。');
-    }
-
-    // An ambiguous create in this runtime must be reconciled or repaired manually, not repeated.
-    let handle = pending?.runtimeId === runtimeId ? pending.handle : null;
-    if (handle && pending.blocked) throw fault('orca_coordinator_unconfirmed', pending.blocked);
-    if (!handle) {
-      if (pending && (!runtimeId || pending.runtimeId === runtimeId)) {
-        throw fault('orca_terminal_unconfirmed', '上次创建协调者终端的结果未确认，请在 Orca 核对并绑定原 Run。');
-      }
-      if (!runtimeId) throw fault('orca_runtime_unconfirmed', '无法确认当前 Orca 运行实例，已暂停新派工。');
-      store.setCoordinatorRecovery(runId, { runtimeId });
-      handle = await this.#createCoordinator(undefined, store, runId, { runtimeId });
-    }
-    try {
-      const args = ['orchestration', 'run-use', '--id', runId, '--from', handle];
-      if (handle === pending?.handle && pending.requestId) args.push('--retry-request', pending.requestId);
-      await this.#result(args, { mutation: true });
-    } catch (error) {
-      store.setCoordinatorRecovery(runId, { runtimeId, handle, ...(error.uncertain && error.requestId
-        ? { requestId: error.requestId } : { blocked: error.message }) });
-      if (!error.uncertain) throw error;
-      // The bind can have succeeded even if the response was lost.
-    }
-    const verified = await this.#currentRun(handle);
-    if (verified.runId !== runId) throw fault('orca_coordinator_unconfirmed', '替代终端尚未确认绑定原 Run，已暂停新派工。');
-    this.coordinatorHandle = handle;
-    store.setCoordinatorRecovery(runId, null);
-    store.event(null, 'coordinator_rebound', { runId, runtimeId, handle });
+    this.coordinatorHandle=await ensureBound(this.#coordinatorOps(store,this.config.projectPath,admission),runId);
+  }
+  async setupCoordinator(workspacePath=this.config.projectPath,store) {
+    return setupBound(this.#coordinatorOps(store,workspacePath));
   }
 
-  async setupCoordinator(workspacePath = this.config.projectPath, store) {
-    const key = 'initial-supervision';
-    const pending = claimRecovery(store, key, { terminalPending: true }, Boolean);
-    if (pending?.binding) return pending.binding;
-    if (pending && !pending.handle) throw fault('orca_terminal_unconfirmed', '原总控终端创建结果待确认。', { uncertain: true });
-    const handle = pending?.handle || await this.#createCoordinator(workspacePath, store, key);
-    const args = ['orchestration', 'run-create', '--from', handle,
-      '--objective', 'Local Super-agent durable worker management'];
-    const save = (runId) => {
-      if (!runId) throw fault('orca_run_unconfirmed', 'Orca 未返回受监督运行编号。', { uncertain: true });
-      const binding = { orcaCoordinatorHandle: handle, orcaRunId: runId };
-      store?.setCoordinatorRecovery(key, { binding });
-      return binding;
-    };
-    const started = claimRecovery(store, key, { handle, runStarted: true }, (record) => record?.runStarted || record?.binding);
-    if (started?.binding) return started.binding;
-    if (started?.runStarted) {
-      const current = await this.#currentRun(handle).catch(() => null);
-      if (current?.runId) return save(current.runId);
-      if (!started.requestId) throw fault('orca_run_unconfirmed', '原监督 Run 创建结果待确认。', { uncertain: true });
-      return save((await this.#result([...args, '--retry-request', started.requestId], { mutation: true })).runId);
+  async startPreview(worktreeId, directory, port, context) {
+    if(this.contract===CONTRACT){
+      const {store:db,grant:owner,operationId:key,taskId,version}=context??{},peer=this.receiver;
+      if(!peer||!db||!owner||!identifier(key)||!identifier(taskId)||!Number.isSafeInteger(version)||
+         !Number.isSafeInteger(port)||port<0||port>65535)return versionedFailure('unproven-preview');
+      const allowed=()=>{
+        const task=db.get(taskId),root=task.worktreePath&&realpathSync(task.worktreePath);
+        if(!root||task.version!==version||task.worktreeId!==worktreeId||db.pausedBy(task)||task.state!=='completed')return false;
+        const relative=path.relative(root,realpathSync(directory));
+        return !path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep);
+      };
+      if(!allowed())return versionedFailure('preview-target');
+      const {id}=await this.#project();
+      if(!belongsToRepo(worktreeId,'id:'+id))return versionedFailure('preview-project');
+      const target={worktreeId,directory:realpathSync(directory),port,taskId,version,host:'127.0.0.1'};
+      return conditional({db,owner,peer,pin:this.receiverPin,kind:'preview.open',key,target,resource:['preview',worktreeId],argv:['preview','open'],
+        subject:{taskId,runVersion:version,attempt:1,launchToken:key},content:Buffer.from(JSON.stringify(target)),
+        eligible:()=>allowed()&&target.directory===realpathSync(directory),validate:r=>r.worktreeId===worktreeId&&
+          r.directory===target.directory&&r.token===key&&identifier(r.terminal)&&Number.isSafeInteger(r.port)&&
+          r.port>0&&r.port<=65535&&(!port||port===r.port)&&r.url==='http://127.0.0.1:'+r.port+'/'});
     }
-    try {
-      const { runId } = await this.#result(args, { mutation: true });
-      return save(runId);
-    } catch (error) {
-      store?.setCoordinatorRecovery(key, { handle, runStarted: error.uncertain, requestId: error.requestId });
-      throw fault(error.code, `专用终端 ${handle} 已创建，运行配置尚未完成。${error.message}`, { uncertain: error.uncertain });
-    }
-  }
-
-  async startPreview(worktreeId, directory, port) {
     const repo = await this.#project();
     if (!belongsToRepo(worktreeId, `id:${repo.id}`)) {
       throw fault('project_mismatch', '预览终端必须使用当前 Orca 项目的任务工作区。');
@@ -447,8 +472,24 @@ export class Orca {
     throw fault('orca_preview_unconfirmed', `预览终端 ${terminal} 已创建，请在 Orca 核对启动输出。`, { uncertain: true });
   }
 
-  async launch({ task, worker, attempt, prompt }) {
-    const { id } = await this.#project();
+  async closePreview(preview,{store:db,grant:owner,operationId:key,taskId,version}={}) {
+    const peer=this.receiver;
+    if(!peer||!db||!owner||!identifier(key)||!identifier(taskId)||!identifier(preview?.token)||!identifier(preview?.terminal))
+      return versionedFailure('unproven-preview-close');
+    const check=current=>current&&current.token===preview.token&&current.terminal===preview.terminal&&
+      current.worktreeId===preview.worktreeId&&current.directory===preview.directory&&current.port===preview.port;
+    const original=originalOperation(db,'preview.open',preview.token);
+    if(!original||!await statusOnly(db,owner,peer,'preview.open',preview.token,check))return versionedFailure('preview-open-unconfirmed');
+    const target={worktreeId:preview.worktreeId,taskId,version,token:preview.token,terminal:preview.terminal};
+    return conditional({db,owner,peer,pin:original,kind:'preview.close',key,target,resource:['preview',preview.worktreeId],
+      subject:{taskId,runVersion:version,attempt:1,launchToken:key},argv:['preview','close'],content:Buffer.from(JSON.stringify(target)),
+      eligible:()=>{const task=db.get(taskId);return task.version===version&&task.worktreeId===preview.worktreeId&&check(task.preview)},
+      validate:r=>r.terminal===preview.terminal&&r.token===preview.token&&r.closed===true});
+  }
+
+  async launch({ task, worker, attempt, prompt, issue }) {
+    const { id,runtimeId:projectRuntimeId } = await this.#project();
+    if(!pinnedRuntime(projectRuntimeId))throw fault('orca_runtime_unconfirmed','本地 Orca 项目缺少可信运行时代际，未发送派工请求。',{localDidNotStart:true});
     const projectRepoId = `id:${id}`;
     const resume = worker.agent === 'dsh' && task.launchToken ? workerMarker(task) + '\n' : '';
     // Validate the operator's input before adding the internal dispatch envelope.
@@ -460,7 +501,7 @@ export class Orca {
       throw fault('project_mismatch', '待复用的 worktree 不属于当前 Orca 仓库。');
     }
     if (this.coordinatorHandle || this.config.orcaRunId) {
-      return this.#launchSupervised({ task, worker, attempt, promptText, projectRepoId, name, previousWorktreeId, launchFlags });
+      return this.#launchSupervised({ task, worker, attempt, promptText, projectRepoId, name, previousWorktreeId, launchFlags, issue,projectRuntimeId });
     }
     const args = previousWorktreeId
       ? ['agent', 'launch', '--worktree', previousWorktreeId]
@@ -472,16 +513,24 @@ export class Orca {
       args.push(`--surface=${worker.surface}`);
     }
 
-    const result = await this.#requestLaunch(args, '--retry-launch', 'operationId', 'retrySafe');
+    const {response:result,replayId,run}=await this.#requestLaunch(args,'--retry-launch','operationId','retrySafe',issue,{task,worker,attempt,promptText,projectRepoId,previousWorktreeId,projectRuntimeId});
+    if(run)return run;
+    assertRuntime(projectRuntimeId,result._meta?.runtimeId);
     const envelope = result.result;
     const launch = envelope.launch || envelope;
     const outcome = launch.outcome;
     const handle = outcome?.handle || envelope.agentTerminalHandle;
     const worktreeId = launch.worktreeId || envelope.worktree?.id || task.worktreeId;
-    if (!handle || !belongsToRepo(worktreeId, projectRepoId)) {
+    if (!handle || !belongsToRepo(worktreeId, projectRepoId)||
+        (previousWorktreeId&&worktreeSelector(worktreeId)!==previousWorktreeId)||
+        (envelope.worktree?.id&&worktreeSelector(envelope.worktree.id)!==worktreeSelector(worktreeId))) {
       throw fault('orca_launch_unconfirmed', 'Orca 未返回可关联的 Worker 与 worktree 身份，需核对已有会话后再派工。', {
-        uncertain: true, operationId: launch.operationId,
+        uncertain: true, operationId: replayId??launch.operationId,
       });
+    }
+    if(replayId&&!previousWorktreeId){
+      const shown=await this.#resultAt(['worktree','show','--worktree',worktreeSelector(worktreeId)],projectRuntimeId).catch(optionalRead);
+      if(shown?.worktree?.id!==worktreeId||shown.worktree.name!==name)throw fault('orca_replay_identity_unconfirmed','原新建工作区身份没有准确回读。',{uncertain:true,operationId:replayId});
     }
     const kind = outcome?.kind === 'structured' ? 'chat' : 'terminal';
     return launchReceipt(task, worker, attempt, { kind, handle, worktreeId,
@@ -492,7 +541,7 @@ export class Orca {
     });
   }
 
-  async #launchSupervised({ task, worker, attempt, promptText, projectRepoId, name, previousWorktreeId, launchFlags }) {
+  async #launchSupervised({ task, worker, attempt, promptText, projectRepoId, name, previousWorktreeId, launchFlags, issue,projectRuntimeId }) {
     const coordinator = commandArgument('Orca coordinator handle', this.coordinatorHandle);
     if (!/^term_[a-z\d-]+$/i.test(coordinator)) throw fault('invalid_argument', 'orcaCoordinatorHandle 必须填写专用 Orca 终端句柄。');
     if (worker.surface) throw fault('invalid_argument', 'Orca 监督模式采用 Orca 的 Agent 界面偏好，请在 Orca 内设置 Chat 或 Terminal。');
@@ -506,48 +555,67 @@ export class Orca {
     await mkdir(dataDir, { recursive: true });
     const specDir = await mkdtemp(path.join(dataDir, 'orca-spec-'));
     const specFile = path.join(specDir, 'task.txt');
-    let response;
+    let response,replayId,run;
+    const expectedRunId=this.config.orcaRunId;
     try {
-      await writeFile(specFile, promptText, { encoding: 'utf8', mode: 0o600 });
+      await writeFile(specFile, promptText, { encoding: 'utf8', mode: 0o600, flag:'wx' });
       args.push('--spec-file', specFile);
-      response = await this.#requestLaunch(args, '--retry-request', 'requestId', 'uncertain');
+      ({response,replayId,run}=await this.#requestLaunch(args,'--retry-request','requestId','uncertain',issue,{task,worker,attempt,promptText,projectRepoId,previousWorktreeId,projectRuntimeId}));
     } finally {
       await unlink(specFile).catch(() => {});
       await rmdir(specDir).catch(() => {});
     }
-    const receipt = response.result;
-    const dispatchId = receipt.dispatchId;
-    const effects = Array.isArray(receipt.effects) ? receipt.effects : [];
-    let worktreeId = receipt.worktreeId ?? effects.find((effect) => effect.kind === 'worktree')?.id
-      ?? (previousWorktreeId ? previousWorktreeId.slice(3) : undefined);
-    const shown = dispatchId && !worktreeId
-      ? (await this.#dispatchRequest('worker-show', dispatchId).catch(() => null))?.result : null;
-    worktreeId ??= shown?.projection?.workspace?.id ?? shown?.worker?.worktreeId;
-    if (!dispatchId || !belongsToRepo(worktreeId, projectRepoId)) {
-      throw fault('orca_worker_start_unconfirmed', 'Orca 未返回同一项目中可关联的监督任务和 worktree，需核对现有派工。', {
-        uncertain: Boolean(dispatchId || worktreeId || receipt.state !== 'failed'), dispatchId,
-      });
+    if(run)return run;
+    assertRuntime(projectRuntimeId,response._meta?.runtimeId);
+    const receipt=response.result;
+    const dispatchId=receipt.dispatchId;
+    const runIds=[receipt.runId,receipt.run?.id,receipt.orcaRunId,receipt.dispatch?.runId,receipt.dispatch?.orcaRunId,receipt.worker?.runId,receipt.worker?.orcaRunId].filter(x=>x!==undefined);
+    const receiptRun=runIds[0];
+    const mismatchedRun=runIds.some(id=>typeof id!=='string'||!id||id!==receiptRun||(expectedRunId&&id!==expectedRunId));
+    const invalidDispatch=typeof dispatchId!=='string'||!dispatchId.trim()||dispatchId.startsWith('-')||/[\x00-\x1f\x7f]/.test(dispatchId)||
+      [receipt.dispatch?.id,receipt.dispatch?.dispatchId,receipt.worker?.dispatchId].some(id=>id!==undefined&&id!==dispatchId);
+    const effects=Array.isArray(receipt.effects)?receipt.effects:[];
+    let worktreeId=receipt.worktreeId??effects.find(effect=>effect.kind==='worktree')?.id??(previousWorktreeId?previousWorktreeId.slice(3):undefined);
+    const shown=dispatchId&&!worktreeId?(await this.#dispatchAt('worker-show',dispatchId,projectRuntimeId).catch(optionalRead))?.result:null;
+    worktreeId??=shown?.projection?.workspace?.id??shown?.worker?.worktreeId;
+    const workspaceAliases=[receipt.worktreeId,receipt.worker?.worktreeId,receipt.dispatch?.worktreeId,receipt.projection?.workspace?.id,...effects.filter(effect=>effect.kind==='worktree').map(effect=>effect.id)];
+    const brokenWorkspace=typeof worktreeId!=='string'||!belongsToRepo(worktreeId,projectRepoId)||
+      (previousWorktreeId&&worktreeSelector(worktreeId)!==previousWorktreeId)||
+      workspaceAliases.some(id=>id!==undefined&&(typeof id!=='string'||!id||worktreeSelector(id)!==worktreeSelector(worktreeId)));
+    if(invalidDispatch||brokenWorkspace||mismatchedRun||(replayId&&(!expectedRunId||receiptRun!==expectedRunId))){
+      throw fault('orca_worker_start_unconfirmed','Orca 未返回原项目、Run 和派工的一致回执；保留原请求。',{uncertain:true,requestId:replayId??receipt.orchestrationRequestId});
     }
-    const agentEffect = agentTerminal(effects);
-    const handle = agentEffect?.id ?? receipt.terminal ?? shown?.worker?.agentTerminalHandle;
-    return launchReceipt(task, worker, attempt, {
-      kind: 'supervised', dispatchId, orcaRunId: receipt.runId ?? receipt.run?.id,
-      worktreeId, handle, runtimeId: response._meta?.runtimeId,
-      sessionId: sessionAddress(agentEffect?.sessionId),
-      effectiveModel: receipt.launch?.effective?.model, effectiveEffort: receipt.launch?.effective?.effort,
-      startState: receipt.state,
+    const agentEffect=agentTerminal(effects);
+    let handle=agentEffect?.id??receipt.terminal??shown?.worker?.agentTerminalHandle;
+    let sessionId=sessionAddress(agentEffect?.sessionId),runtimeId=response._meta?.runtimeId;
+    if(replayId){
+      // Read only: locate exactly the original marked task in the original Run
+      // and match the receiver-owned dispatch/worktree with the replay receipt.
+      const original=await this.#recoverPinned({...task,runVersion:task.version,attempt,workerId:worker.id,launchUncertain:true,launchRequestId:replayId},projectRuntimeId).catch(()=>null);
+      if(!original||original.dispatchId!==dispatchId||original.orcaRunId!==expectedRunId||
+        worktreeSelector(original.worktreeId)!==worktreeSelector(worktreeId)||
+        (handle&&original.handle&&handle!==original.handle)||(sessionId&&original.sessionId&&sessionId!==original.sessionId)||
+        original.runtimeId!==projectRuntimeId||runtimeId!==projectRuntimeId)
+        throw fault('orca_replay_identity_unconfirmed','重放回执无法对回原 Run、任务和派工，保留原请求。',{uncertain:true,requestId:replayId});
+      handle=original.handle;sessionId=original.sessionId;runtimeId=original.runtimeId??runtimeId;
+    }
+    return launchReceipt(task,worker,attempt,{
+      kind:'supervised',dispatchId,orcaRunId:receiptRun,worktreeId,handle,runtimeId,sessionId,
+      effectiveModel:receipt.launch?.effective?.model,effectiveEffort:receipt.launch?.effective?.effort,startState:receipt.state,
     });
   }
 
   async #inspectSupervised(run) {
-    const shown = await this.#dispatchRequest('worker-show', run.dispatchId);
+    const shown=await this.#dispatchAt('worker-show',run.dispatchId,run.runtimeId);
     const { dispatch, worker, projection, observation, terminalResource } = shown.result;
     const dispatchId = dispatch?.id ?? worker?.dispatchId;
-    if (dispatchId !== run.dispatchId || (worker?.dispatchId && worker.dispatchId !== dispatchId) ||
-        (run.orcaRunId && dispatch?.runId && dispatch.runId !== run.orcaRunId)) {
+    if (!dispatchId || dispatchId !== run.dispatchId || (worker?.dispatchId && worker.dispatchId !== dispatchId) ||
+        !receiverIdentityAgrees(run, dispatch) || !receiverIdentityAgrees(run, worker)) {
       return { state: 'unknown', detail: 'Orca 未确认监督记录属于本任务。' };
     }
 
+    const receiverBound = dispatch?.id === run.dispatchId && worker?.dispatchId === run.dispatchId;
+    const runningIdentity = receiverBound ? { dispatchId } : {};
     const agentEffect = agentTerminal(worker?.effects);
     let sessionId = sessionAddress(worker?.orcaSessionId ?? agentEffect?.sessionId ?? run.sessionId);
     if ([run.sessionId, worker?.orcaSessionId, agentEffect?.sessionId].some(id => id && sessionAddress(id) !== sessionId)) {
@@ -559,25 +627,31 @@ export class Orca {
     const dispatchStatus = dispatch?.status ?? worker?.state;
     const settled = ['completed', 'failed', 'cancelled', 'stopped', 'succeeded'].includes(dispatchStatus);
     if (!settled && observation?.agentWait) {
-      return { state: 'running', sessionId, detail: '监督 Worker 等待在 Orca 中处理交互。' };
+      return { state: 'running', sessionId, ...runningIdentity, detail: '监督 Worker 等待在 Orca 中处理交互。' };
     }
     const kind = handle?.startsWith('term_') ? 'terminal' : 'chat';
     const direct = sessionId || kind === 'terminal' ? await this.inspect({
       ...run, kind, handle, sessionId,
-      runtimeId: shown._meta?.runtimeId,
+      runtimeId:run.runtimeId,
     }, { settled }) : null;
+    if(direct?.runtimeUnconfirmed)return direct;
+    if(direct?.sessionId && sessionId && sessionAddress(direct.sessionId)!==sessionAddress(sessionId))return {state:'unknown',detail:'接收端会话身份变化，保留原派工。'};
     const stopped = live === 'exited' || direct?.state === 'exited';
     // A retained terminal or background command can still look active after Orca settles the dispatch.
     if (!settled && direct?.quotaSource) return { state: 'unknown', sessionId, detail: '等待原派工确认结束。' };
-    if (!settled && !stopped && (direct?.state === 'running' || direct?.report)) return direct;
+    if (!settled && !stopped && (direct?.state === 'running' || direct?.report)) {
+      if((run.quotaStop||run.quotaOutcomeUnknown)&&direct?.report)return {...direct,state:'unknown',sessionId,dispatchId,quota:false,quotaUnconfirmed:true,
+        ...(run.quotaStop?{quotaStopEvidenceUnconfirmed:true}:{quotaOutcomeUnconfirmed:true}),detail:'原额度结果未确认，保留本轮报告和原派工。'};
+      return direct.state === 'running' ? { ...direct, ...runningIdentity } : direct;
+    }
     sessionId = direct?.sessionId ?? sessionId;
     if (!settled && !stopped && direct?.state !== 'idle' && !['idle', 'done'].includes(activity)) {
       return live === 'live' || ['starting', 'ready', 'running'].includes(worker?.state)
-        ? { state: 'running', sessionId }
+        ? { state: 'running', sessionId, ...runningIdentity }
         : { state: 'unknown', sessionId, detail: 'Orca 尚未确认监督 Worker 的执行状态。' };
     }
-    const read = direct?.report ? null : (await this.#dispatchRequest('worker-read', dispatchId,
-      ['--source', 'transcript', '--limit', '16']).catch(() => null))?.result;
+    const read = direct?.report ? null : (await this.#dispatchAt('worker-read',dispatchId,run.runtimeId,
+      ['--source','transcript','--limit','16']).catch(optionalRead))?.result;
     const exact = read?.sourceExact === true ? !read.dispatchId || read.dispatchId === dispatchId
       : read?.dispatchId === dispatchId && read.sourceIdentity && !read.fallbackReason && read.sourceExact !== false;
     const entries = read?.source === 'transcript' && exact ? read.transcript?.messages?.map(({ role, blocks }) => ({
@@ -587,68 +661,106 @@ export class Orca {
     const succeeded = ['completed', 'succeeded'].includes(dispatchStatus) ||
       projection?.outcome === 'succeeded' || worker?.state === 'succeeded';
     const orcaTaskId = dispatch?.taskId ?? projection?.taskId ?? run.orcaTaskId;
-    const failures = [worker?.lastError, dispatch?.lastFailure];
+    // Projection liveness and an idle turn are not receiver termination evidence.
+    // Require the original receiver record AND explicit helper closure before
+    // using a stop or naturally completed report to reconcile an unknown stop.
+    const helperProof = receiverHelpersStopped(worker);
+    const stopConfirmed = worker?.state === 'stopped' && worker.stage === 'process_stopped' && !worker.lastError;
+    const nativeStopProof = receiverBound && settled && stopConfirmed && helperProof;
+    const nativeEnd = receiverBound && helperProof && ['completed','succeeded','failed'].includes(dispatch.status);
+    const exactEndReport = report && (direct?.report
+      ? run.sessionId && sessionAddress(direct.sessionId) === sessionAddress(run.sessionId)
+      : read?.dispatchId === dispatchId && exact);
+    const cancelProof = nativeStopProof ? { cancelProof: 'process_stopped' }
+      : nativeEnd && exactEndReport ? { cancelProof: 'ended_report' } : {};
+    // A pending quota withdrawal is the same unknown external stop. Do not
+    // let generic idle/quota/completion projection become permission to replay.
+    const failures=[worker?.lastError,dispatch?.lastFailure];
+    // An unstarted provider turn may be safely closed only with the native
+    // dispatch/session-bound proof and no affirmative helper uncertainty.
+    const noHelperConflict=!worker?.helperStopError&&(worker?.helpers===undefined||receiverHelpersStopped(worker));
+    const noRefusalConflict=!failures.some(error=>refused(error)||vetoesReplay(error))&&!direct?.providerRejected&&!direct?.quotaUnconfirmed&&!direct?.replayDenied;
+    const nativeNotStarted=receiverBound&&dispatchStatus==='failed'&&noHelperConflict&&noRefusalConflict&&
+      Boolean(run.sessionId)&&sessionAddress(run.sessionId)===sessionId&&
+      (failures.some(error=>retryableProviderLimit(run,error))||direct?.quotaSource==='session_error');
+    const exactFailedQuotaEnd=noRefusalConflict&&(nativeStopProof||nativeEnd)&&exactEndReport&&report?.quota===true&&report.outcome==='failed'&&
+      !report.question&&!report.collaboration&&(!report.files||Array.isArray(report.files)&&report.files.length===0)&&
+      (!report.checks||Array.isArray(report.checks)&&report.checks.length===0);
+    const quotaProof=nativeNotStarted?'not_started':exactFailedQuotaEnd?'ended_report':undefined;
+    const finalize=value=>{
+      if(run.quotaStop&&!value.cancelProof)return {...value,state:'unknown',quota:false,quotaStop:false,quotaStopped:false,
+        quotaUnconfirmed:true,quotaStopEvidenceUnconfirmed:true,detail:'原额度停止或附属进程仍未确认，保留原派工和可核对报告。'};
+      const signal=value.quota===true||value.report?.quota===true||value.quotaUnconfirmed===true||
+        (!value.providerRejected&&!value.invalidReport&&(isStandaloneQuota(value.detail)||isStandaloneQuota(value.report?.summary)));
+      if(!run.quotaStop&&((signal&&!value.quotaStop&&!quotaProof)||
+          (run.quotaOutcomeUnknown&&!value.cancelProof&&!quotaProof))){
+        return {...value,state:'unknown',quota:false,quotaStop:false,quotaStopped:false,
+          quotaUnconfirmed:true,quotaOutcomeUnconfirmed:true,detail:'原额度结果缺少未执行或终结回执，保留原派工，仅核对。'};
+      }
+      return {...value,...(quotaProof&&signal&&!value.quotaStop&&{quotaProof})};
+    };
     const rejected = direct?.providerRejected || failures.some(refused);
     if (!report && !succeeded && rejected) {
-      return { state: stopped ? 'exited' : 'idle', sessionId, providerRejected: true, dispatchId,
-        usage: dispatch?.usage ?? worker?.usage };
+      return finalize({ state: stopped ? 'exited' : 'idle', sessionId, providerRejected: true, dispatchId, ...cancelProof,
+        usage: dispatch?.usage ?? worker?.usage });
     }
     // The transcript fallback must not discard a malformed receipt observed on either path.
     if (!report && !succeeded && (direct?.invalidReport || hasReportMarker(lastAssistantReply(entries)?.text))) {
       if (!settled && !stopped) return { state: 'unknown', sessionId, detail: '等待原派工结束并核对报告。' };
-      return { state: stopped ? 'exited' : 'idle', sessionId, dispatchId, invalidReport: true };
+      return finalize({ state: stopped ? 'exited' : 'idle', sessionId, dispatchId, invalidReport: true, ...cancelProof });
     }
-    // A stop receipt proves process state only. It cannot override newer evidence.
-    const stopConfirmed = worker?.state === 'stopped' && worker.stage === 'process_stopped' && !worker.lastError &&
-      !worker.helperStopError && !worker.helpers?.some(helper => ['unconfirmed', 'starting'].includes(helper.outcome));
-    const stoppedForQuota = !report && !succeeded && run.quotaStop && worker?.dispatchId === dispatchId && stopConfirmed;
+    // A quota-stop receipt proves process state only. It cannot override newer evidence.
+    const stoppedForQuota = !report && !succeeded && run.quotaStop && nativeStopProof;
     const providerLimit = direct?.quota || failures.some(quotaFromError) || quotaFromTranscript(entries);
     const quotaCandidate = report ? report.quota : providerLimit || stoppedForQuota;
     if (direct?.quotaUnconfirmed || (quotaCandidate && (rejected || direct?.replayDenied || failures.some(vetoesReplay)))) {
-      if (!settled && !stopped) return { state: 'unknown', sessionId, detail: '正在核对原派工的额度及执行状态。' };
-      return { state: stopped ? 'exited' : 'idle', sessionId, dispatchId, report, quotaUnconfirmed: true };
+      const quotaReplayVeto=Boolean(rejected||direct?.replayDenied||direct?.quotaReplayVeto||failures.some(vetoesReplay));
+      if (!settled && !stopped) return { state:'unknown',sessionId,dispatchId,quotaUnconfirmed:true,
+        ...(receiverBound&&quotaReplayVeto&&{quotaOutcomeUnconfirmed:true,quotaReplayVeto}),detail:'正在核对原派工的额度及执行状态。' };
+      return finalize({state:stopped?'exited':'idle',sessionId,dispatchId,report,quotaUnconfirmed:true,quotaReplayVeto,...cancelProof});
     }
     if (stoppedForQuota) {
-      return { state: 'exited', quota: true, quotaStopped: true, dispatchId, sessionId, retryAt: run.quotaStop.retryAt };
+      return { state: 'exited', quota: true, quotaStopped: true, dispatchId, sessionId, retryAt: run.quotaStop.retryAt, ...cancelProof };
     }
     const bare = report ? isStandaloneQuota(report.summary)
       : direct?.quotaSource || (!direct?.quota && isStandaloneQuota(direct?.detail));
     if (bare && !succeeded && !report?.quota) {
       if (!settled && !stopped) return { state: 'unknown', sessionId, detail: '等待原派工确认结束。' };
-      const safe = dispatchStatus === 'failed' && sessionId && run.sessionId &&
-        report?.quota !== false &&
-        (direct?.quotaSource || retryableProviderLimit(run, dispatch?.lastFailure ?? worker?.lastError));
-      return { state: stopped ? 'exited' : 'idle', sessionId: run.sessionId ?? sessionId, dispatchId,
-        report, detail: direct?.detail, usage: dispatch?.usage ?? worker?.usage,
-        ...(safe && { quota: true, quotaSource: 'dispatch_failure' }) };
+      const safe = Boolean(nativeNotStarted&&report?.quota!==false);
+      return finalize({ state: stopped ? 'exited' : 'idle', sessionId: run.sessionId ?? sessionId, dispatchId,
+        report, detail: direct?.detail, usage: dispatch?.usage ?? worker?.usage, ...cancelProof,
+        ...(safe && { quota: true, quotaSource: 'dispatch_failure' }) });
     }
     const quota = !report && !succeeded && providerLimit;
     if (quota && !settled && !stopped) {
       if (!direct?.quota || !direct.sessionId || direct.state !== 'idle') {
         return { state: 'unknown', sessionId, detail: '正在核对当前会话的额度状态。' };
       }
-      const notice = await this.#dispatchMail(run, orcaTaskId, sessionId).catch(() => null);
-      return { state: 'idle', quota: true, quotaStop: true, dispatchId, sessionId,
-        retryAt: notice?.retryAt, usage: dispatch?.usage ?? worker?.usage };
+      const notice = await this.#dispatchMail(run,orcaTaskId,sessionId).catch(optionalRead);
+      return finalize({ state: 'idle', quota: true, quotaStop: true, dispatchId, sessionId,
+        retryAt: notice?.retryAt, usage: dispatch?.usage ?? worker?.usage });
     }
     const state = stopped ? 'exited' : 'idle';
     if (!report && succeeded) {
-      const receipt = await this.#dispatchMail(run, orcaTaskId).catch(() => null);
-      return { state, sessionId, completion: receipt ?? { dispatchId, outcome: 'succeeded' } };
+      const receipt = await this.#dispatchMail(run,orcaTaskId).catch(optionalRead);
+      const doneProof = nativeEnd && run.orcaRunId && run.handle && orcaTaskId && receipt?.messageId
+        && ['succeeded','completed','success'].includes(receipt.outcome);
+      return finalize({ state, sessionId, dispatchId, completion: receipt ?? { dispatchId, outcome: 'succeeded' },
+        ...cancelProof, ...(doneProof && { cancelProof: 'worker_done' }) });
     }
     const detail = stopped ? 'Orca 确认监督 Worker 已退出。'
       : quota && !['working', 'running', 'starting'].includes(activity) ? '模型额度不足。' : direct?.detail;
     const usage = dispatch?.usage ?? worker?.usage;
     const retryAfterMs = dispatch?.lastFailure?.retryAfterMs ?? worker?.lastError?.retryAfterMs;
-    return { state, report, ...(!report && { quota }), sessionId, detail, ...(stopConfirmed && { stopped: true }),
-      ...(usage && {usage}), ...(quota && retryAfterMs && {retryAfterMs}) };
+    return finalize({ state, report, ...(!report && { quota }), sessionId, dispatchId, detail, ...cancelProof, ...(nativeStopProof && { stopped: true }),
+      ...(usage && {usage}), ...(quota && retryAfterMs && {retryAfterMs}) });
   }
 
   async #dispatchMail(run, orcaTaskId, quotaSession) {
     if (!run.orcaRunId || !orcaTaskId || !run.handle) return null;
     const type = quotaSession ? 'escalation' : 'worker_done';
-    const { messages } = await this.#result(['orchestration', 'inbox', '--terminal', `run:${run.orcaRunId}`,
-      '--limit', '50', '--full']);
+    const {messages}=await this.#resultAt(['orchestration','inbox','--terminal',`run:${run.orcaRunId}`,
+      '--limit','50','--full'],run.runtimeId);
     for (const message of messages ?? []) {
       if (message.type !== type || message.run_id !== run.orcaRunId || message.from_handle !== run.handle) continue;
       const payload = typeof message.payload === 'string' ? decodeJson(message.payload) : message.payload;
@@ -669,29 +781,55 @@ export class Orca {
     return null;
   }
 
-  async recover(task) {
-    const runId = this.config.orcaRunId;
-    if (!runId || !task.launchToken || !task.launchUncertain) return null;
-    const listed = await this.#result(['orchestration', 'task-list', '--run', runId]);
+  async recover(task,{store,grant}={}) {
+    // Crash recovery is read-only evidence for the original admitted request.
+    // A legacy task or arbitrary current runtime is not a generation pin.
+    const pin=task.recoveryPin;
+    if(this.contract===CONTRACT||pin?.contract||pin?.receiverIntent){
+      if(!this.receiver||!store||!grant||pin?.contract!==CONTRACT||!validIntent(pin.receiverIntent))return null;
+      const worker=this.config.workers?.find(w=>w.id===task.workerId);
+      if(!worker)return null;
+      const repo=await this.#project();
+      if(repo.runtimeId!==pin.receiverIntent.runtimeId)return null;
+      const target=runTarget(task,worker,'id:'+repo.id,this.config.orcaRunId,this.coordinatorHandle);
+      return recoverRun(store,grant,task,this.receiver,pin.receiverIntent,target);
+    }
+    if(!pin||pin.taskId!==task.id||pin.version!==task.runVersion||pin.attempt!==task.attempt||pin.launchToken!==task.launchToken||
+       pin.field!=='requestId'||!pinnedRuntime(pin.runtimeId)||!pin.operationId||!pin.dispatchKey)return null;
+    return this.#recoverPinned(task,pin.runtimeId);
+  }
+
+  async #recoverPinned(task,expectedRuntime) {
+    const runId=this.config.orcaRunId;
+    if(!runId||!task.launchToken||!task.launchUncertain||!pinnedRuntime(expectedRuntime))return null;
+    const listedResponse=await this.#atRuntime(['orchestration','task-list','--run',runId],expectedRuntime);
+    const listed=listedResponse.result;
+    if(listed.truncated)return null;
     const matches = (listed.tasks ?? []).filter((row) => row.title === runTitle(task, task.attempt));
     if (matches.length !== 1) {
       if (task.launchRequestId) {
-        const receipt = await this.#result(['orchestration', 'request-show', '--request', task.launchRequestId]).catch(() => null);
+        const receipt=await this.#resultAt(['orchestration','request-show','--request',task.launchRequestId],expectedRuntime).catch(optionalRead);
         if (receipt?.state === 'pending') throw fault('orca_request_pending', '原派工请求仍待 Orca 确认。');
       }
       return null;
     }
-    const owned = await this.#result(['orchestration', 'worker-list', '--run', runId, '--limit', '100', '--full']);
+    const ownedResponse=await this.#atRuntime(['orchestration','worker-list','--run',runId,'--limit','100','--full'],expectedRuntime);
+    const owned=ownedResponse.result;
+    if(owned.truncated)return null;
     const rows = (owned.workers ?? []).filter((row) => row.taskId === matches[0].id && row.runId === runId);
     if (rows.length !== 1) return null;
     const dispatchId = rows[0].dispatchId;
-    const shown = await this.#dispatchRequest('worker-show', dispatchId);
-    const detail = shown.result;
+    const shown=await this.#dispatchAt('worker-show',dispatchId,expectedRuntime);
+    const detail=shown.result;
     const workspace = detail.worker?.worktreeId;
     const repo = await this.#project();
-    if (detail.dispatch?.id !== dispatchId || detail.dispatch?.runId !== runId ||
-        detail.dispatch?.taskId !== matches[0].id || !workspace?.startsWith(`${repo.id}::`) ||
-        (task.worktreeId && task.worktreeId !== workspace)) return null;
+    assertRuntime(expectedRuntime,repo.runtimeId);
+    if(detail.dispatch?.id!==dispatchId||detail.dispatch?.runId!==runId||detail.dispatch?.taskId!==matches[0].id||
+       typeof workspace!=='string'||!belongsToRepo(workspace,'id:'+repo.id)||(task.worktreeId&&worktreeSelector(task.worktreeId)!==worktreeSelector(workspace))||
+       (detail.worker?.dispatchId!==undefined&&detail.worker.dispatchId!==dispatchId)||
+       !receiverIdentityAgrees({orcaRunId:runId},detail.dispatch)||!receiverIdentityAgrees({orcaRunId:runId},detail.worker)||
+       (detail.projection?.workspace?.id!==undefined&&
+         (typeof detail.projection.workspace.id!=='string'||worktreeSelector(detail.projection.workspace.id)!==worktreeSelector(workspace))))return null;
     const effect = agentTerminal(detail.worker?.effects);
     return {
       kind: 'supervised', dispatchId, orcaRunId: runId, taskId: task.id, version: task.runVersion, attempt: task.attempt,
@@ -702,12 +840,12 @@ export class Orca {
   }
 
   async #verifiedTerminal(run, handle, runtimeId) {
-    const response = await this.#request(['terminal', 'show', '--terminal', handle]);
+    const response=await this.#atRuntime(['terminal','show','--terminal',handle],runtimeId);
     const terminal = response.result.terminal;
     const sameWorktree = terminal?.worktreeId
       ? worktreeSelector(terminal.worktreeId) === worktreeSelector(run.worktreeId)
       : sameLocalPath(terminal?.worktreePath, run.worktreePath);
-    if ((runtimeId && response._meta?.runtimeId !== runtimeId) || terminal?.handle !== handle || !sameWorktree) {
+    if(terminal?.handle!==handle||!sameWorktree){
       throw fault('terminal_identity_unverified', 'Orca 未证实此终端属于本任务。');
     }
     return terminal;
@@ -717,40 +855,46 @@ export class Orca {
     try {
       return await this.#verifiedTerminal(run, run.handle, run.runtimeId);
     } catch (originalError) {
+      if(originalError?.runtimeUnconfirmed)throw originalError;
       const address = sessionAddress(run.sessionId);
       if (!address) throw originalError;
-      const shown = await this.#request(['agent', 'show', address]);
+      const shown=await this.#atRuntime(['agent','show',address],run.runtimeId);
       if (sessionAddress(shown.result.orcaSessionId) !== address) throw originalError;
       const handles = new Set((shown.result.places || []).filter((place) => place.kind === 'terminal')
         .map((place) => place.terminalHandle || place.handle).filter((handle) => handle?.startsWith('term_')));
       if (handles.size !== 1) throw originalError;
-      return this.#verifiedTerminal(run, [...handles][0], shown._meta?.runtimeId);
+      return this.#verifiedTerminal(run,[...handles][0],run.runtimeId);
     }
   }
 
-  async inspect(run, { settled = false } = {}) {
+  async inspect(run,{settled=false,store,grant,requestId}={}) {
     try {
+      if(run?.contract||run?.receiverIntent||this.contract===CONTRACT){
+        if(!store||!grant||run.contract!==CONTRACT||!this.receiver)return {state:'unknown',detail:'缺少原代际对账通道。'};
+        return await observeBound(store,grant,this.receiver,run,requestId??run.quotaStop?.requestId);
+      }
+      assertRuntime(run.runtimeId,run.runtimeId);
       if (run.kind === 'supervised') return await this.#inspectSupervised(run);
       let terminal;
       let address = sessionAddress(run.sessionId);
       if (!address && run.kind === 'terminal') {
         terminal = await this.#terminal(run);
         const paneKey = terminal.paneKey || (terminal.tabId && terminal.leafId ? `${terminal.tabId}:${terminal.leafId}` : null);
-        const { agents, truncated } = await this.#result(['agent', 'list', '--worktree', worktreeSelector(run.worktreeId)]);
+        const {agents,truncated}=await this.#resultAt(['agent','list','--worktree',worktreeSelector(run.worktreeId)],run.runtimeId);
         if (!truncated) address = sessionAddress(agents?.find((agent) => agent.kind === 'terminal'
           && (agent.terminalHandle === run.handle || agent.handle === run.handle || (paneKey && agent.paneKey === paneKey)))?.orcaSessionId);
       }
       if (!address) return { state: 'unknown', detail: '等待 Orca 报告此 Worker 的会话 ID。' };
-      const location = settled ? null : await this.#result(['agent', 'show', address]).catch(() => null);
+      const location=settled?null:await this.#resultAt(['agent','show',address],run.runtimeId).catch(optionalRead);
       const places = location?.places;
       const needsPerson = places?.some((place) => place.state === 'waiting' || place.state === 'blocked');
       if (needsPerson || places?.some((place) => place.state === 'working')) {
         return { state: 'running', sessionId: address, detail: needsPerson ? 'Worker 等待在 Orca 中处理交互。' : undefined };
       }
       let readError;
-      const read = await this.#result(['agent', 'read', address, '--limit', '12']).catch((error) => {
-        readError = error;
-        return null;
+      const read=await this.#resultAt(['agent','read',address,'--limit','12'],run.runtimeId).catch(error=>{
+        readError=error;
+        return optionalRead(error);
       });
       if ((settled || read?.orcaSessionId) && sessionAddress(read?.orcaSessionId) !== address) {
         return { state: 'unknown', sessionId: address, detail: readError?.message };
@@ -771,7 +915,7 @@ export class Orca {
       }
       const replayDenied = failures.some(vetoesReplay);
       if (ended && (report ? report.quota : quota) && (rejected || replayDenied)) {
-        return { state: 'idle', sessionId: address, report, quotaUnconfirmed: true };
+        return { state: 'idle', sessionId: address, report, quotaUnconfirmed: true, quotaReplayVeto:true };
       }
       const bare = isStandaloneQuota(report?.summary) || (!report && last?.role === 'assistant' &&
         !last.shortened && isStandaloneQuota(last.text));
@@ -791,9 +935,9 @@ export class Orca {
       }
       if (settled) return { state: 'idle', quota, sessionId: address, ...(replayDenied && { replayDenied }) };
       if (run.kind === 'terminal') {
-        terminal ??= await this.#terminal({ ...run, sessionId: address }).catch(() => null);
+        terminal??=await this.#terminal({...run,sessionId:address}).catch(optionalRead);
         if (terminal) {
-          const wait = await this.#result(['terminal', 'wait', '--terminal', terminal.handle, '--for', 'exit', '--timeout-ms', '100'], { timeout: 4_000 }).catch(() => null);
+          const wait=await this.#resultAt(['terminal','wait','--terminal',terminal.handle,'--for','exit','--timeout-ms','100'],run.runtimeId,{timeout:4000}).catch(optionalRead);
           if (wait?.wait?.handle === terminal.handle && wait.wait.condition === 'exit' && wait.wait.satisfied === true) {
             return { state: 'exited', quota, sessionId: address, detail: 'Orca 确认此终端已退出。' };
           }
@@ -806,47 +950,87 @@ export class Orca {
         return { state: 'idle', quota, sessionId: address, detail: quota ? '模型额度不足。' : '当前 Worker 回合已结束，尚无可匹配的任务报告。' };
       }
       return { state: 'unknown', sessionId: address, detail: readError?.message || 'Orca 未返回可确认的执行状态。' };
-    } catch (error) {
-      return { state: 'unknown', detail: error.message };
+    } catch(error){
+      return {state:'unknown',detail:error.message,...(error.runtimeUnconfirmed&&{runtimeUnconfirmed:true})};
     }
   }
 
-  async send(run, prompt) {
-    const message = workerPrompt(prompt);
-    if (run.kind === 'chat') {
+  async send(run, prompt, context) {
+    const message=workerPrompt(prompt);
+    if(this.contract===CONTRACT||run?.contract){
+      const {store:db,grant:owner,operationId:key}=context??{},peer=this.receiver;
+      if(!peer||!db||!owner||!identifier(key)||!boundRun(db,run))return versionedFailure('unproven-message');
+      const target={sessionId:run.sessionId,dispatchId:run.dispatchId,handle:run.handle,runId:run.orcaRunId,
+        receiptId:run.receiverProof.receiptId,workerId:run.workerId};
+      const eligible=()=>{
+        const task=db.get(run.taskId);
+        return task.state==='running'&&!db.pausedBy(task)&&boundRun(db,task.run)&&
+          task.run.receiverIntent.requestSHA256===run.receiverIntent.requestSHA256&&!task.run.quotaStop&&!task.run.quotaOutcomeUnknown;
+      };
+      const state=await observeBound(db,owner,peer,run);
+      if(state.state!=='running'||state.quotaStop)return versionedFailure('message-target-not-running');
+      return conditional({db,owner,peer,pin:run.receiverIntent,kind:'message.send',key,target,resource:['message',run.dispatchId],
+        subject:{taskId:run.taskId,runVersion:run.version,attempt:run.attempt,launchToken:run.launchToken},
+        argv:['message','send',run.dispatchId],content:Buffer.from(message),eligible,
+        validate:(r,p)=>r.accepted===true&&r.requestId===p.requestId&&r.sessionId===run.sessionId&&r.dispatchId===run.dispatchId});
+    }
+    assertRuntime(run.runtimeId,run.runtimeId);
+    if(run.kind==='chat'){
       const address = sessionAddress(run.sessionId);
       if (!address) throw fault('session_required', '无法确定 Orca 聊天会话。');
-      const result = await this.#result(['agent', 'send', '--id', address, `--text=${message}`, '--now'], { mutation: true });
+      const shown=await this.#resultAt(['agent','show',address],run.runtimeId);
+      if(sessionAddress(shown.orcaSessionId)!==address)throw fault('orca_session_unconfirmed','原聊天会话身份不明。');
+      const result=await this.#resultAt(['agent','send','--id',address,`--text=${message}`,'--now'],run.runtimeId,{mutation:true});
       return { accepted: result.status === 'accepted', requestId: result.receipt?.requestId, detail: result.status };
     }
-    const recipient = run.kind === 'supervised' ? `dispatch:${run.dispatchId}` : (await this.#terminal(run)).handle;
-    const result = await this.#result([
+    if(run.kind==='supervised')await this.#originalWorker(run);
+    const recipient=run.kind==='supervised'?`dispatch:${run.dispatchId}`:(await this.#terminal(run)).handle;
+    const result=await this.#resultAt([
       'orchestration', 'send', '--to', recipient, '--type', 'dispatch',
       '--subject', `Super-agent ${run.taskId}`, `--body=${message}`,
-    ], { mutation: true });
+    ],run.runtimeId,{mutation:true});
     const messageId = result.message?.id || result.messageId || result.id;
     return { accepted: Boolean(messageId), requestId: messageId, detail: '终端收到邮件回执后仍需 Worker 确认。' };
   }
 
-  async stop(run, { quotaSession } = {}) {
+  async #originalWorker(run){
+    const {result:{dispatch,worker}}=await this.#dispatchAt('worker-show',run.dispatchId,run.runtimeId);
+    if(dispatch?.id!==run.dispatchId||worker?.dispatchId!==run.dispatchId||!receiverIdentityAgrees(run,dispatch)||!receiverIdentityAgrees(run,worker))
+      throw fault('orca_worker_identity_unconfirmed','原派工身份未核实。',{uncertain:true});
+    return worker;
+  }
+
+  stopReceiptProtocol(run) { return run.contract===CONTRACT?'dispatch-v2':run.kind === 'supervised' ? 'dispatch-v1' : undefined; }
+
+  async stop(run, { quotaSession, issue = send => send(),requestId,quotaEvidence } = {}) {
     try {
-      if (run.kind === 'supervised') {
+      if(run?.contract||run?.receiverIntent||this.contract===CONTRACT){
+        if(run?.contract!==CONTRACT||!this.receiver||!issue.fence||!requestId||
+           (quotaSession&&(quotaSession!==run.sessionId||!quotaEvidence))||(!quotaSession&&quotaEvidence))return {confirmed:false,detail:'缺少原停止操作的授权或身份。'};
+        await stopBound(issue.fence,this.receiver,run,requestId,quotaEvidence);
+        // Even a complete transport ACK must survive the later worker and
+        // helper readback. Observation is the sole V2 settlement path.
+        return {confirmed:false,detail:'已收到原停止操作回执，等待原派工终止证明。'};
+      }
+      assertRuntime(run.runtimeId,run.runtimeId);
+      if(run.kind==='supervised'){
+        await this.#originalWorker(run);
         if (quotaSession) {
           const latest = await this.inspect({ ...run, kind: 'chat', sessionId: quotaSession });
           if (latest.state !== 'idle' || !latest.quota || latest.report || latest.sessionId !== quotaSession) {
-            return { confirmed: false, changed: true };
+            return { confirmed: false, changed: true, notIssued: true };
           }
         }
-        const { result: receipt } = await this.#dispatchRequest('worker-stop', run.dispatchId, [], { timeout: 35_000, mutation: true });
-        const helpersUnconfirmed = receipt.helperStopError
-          || receipt.helpers?.some((helper) => ['unconfirmed', 'starting'].includes(helper.outcome));
-        const confirmed = receipt.dispatchId === run.dispatchId && !helpersUnconfirmed
+        const {result:receipt}=await issue(()=>this.#dispatchAt('worker-stop',run.dispatchId,run.runtimeId,[],{timeout:35000,mutation:true}));
+        const confirmed=receipt.dispatchId===run.dispatchId && receiverIdentityAgrees(run, receipt) &&
+          receiverHelpersStopped(receipt) && !receipt.lastError
           && ['stopped', 'already_stopped'].includes(receipt.state)
           && ['closed_agent_terminal', 'closed_agent_chat', 'closed_agent_session', 'already_stopped'].includes(receipt.processAction);
-        return { confirmed, detail: confirmed ? 'Orca 确认此监督 Worker 已停止。'
+        return { confirmed, ...(confirmed && {dispatchId:receipt.dispatchId}), detail: confirmed ? 'Orca 确认此监督 Worker 已停止。'
           : receipt.lastError || 'Orca 尚未确认监督 Worker 和附属进程停止。' };
       }
-      const current = await this.inspect(run);
+      const current=await this.inspect(run);
+      if(current.runtimeUnconfirmed)return {confirmed:false,detail:current.detail};
       if (run.kind === 'chat') {
         return ['idle', 'exited'].includes(current.state)
           ? { confirmed: true, detail: 'Orca 确认已到达回合边界。' }
@@ -854,7 +1038,7 @@ export class Orca {
       }
       if (current.state === 'exited') return { confirmed: true, detail: current.detail };
       const terminal = await this.#terminal(run);
-      const { close } = await this.#result(['terminal', 'close', '--terminal', terminal.handle], { mutation: true });
+      const {close}=await issue(()=>this.#resultAt(['terminal','close','--terminal',terminal.handle],run.runtimeId,{mutation:true}));
       return close?.ptyKilled === true || close?.ptyStopVerdict === 'stopped'
         ? { confirmed: true, detail: 'Orca 确认已停止此 Worker 的终端进程。' }
         : { confirmed: false, detail: 'Orca 未证实此 Worker 的终端进程已停止。' };

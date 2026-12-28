@@ -1,0 +1,77 @@
+// This text is appended to the normalized historical worker-failure fixture.
+// No helper or module from the candidate is copied into a historical version.
+// The four V2 safety assertions complement the original tests run in L0.
+test('C11 historical weak quota end cannot release or duplicate the original dispatch',async t=>{
+  const q=temporaryQueue(t),db=q.open(),run=supervisedRun();
+  const settings={...config,dataDir:q.dataDir,workers:[{id:'first',agent:'codex',family:'codex',roles:['any']},
+    {id:'backup',agent:'antigravity',family:'gemini',roles:['any']}],maxParallel:1,maxAttempts:8};
+  const task=db.create('local quota stop');
+  db.change(task.id,{state:'running',phase:'implement',workerId:'first',run,runVersion:1,attempt:1,worktreeId,launchToken:'launch'});
+  const until=new Date(Date.now()+3600000).toISOString();let calls=0;
+  const adapter=limitedChat(run,'Codex',until,{stop:()=>{calls++;return {
+    dispatchId:run.dispatchId,state:'stopped',processAction:'closed_agent_terminal'}}});
+  const snapshot=db.get(task.id);
+  await Promise.all([db,q.open()].map(s=>new Controller(settings,s,adapter).observe(snapshot)));
+  assert.equal(calls,1);
+  assert.equal(db.history(task.id,20,'worker_reassign').length,0);
+  assert.equal(db.history(task.id,20,'quota_stop_requested').length,1);
+  const next=q.restart(),original=next.get(task.id);
+  assert.equal(original.run?.dispatchId,run.dispatchId);
+  await new Controller(settings,next,limitedChat(run,'Codex',until,{stopped:true,entries:[]})).observe(original);
+  assert.equal(next.history(task.id,20,'worker_reassign').length,0);
+  assert.equal(next.get(task.id).run?.dispatchId,run.dispatchId);
+  assert.equal(calls,1);
+});
+test('C14 historical first stop cannot settle a replacement receipt',async t=>{
+  const {db,run,settings,calls}=cancellation(t);
+  const gate=Promise.withResolvers();
+  const adapter={inspect:async()=>({state:'running',sessionId:run.sessionId,dispatchId:run.dispatchId}),
+    stop:async target=>{calls.push(target.dispatchId);return gate.promise}};
+  const controller=new Controller(settings,db,adapter);
+  const observed=controller.observe(db.get(run.taskId));await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[run.dispatchId]);
+  db.change(run.taskId,r=>{r.run={...r.run,dispatchId:'other',sessionId:'different'};r.launchToken='new'});
+  gate.resolve({confirmed:true,dispatchId:run.dispatchId});await observed;
+  assert.equal(db.get(run.taskId).state,'cancel_pending');
+  assert.equal(db.get(run.taskId).run?.dispatchId,'other');
+  assert.equal(db.history(run.taskId,20,'stop_confirmed').length,0);
+  await controller.observe(db.get(run.taskId));assert.deepEqual(calls,[run.dispatchId]);
+});
+test('C15 historical already stopped text gives no new dispatch or terminal authority',async t=>{
+  const {db,run,settings,calls,queue}=cancellation(t);
+  const adapter=limitedChat(run,'fixture',null,{location:'working',stop:()=>{
+    calls.push(run.dispatchId);return {dispatchId:run.dispatchId,state:'already_stopped',processAction:'already_stopped'};
+  }});
+  await new Controller(settings,db,adapter).observe(db.get(run.taskId));
+  assert.deepEqual(calls,[run.dispatchId]);assert.equal(db.get(run.taskId).state,'cancel_pending');
+  const reopened=queue.restart();
+  reopened.change(run.taskId,row=>{if(row.stopRequest)row.stopRequest.retryAt=0});
+  await new Controller(settings,reopened,adapter).observe(reopened.get(run.taskId));
+  assert.deepEqual(calls,[run.dispatchId]);assert.equal(reopened.get(run.taskId).state,'cancel_pending');
+  assert.equal(reopened.history(run.taskId,20,'stop_confirmed').length,0);
+});
+test('C16 historical provider veto survives conflicting quota hints and restart',async t=>{
+  for(const kind of ['chat','supervised'])for(const veto of [{quota:false},{data:{quota:false}},{data:{retrySafe:false}},{data:{executionStarted:true}}]){
+    const run={...supervisedRun(),kind};
+    const adapter=new Orca(config,{execute:fakeCli(([,command,address])=>{
+      if(command==='worker-show')return {dispatch:{id:run.dispatchId,status:'failed',lastFailure:{code:'insufficient_quota'}},
+        worker:{dispatchId:run.dispatchId,orcaSessionId:run.sessionId}};
+      if(command==='show')return {places:[{state:'idle'}]};
+      if(command==='read')return {state:'done',orcaSessionId:address,error:{code:'insufficient_quota',...veto},
+        entries:[{kind:'error',text:'Codex hit its usage limit.'}]};
+      return {};
+    })});
+    const observed=await adapter.inspect(run);
+    assert.ok(!observed.quota&&!observed.quotaStop);
+    const q=temporaryQueue(t),db=q.open(),{id}=db.create('original veto must not authorize another call');
+    const task=db.change(id,{state:'running',phase:'implement',run,runVersion:1,attempt:1,workerId:'first'});
+    const settings={workers:['first','backup'].map(id=>({id,family:id,roles:['any']}))};
+    await new Controller(settings,db,adapter).observe(task);
+    const reopened=q.restart(),held=reopened.get(id);
+    assert.equal(reopened.history(id,20,'worker_reassign').length,0);
+    assert.ok(held.workerReceipt?.replayBlocked===true||held.run?.quotaOutcomeUnknown?.replayVeto===true);
+    let stops=0;
+    await new Controller(settings,reopened,limitedChat(run,'Codex',null,{stop:()=>{stops++}})).observe(held);
+    assert.equal(stops,0);assert.equal(reopened.history(id,20,'worker_reassign').length,0);
+  }
+});

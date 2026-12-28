@@ -30,7 +30,7 @@ modelBudget 示例 {"mode":"shadow","dailyUnits":200,"rootUnits":40,"taskUnits":
 
 ## 6　只读计算节点
 
-用已授权、预先同步的副本做文件清单和行数核验。桌面项目 computeNodes 和节点独立 JSON 分别配置 id、keyFile（本地 Ed25519 私钥路径）、trusted（对端 id 到公钥 PEM）和 profiles。每项 profile 包含本地绝对 directory、files 相对路径列表、baseline 基线提交标识和可选 nodes 白名单、minCpu、minMemoryMiB。节点另设 coordinator 与 backlog。各站点自行核实基线及未提交修改，程序核实指定文件字节，绝不复制整个工作区。
+用已授权、预先同步的副本做文件清单和行数核验。桌面项目 computeNodes 和节点独立 JSON 分别配置 id、keyFile（本地 Ed25519 私钥路径）、trusted（对端 id 到公钥 PEM）和 profiles。每项 profile 包含本地绝对 directory、files 相对路径列表、baseline 基线提交标识和可选 nodes 白名单、minCpu、minMemoryMiB。两端必须另设同一已授权 queueScope（每队列独有，1 至 48 个字母、数字、下划线或连字符），不同队列必须使用独立密钥；缺 scope 的旧配置停止节点操作，不自动复用密钥或队列。节点另设 coordinator 与 backlog。各站点自行核实基线及未提交修改，程序核实指定文件字节，绝不复制整个工作区。
 
 1. 计算端 node agent.mjs compute heartbeat --config <节点配置> --json。协调端 node agent.mjs node heartbeat <心跳文件> --config <项目配置>。每 30 秒内更新。
 2. 协调端 node agent.mjs node lease <排队只读任务ID> <profile> --config <项目配置> --json。按白名单、能力、空闲和负载选择节点。一次签发一个限时包，默认 60 秒。

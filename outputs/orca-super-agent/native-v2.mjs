@@ -1,0 +1,251 @@
+// Authenticated peer is an application dependency, never a JSON field from a
+// CLI, provider, model prompt or task. There is no default external V2 peer.
+import { CONTRACT, ENVELOPE, bytesHash, canonical, canonicalHash, identifier, intent, isHash, quotaEvidence, rejection, stopped, validIntent } from './contract-v2.mjs';
+import { authorized, versionedFailure } from './execution-fence.mjs';
+import { operate, originalOperation, matchingOperation } from './operation-journal.mjs';
+import { digest } from './policy-decisions.mjs';
+import { receiverIdentityAgrees } from './control-flow.mjs';
+import { isAbsolute, normalize, resolve } from 'node:path';
+export function gateway(peer) {
+    if (!peer)
+        return;
+    return Object.freeze({ peer, pin: Object.freeze({ receiverId: peer.principal.receiverId,
+            queueScope: peer.principal.queueScope, runtimeId: peer.principal.runtimeId }) });
+}
+export function channel(peer, argv, content, target) {
+    const original = canonical(target), args = [...argv], bytes = Uint8Array.from(content);
+    return {
+        get principal() { return peer.principal; },
+        capability: i => peer.capability(i),
+        status: i => peer.status(i),
+        mutate: (i, key) => {
+            if (i.contentSHA256 !== bytesHash(bytes) || i.argumentsSHA256 !== digest(args) || i.targetSHA256 !== canonicalHash(target) ||
+                original !== canonical(target))
+                return versionedFailure('changed-packet');
+            return peer.mutate(i, key, { argv: [...args], content: Uint8Array.from(bytes), target: JSON.parse(original) });
+        }
+    };
+}
+function exact(value, keys) {
+    return !!value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype &&
+        Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
+}
+export async function readPeer(peer, query, expected = peer.principal) {
+    const pin = { receiverId: expected.receiverId, queueScope: expected.queueScope, runtimeId: expected.runtimeId };
+    if (!Object.values(pin).every(identifier) || canonical(peer.principal) !== canonical(pin))
+        return versionedFailure('foreign-read');
+    const request = canonical(query), wire = await peer.read(JSON.parse(request));
+    if (!exact(wire, ['protocol', 'principal', 'querySHA256', 'resultSHA256', 'revision', 'result']) ||
+        wire.protocol !== ENVELOPE || canonical(peer.principal) !== canonical(pin) || canonical(wire.principal) !== canonical(pin) ||
+        wire.querySHA256 !== bytesHash(request) || wire.resultSHA256 !== canonicalHash(wire.result) ||
+        typeof wire.revision !== 'number' || !Number.isSafeInteger(wire.revision) || wire.revision < 1)
+        return versionedFailure('unverified-read');
+    return { result: wire.result, revision: wire.revision, runtimeId: pin.runtimeId };
+}
+const fields = ['kind', 'taskId', 'version', 'attempt', 'workerId', 'launchToken', 'runtimeId', 'sessionId', 'dispatchId', 'handle', 'worktreeId',
+    'worktreePath', 'orcaRunId', 'operationId', 'provider', 'model', 'modelVersion', 'endpointSHA256', 'turnId'];
+export function validateNativeRun(task, kind, runtimeId, target, result, proof) {
+    if (!exact(result, fields) || result.taskId !== task.id || result.version !== task.runVersion || result.attempt !== task.attempt ||
+        result.launchToken !== task.launchToken || result.workerId !== task.workerId || result.runtimeId !== runtimeId ||
+        result.operationId !== proof.requestId || result.provider !== target.provider || result.model !== target.model ||
+        result.modelVersion !== target.modelVersion || !isHash(result.endpointSHA256) || result.endpointSHA256 !== target.endpointSHA256 ||
+        ![result.turnId, result.sessionId, result.handle, result.dispatchId, result.orcaRunId, result.workerId, result.provider, result.model, result.modelVersion].every(identifier))
+        return false;
+    if (kind === 'worker.start' ? (result.kind !== 'supervised' || !target.runId || result.orcaRunId !== target.runId) :
+        kind !== 'agent.launch' || !['chat', 'terminal'].includes(String(result.kind)))
+        return false;
+    const norm = (p) => process.platform === 'win32' ? normalize(resolve(p)).toLowerCase() : normalize(resolve(p));
+    const worktree = typeof result.worktreeId === 'string' ? result.worktreeId : undefined;
+    const suffix = worktree?.slice(worktree.indexOf('::') + 2);
+    const requested = task.worktreeId?.replace(/^id:/, '');
+    const expected = typeof target.worktreeId === 'string' ? target.worktreeId.replace(/^id:/, '') : null;
+    return !!worktree && typeof target.repoId === 'string' && target.repoId.startsWith('id:') &&
+        worktree.startsWith(target.repoId.slice(3) + '::') && !!suffix && isAbsolute(suffix) &&
+        typeof result.worktreePath === 'string' && isAbsolute(result.worktreePath) && norm(suffix) === norm(result.worktreePath) &&
+        (!requested || worktree === requested) && (!expected || worktree === expected);
+}
+export function runTarget(task, worker, repoId, runId, coordinator) {
+    return { repoId, worktreeId: task.worktreeId ?? null, runId: runId ?? null, coordinator: coordinator ?? null,
+        workerId: task.workerId, provider: worker.family ?? (worker.agent === 'antigravity' ? 'gemini' : worker.agent), model: worker.model ?? null,
+        modelVersion: worker.modelVersion ?? null, endpointSHA256: worker.endpointSHA256 ?? null };
+}
+export function usableTarget(target) {
+    return [target.workerId, target.provider, target.model, target.modelVersion].every(identifier) && isHash(target.endpointSHA256);
+}
+export async function recoverRun(db, owner, task, peer, i, target) {
+    if (!validIntent(i) || i.queueScope !== db.queueIdentity() || canonicalHash(target) !== i.targetSHA256)
+        return null;
+    const observed = await operate(db, i, channel(peer, [], new Uint8Array(), target), { current: () => false,
+        observer: () => authorized(db, owner) && db.queueIdentity() === i.queueScope,
+        validate: (r, d) => validateNativeRun(task, i.kind, i.runtimeId, target, r, d) }, true);
+    if (observed.state !== 'applied')
+        return null;
+    return { ...observed.result, contract: CONTRACT, receiverIntent: i, receiverProof: observed.proof };
+}
+function runParts(value) {
+    const { contract, receiverIntent, receiverProof, quotaStop, quotaOutcomeUnknown, ...raw } = value;
+    if (contract !== CONTRACT || !validIntent(receiverIntent) || !exact(raw, fields) ||
+        receiverIntent.taskId !== value.taskId || receiverIntent.runVersion !== value.version || receiverIntent.attempt !== value.attempt ||
+        receiverIntent.launchToken !== value.launchToken || receiverIntent.runtimeId !== value.runtimeId || receiverProof.state !== 'applied' ||
+        receiverProof.requestId !== value.operationId || receiverProof.resultSHA256 !== canonicalHash(raw))
+        return versionedFailure('unbound-run');
+    return { raw, i: receiverIntent, d: receiverProof };
+}
+export function boundRun(db, run) {
+    try {
+        const { raw, i, d } = runParts(run);
+        return db.queueIdentity() === i.queueScope && matchingOperation(db, i, raw, d);
+    }
+    catch {
+        return false;
+    }
+}
+function workerBinding(run) {
+    return { runtimeId: run.runtimeId, runId: run.orcaRunId, dispatchId: run.dispatchId, workerId: run.workerId, sessionId: run.sessionId };
+}
+const unconfirmed = { state: 'unknown', detail: '原派工回执或终止证明待核对，禁止新的外部写入。' };
+const observations = new WeakMap();
+export const isObservation = (run, value) => {
+    try {
+        const seen = value && observations.get(value);
+        return !!seen && seen.runSHA256 === canonicalHash(run) && seen.resultSHA256 === canonicalHash(value);
+    }
+    catch {
+        return false;
+    }
+};
+function remember(run, observation) { observations.set(observation, { runSHA256: canonicalHash(run), resultSHA256: canonicalHash(observation) }); return observation; }
+export async function inspectRun(peer, run, stopRequestId) {
+    const { i, d } = runParts(run);
+    const target = workerBinding(run);
+    const q = { type: 'worker-observation', ...target, dispatchKey: i.dispatchKey, requestSHA256: i.requestSHA256,
+        receiptId: d.receiptId, taskId: run.taskId, version: run.version, attempt: run.attempt, stopRequestId: stopRequestId ?? null };
+    const { result: r, revision } = await readPeer(peer, q, i);
+    if (revision < d.revision || !exact(r, ['identity', 'state', 'provider', 'termination', 'report', 'usage', 'effectBoundary']) ||
+        canonical(r.identity) !== canonical(q))
+        return unconfirmed;
+    const route = { provider: run.provider, model: run.model, modelVersion: run.modelVersion, endpointSHA256: run.endpointSHA256,
+        operationId: i.operationId, turnId: run.turnId, sessionId: run.sessionId, runtimeId: i.runtimeId, queueScope: i.queueScope };
+    const quota = quotaEvidence(route, r.provider);
+    // A contradictory provider signal is unsafe to use, but must not be
+    // presented or settled as the known refusal of this original model turn.
+    const refusal = quota.state === 'refused' ? quota.detail : undefined;
+    const ambiguousRefusal = !refusal && !!rejection(r.provider);
+    const base = { ...target, taskId: run.taskId, version: run.version, attempt: run.attempt, workerId: run.workerId, receiverRevision: revision };
+    const complete = r.state === 'stopped' && stopped({ ...target, stopRequestId: stopRequestId ?? i.dispatchKey }, r.termination);
+    const veto = quota.state === 'refused';
+    const report = r.report;
+    const validReport = report === null || typeof report === 'object' && !Array.isArray(report) && report.taskId === run.taskId &&
+        report.version === run.version && report.attempt === run.attempt &&
+        // Transport authentication binds the entire observation; an explicit
+        // contradictory report identity cannot become evidence in that session.
+        receiverIdentityAgrees(run, report) &&
+        ['dispatchId', 'workerId', 'runtimeId', 'handle', 'launchToken', 'turnId', 'operationId']
+            .every(key => !Object.hasOwn(report, key) || report[key] === run[key]) &&
+        ['dispatchKey', 'requestSHA256', 'queueScope', 'receiverId']
+            .every(key => !Object.hasOwn(report, key) || report[key] === i[key]) &&
+        (!Object.hasOwn(report, 'receiptId') || report.receiptId === d.receiptId);
+    const observedAt = Date.now();
+    const validQuota = quota.state === 'confirmed' && r.provider.at <= observedAt &&
+        quota.retryAt > observedAt && quota.retryAt <= 8640000000000000 && !veto && validReport && report === null && r.effectBoundary === 'no-work' && r.usage === quota.usage;
+    const decision = veto ? { providerRejected: true, quotaReplayVeto: true, quota: false, detail: refusal ?? '接收端明确拒绝。' } :
+        ambiguousRefusal ? { quotaReplayVeto: true, quota: false } :
+            validQuota ? { quota: true, retryAt: quota.retryAt, providerRequestId: quota.requestId, usage: quota.usage,
+                providerEvidence: { ...route, providerRequestId: quota.requestId, receiverReportedUsage: quota.usage,
+                    retryAt: quota.retryAt, evidenceSHA256: canonicalHash(r.provider) } } : {};
+    // A verified current provider refusal cannot be turned into a successful
+    // dispatch by a later same-turn report or even a full process end proof.
+    // Keep the matching report available for original read-only evidence.
+    const persisted = run.quotaStop ?? run.quotaOutcomeUnknown;
+    const previousVeto = !!persisted && typeof persisted === 'object' && persisted.replayVeto === true;
+    if (veto || previousVeto)
+        return remember(run, { ...base, ...unconfirmed, ...(veto && decision),
+            quotaReplayVeto: true, quota: false, ...(validReport && report && { report }),
+            ...(run.quotaStop ? { quotaStopEvidenceUnconfirmed: true } : { quotaOutcomeUnconfirmed: true }) });
+    if (!complete) {
+        if (!stopRequestId && r.state === 'running' && validQuota)
+            return remember(run, { ...base, ...decision, state: 'running', quotaStop: true });
+        if (r.state === 'running' && !stopRequestId && !veto && report === null && r.provider === null)
+            return remember(run, { ...base, state: 'running' });
+        return remember(run, { ...base, ...unconfirmed, ...decision, ...(validReport && report && { report }),
+            ...(run.quotaStop ? { quotaStopEvidenceUnconfirmed: true } : { quotaOutcomeUnconfirmed: veto || !!r.provider }) });
+    }
+    if (!validReport || !veto && (r.provider !== null && quota.state !== 'confirmed' || quota.state === 'confirmed' && report === null && !validQuota ||
+        report !== null && report.quota === true && !validQuota))
+        return remember(run, { ...base, ...unconfirmed, quotaReplayVeto: true,
+            ...(run.quotaStop ? { quotaStopEvidenceUnconfirmed: true } : { quotaOutcomeUnconfirmed: true }) });
+    return remember(run, { ...base, ...decision, state: 'exited', cancelProof: 'process_stopped', stopped: true,
+        ...(validQuota && { quotaStopped: true, quotaProof: 'process_stopped' }),
+        ...(report && { report }) });
+}
+export function authority(db, owner) {
+    return owner === null ? !db.controller()?.owner : authorized(db, owner);
+}
+export async function conditional(c) {
+    const { db, owner, peer, kind, key, target, resource, argv, content, subject } = c;
+    const pin = { receiverId: c.pin.receiverId, queueScope: c.pin.queueScope, runtimeId: c.pin.runtimeId };
+    if (canonical(peer.principal) !== canonical(pin) || db.queueIdentity() !== pin.queueScope)
+        return versionedFailure('foreign-mutation');
+    const grantSHA256 = canonicalHash([owner, db.queueIdentity()]);
+    const args = [...argv], data = Uint8Array.from(content);
+    const i = intent(pin, { ...subject ?? { taskId: 'coordinator', runVersion: 1, attempt: 1, launchToken: key },
+        operationId: key, dispatchKey: key, grantSHA256, budgetSHA256: c.budgetSHA256 ?? canonicalHash(null) }, kind, target, resource, { argumentsSHA256: digest(args), contentSHA256: bytesHash(data), contextSHA256: canonicalHash([kind, key, target, resource]) });
+    const observer = () => authority(db, owner) && db.queueIdentity() === i.queueScope;
+    const current = () => observer() && c.eligible() && canonicalHash(target) === i.targetSHA256 && canonicalHash(resource) === i.resourceSHA256;
+    const r = await operate(db, i, channel(peer, args, data, target), { observer, current, validate: c.validate });
+    if (r.state !== 'applied')
+        return versionedFailure(r.reason, r.state);
+    return r.result;
+}
+export async function statusOnly(db, owner, peer, kind, key, validate) {
+    const i = originalOperation(db, kind, key);
+    if (!i || db.queueIdentity() !== i.queueScope || !authority(db, owner))
+        return null;
+    const r = await operate(db, i, channel(peer, [], new Uint8Array(), null), { current: () => false,
+        observer: () => authority(db, owner) && db.queueIdentity() === i.queueScope, validate }, true);
+    return r.state === 'applied' ? r.result : null;
+}
+export async function stopBound(fence, peer, run, key, expectedQuota) {
+    const { db, owner } = fence;
+    if (!identifier(key) || !boundRun(db, run) || !authority(db, owner))
+        return versionedFailure('stop-grant');
+    const b = { ...workerBinding(run), stopRequestId: key }, i = run.receiverIntent;
+    const target = { ...b, receiptId: run.receiverProof.receiptId, dispatchKey: i.dispatchKey, requestSHA256: i.requestSHA256,
+        quotaEvidence: expectedQuota ?? null };
+    const kind = run.kind === 'terminal' ? 'terminal.close' : 'worker.stop';
+    const argv = kind === 'worker.stop' ? ['orchestration', 'worker-stop', '--dispatch', b.dispatchId] : ['terminal', 'close', '--terminal', run.handle];
+    const before = await inspectRun(peer, run);
+    if (!isObservation(run, before) || before.state !== 'running' || !fence.eligible() ||
+        (expectedQuota !== undefined && (!('providerEvidence' in before) || before.quotaStop !== true || canonical(before.providerEvidence) !== canonical(expectedQuota))))
+        return versionedFailure('stop-preflight');
+    return conditional({ db, owner, peer, pin: i, kind, key, target, resource: ['stop', i.dispatchKey], argv, content: new Uint8Array(),
+        subject: { taskId: i.taskId, runVersion: i.runVersion, attempt: i.attempt, launchToken: i.launchToken },
+        eligible: () => fence.eligible() && boundRun(db, run) &&
+            (expectedQuota === undefined || Number(expectedQuota.retryAt) > Date.now()),
+        validate: r => stopped(b, r) });
+}
+export async function observeBound(db, owner, peer, run, key) {
+    const current = () => authority(db, owner) && boundRun(db, run);
+    if (!current())
+        return unconfirmed;
+    let end;
+    if (key) {
+        const kind = run.kind === 'terminal' ? 'terminal.close' : 'worker.stop';
+        end = await statusOnly(db, owner, peer, kind, key, r => stopped({ ...workerBinding(run), stopRequestId: key }, r));
+        // Original operation status may remain unknown. Never issue it again, but
+        // the same authenticated worker query may carry a report or current refusal.
+        if (!current())
+            return unconfirmed;
+    }
+    const result = await inspectRun(peer, run, key);
+    if (!current())
+        return unconfirmed;
+    if (key && !end && isObservation(run, result)) {
+        const { runtimeId, runId, dispatchId, workerId, sessionId, taskId, version, attempt, receiverRevision, report, quotaReplayVeto, providerRejected, detail } = result;
+        return remember(run, { runtimeId, runId, dispatchId, workerId, sessionId, taskId, version, attempt, receiverRevision,
+            ...unconfirmed, quotaStopEvidenceUnconfirmed: true,
+            ...(report ? { report } : {}), ...(quotaReplayVeto === true && { quotaReplayVeto: true, quota: false }),
+            ...(providerRejected === true && { providerRejected: true, detail }) });
+    }
+    return result;
+}
