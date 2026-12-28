@@ -211,9 +211,9 @@ export async function sendWebPush(subscription, payload, vapid, fetchImpl = post
       signal: AbortSignal.timeout(8000),
     })
     return {
-      ok: res.ok,
+      ok: res.ok === true && Number.isInteger(res.status) && res.status >= 200 && res.status < 300,
       status: res.status,
-      expired: res.status === 404 || res.status === 410,
+      expired: res.ok === false && (res.status === 404 || res.status === 410),
     }
   } catch {
     return {

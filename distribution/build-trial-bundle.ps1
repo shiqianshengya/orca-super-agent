@@ -123,7 +123,7 @@ foreach ($file in 'Install.cmd', 'install.ps1', 'bootstrap-deps.ps1', 'run-queue
 foreach ($file in 'agent.mjs', 'action-policy.mjs', 'approval-panel-api.mjs', 'approvals.mjs', 'codex.mjs', 'collaboration.mjs',
     'controller.mjs', 'delivery.mjs', 'dsh-continuity.mjs', 'gemini-router.mjs', 'github-repo.mjs', 'handoff.mjs', 'models.example.json', 'nodes.mjs', 'orca.mjs', 'preview.mjs',
     'queue-mcp.mjs', 'quota.mjs', 'router.mjs', 'self-heal.mjs', 'site-handoff.mjs', 'site-observations.mjs',
-    'study.mjs', 'task-commands.mjs', 'task-plan.mjs', 'worker-report.mjs', 'README.md') {
+    'study.mjs', 'disk-identity.mjs', 'contract-v2.mjs', 'native-v2.mjs', 'model-v2.mjs', 'repository-v2.mjs', 'operation-journal.mjs', 'execution-fence.mjs', 'policy-decisions.mjs', 'sqlite-dispatch.mjs', 'control-flow.mjs', 'supervision.mjs', 'task-commands.mjs', 'task-plan.mjs', 'worker-report.mjs', 'README.md') {
     $files.Add("orca-super-agent/$file", "outputs/orca-super-agent/$file")
 }
 foreach ($file in 'orca-plugin.json', 'src/review.tsx', 'src/worker.mjs', 'README.md') {

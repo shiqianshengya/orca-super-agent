@@ -1,0 +1,9 @@
+import test from 'node:test';import assert from'node:assert/strict';import{mkdtempSync,rmSync}from'node:fs';import{tmpdir}from'node:os';import{join}from'node:path';import{Store}from'../../outputs/orca-super-agent/controller.mjs';import{operate,pendingOperations}from'../../outputs/orca-super-agent/operation-journal.mjs';import{Peer,policy,sample}from'./peer.mjs';
+for(const fault of ['malformed-ack','lost-ack','nonexecution-readback','observer-revoked'])test('Late original error preserves already committed refusal without another send / '+fault,async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'late-veto-')),db=new Store(dir),other=new Store(dir),peer=new Peer(dir),i=sample();t.after(()=>{db.close();other.close();peer.close();rmSync(dir,{recursive:true,force:true,maxRetries:8})});const mutate=peer.mutate.bind(peer),read=peer.status.bind(peer),veto={state:'refused',reason:'Original receiver veto.'};let allowed=true;
+ async function commit(raw){const r={...raw,proof:{...raw.proof,revision:12,error:{kind:'content_filter',message:veto.reason}}};peer.status=async()=>r;assert.deepEqual(await operate(other,i,peer,policy(),true),veto);}
+ if(fault==='nonexecution-readback'){peer.rejectFirst=true;peer.status=async req=>{const r=await read(req);await commit(r);return null;};}
+ else peer.mutate=async(...args)=>{const raw=await mutate(...args);await commit(raw);if(fault==='observer-revoked')allowed=false;if(fault==='lost-ack')throw Error('lost original receipt');const wrong={...raw.proof};delete wrong.requestId;return {...raw,proof:wrong};};
+ const outcome=await operate(db,i,peer,policy({allowRetry:true,observer:()=>allowed}));if(fault==='observer-revoked')assert.equal(outcome.state,'unknown');else assert.deepEqual(outcome,veto);
+ assert.equal(peer.calls().length,1);assert.equal(peer.count(),fault==='nonexecution-readback'?0:1);assert.deepEqual(pendingOperations(other).map(x=>[x.state,x.reason]),[['refused',veto.reason]]);
+});

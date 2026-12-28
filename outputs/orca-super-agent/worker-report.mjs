@@ -1,37 +1,43 @@
+// Generated runtime. Edit review/src/worker-report.mts, then run npm --prefix review run build.
 const marker = /(?:^|\r?\n)SUPER_AGENT_REPORT[ \t]*(?:\r?\n|(?=\{))/g;
-
 export function hasReportMarker(text) {
-  return typeof text === 'string' && text.search(marker) !== -1;
+    return typeof text === 'string' && text.search(marker) !== -1;
 }
-
 export function taskQuestion(task) {
-  const report = task.evidence;
-  if (task.state !== 'needs_input' || task.run || task.launchUncertain || task.lateReport ||
-      !report || report.taskId !== task.id || report.version !== task.version || report.attempt !== task.attempt ||
-      typeof report.question !== 'string' || !report.question.trim() ||
-      !['investigate', 'implement', 'verify'].includes(report.phase)) return null;
-  const id = `v${report.version}-r${report.attempt}`;
-  return task.answers?.some((answer) => answer.questionId === id) ? null : { id, text: report.question, phase: report.phase };
+    const r = task.evidence;
+    if (task.state !== 'needs_input' || task.run || task.launchUncertain || task.lateReport ||
+        !r || r.taskId !== task.id || r.version !== task.version || r.attempt !== task.attempt ||
+        typeof r.question !== 'string' || !r.question.trim() || !r.phase ||
+        !['investigate', 'implement', 'verify'].includes(r.phase))
+        return null;
+    const id = 'v' + r.version + '-r' + r.attempt;
+    return task.answers?.some(answer => answer.questionId === id) ? null : { id, text: r.question, phase: r.phase };
 }
-
-export function matchesWorkerReport(report, { taskId, version, attempt }, legacy = false) {
-  if (!report || report.taskId !== taskId || report.version !== version ||
-      typeof report.summary !== 'string' || !report.summary.trim() ||
-      !['success', 'blocked', 'failed'].includes(report.outcome) ||
-      (report.question != null && typeof report.question !== 'string')) return false;
-  return report.attempt === attempt || (legacy && report.attempt === String(attempt));
+function record(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
 }
-
+export function matchesWorkerReport(r, run, legacy = false) {
+    return record(r) && r.taskId === run.taskId && r.version === run.version &&
+        typeof r.summary === 'string' && !!r.summary.trim() &&
+        (r.outcome === 'success' || r.outcome === 'blocked' || r.outcome === 'failed') &&
+        (r.question == null || typeof r.question === 'string') &&
+        (r.attempt === run.attempt || (legacy && r.attempt === String(run.attempt)));
+}
 export function parseWorkerReport(text, run, { legacy = false, limit = 20_000 } = {}) {
-  let match;
-  for (const candidate of text.matchAll(marker)) match = candidate;
-  if (!match) return undefined;
-  const json = text.slice(match.index + match[0].length).trim();
-  if (json.length > limit) return undefined;
-  try {
-    const report = JSON.parse(json);
-    if (report?.outcome === 'succeeded') report.outcome = 'success';
-    if (matchesWorkerReport(report, run, legacy)) return report;
-  } catch {}
-  return undefined;
+    let last;
+    for (const match of text.matchAll(marker))
+        last = match;
+    if (!last)
+        return;
+    const json = text.slice(last.index + last[0].length).trim();
+    if (json.length > limit)
+        return;
+    try {
+        const r = JSON.parse(json);
+        if (record(r) && r.outcome === 'succeeded')
+            r.outcome = 'success';
+        if (matchesWorkerReport(r, run, legacy))
+            return r;
+    }
+    catch { /* A malformed final envelope cannot fall back to an older success. */ }
 }

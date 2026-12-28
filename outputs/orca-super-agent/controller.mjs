@@ -1,10 +1,21 @@
+import {selectLaunches,confirmedStop,confirmedCancellationObservation} from './control-flow.mjs';
+import { authorized, issueForLaunch, issueUnderGrant, launchRecoveryState, verifiedNativeReceipt } from './execution-fence.mjs';
+import {CONTRACT,identifier} from './contract-v2.mjs';
+import {Orca} from './orca.mjs';
+import {routeModel,reconcileModel,settleModel} from './model-v2.mjs';
+import {createRepository,reconcileRepository} from './repository-v2.mjs';
+import {gateway,boundRun,isObservation} from './native-v2.mjs';
+import {pendingOperations,unresolvedEffects} from './operation-journal.mjs';
+import { digest, cancellationKey, cancellationConflicts, replayBlocked, quotaDecision } from './policy-decisions.mjs';
+import * as ledger from './sqlite-dispatch.mjs';
 import { runSelfHeal, experienceKey, recallRepair } from './self-heal.mjs';
 import { cohort } from './study.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
+import {diskCoordinates} from './disk-identity.mjs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath,pathToFileURL } from 'node:url';
 import { decide, hasVerification, nextQuotaRetry, reviewSample } from './router.mjs';
 import { ensureGitHubRepo } from './github-repo.mjs';
 import { budgetQuote, normalizeBudget, isProviderRejection, isQuotaError, isStandaloneQuota, providerFor, providerUsage } from './quota.mjs';
@@ -85,34 +96,13 @@ export function controllerAlive(status) {
   catch (error) { return error.code !== 'ESRCH'; }
 }
 
-export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export { digest };
 
-// Pin cancellation to the original receipt, including transport-specific handles.
-function cancellationKey(task) {
-  return digest([task.id, task.version, task.runVersion, task.attempt, task.workerId,
-    task.launchToken, task.worktreeId, task.worktreePath, task.run]);
-}
-
-function attachRun(task, run, recovered = false) {
-  const expected = { taskId: task.id, version: task.runVersion, attempt: task.attempt, workerId: task.workerId,
-    launchToken: task.launchToken, worktreeId: task.worktreeId };
-  const legacy = !run?.kind && run?.sessionId === task.id + ':' + task.attempt &&
-    run.workerId === task.workerId && run.worktreeId;
-  if (!run || (recovered && !legacy && (run.version !== task.runVersion || run.attempt !== task.attempt ||
-      !(run.dispatchId || run.sessionId) || (!run.taskId && !run.worktreeId && !run.launchToken))) ||
-      Object.entries(expected).some(([key, value]) => value != null && key in run && run[key] !== value)) {
-    throw new Error('派工回执与原任务或工作区不符，保留原现场。');
-  }
-  task.run = run;
-  task.worktreeId = run.worktreeId ?? task.worktreeId;
-  task.worktreePath = run.worktreePath ?? task.worktreePath;
-  if (task.state === 'cancel_pending') task.cancelTarget = cancellationKey(task);
-  task.updatedRunAt = now();
-}
 
 function track(operations, key, run) {
   if (operations.has(key)) return;
-  operations.set(key, run().catch((error) => console.error(fact(error))).finally(() => operations.delete(key)));
+  const observed=(async()=>run())(); // Synchronous no-op/throw after revocation is a settled promise too.
+  operations.set(key, observed.catch((error) => console.error(fact(error))).finally(() => operations.delete(key)));
 }
 
 function hasStartedDependent(task) {
@@ -124,6 +114,9 @@ function hasStartedDependent(task) {
 }
 
 function revise(task, instruction, requiresGitHub) {
+  // An old parked quota-stop intent cannot disappear on a revision.
+  if(!task.run&&pendingQuota(task.lateReport?.run)){task.run=task.lateReport.run;task.state='running'}
+  if(pendingQuota(task.run)&&!activeStates.includes(task.state))task.state='running';
   task.version++;
   if (typeof requiresGitHub === 'boolean') task.requiresGitHub = requiresGitHub;
   task.instructions.push({ version: task.version, text: instruction });
@@ -142,6 +135,35 @@ function revise(task, instruction, requiresGitHub) {
   task.failedWorkerIds = [];
   task.blockedMergeTarget = null;
   if (!activeStates.includes(task.state) && task.state !== 'attention') task.state = 'queued';
+}
+
+// A mobile client must open only an already initialized desktop database.
+// Never create/repair desktop schema or a scope on that entry point.
+function mobileQueueSnapshot(db,projectPath,mode){
+  const tables={
+    tasks:['id','data'],events:['seq','task_id','kind','at','payload','dedupe'],
+    controller:['singleton','owner','pid','heartbeat'],controller_grant:['singleton','controller','supervisor','parent'],
+    watchdog_ticket:['singleton','owner','parent','child','nonce'],watchdog_owner:['singleton','owner','pid','heartbeat'],
+    subscriptions:['thread','task_id'],database_scope:['singleton','scope'],
+    pending_reviews:['thread','payload'],quota_pauses:['provider','until_ms'],
+    dispatch_audit:['task_id','version','attempt','intent','receipt','usage'],
+    coordinator_recovery:['run_id','data'],dirty_task_groups:['id'],
+    approval_cards:['id','task_id','version','kind','data']
+  };
+  const schema=db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').all();
+  for(const [name,columns] of Object.entries(tables)){
+    const available=new Set(db.prepare('PRAGMA table_info('+name+')').all().map(row=>row.name));
+    if(!columns.every(col=>available.has(col)))throw Error('原队列 schema 未由桌面端初始化：'+name);
+  }
+  for(const name of ['protect_criteria','mark_group_insert','mark_group_update']){
+    if(!schema.some(row=>row.type==='trigger'&&row.name===name))throw Error('原队列 schema 缺少保护触发器：'+name);
+  }
+  const scope=JSON.stringify({path:process.platform==='win32'?projectPath.toLowerCase():projectPath,mode});
+  if(db.prepare('SELECT scope FROM database_scope WHERE singleton=1').get()?.scope!==scope)
+    throw Error('原队列 scope 不存在或不匹配，需要在桌面端核实。');
+  if(db.prepare('PRAGMA journal_mode').get()?.journal_mode!=='wal')
+    throw Error('原队列尚未进入桌面端 WAL 模式。');
+  return digest([scope,schema]);
 }
 
 export class Store {
@@ -164,9 +186,60 @@ export class Store {
     } finally { store.close(); }
   }
 
-  constructor(directory) {
+  // Read the existing ledger without ever opening a writable handle,
+  // initializing a queue, replaying a task or executing an adapter.
+  static readPendingEffects(config){
+    const db=new DatabaseSync(join(config.dataDir,'tasks.sqlite'),{readOnly:true});
+    try{
+      db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1500; BEGIN');
+      const path=process.platform==='win32'?config.projectPath.toLowerCase():config.projectPath;
+      const recorded=db.prepare('SELECT scope FROM database_scope WHERE singleton=1').get();
+      const tables=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('database_scope','events')").all();
+      if(tables.length!==2||recorded?.scope!==JSON.stringify({path,mode:config.mode}))
+        throw Error('原队列与配置不匹配，禁止读取其他项目。');
+      const reader={statement:sql=>db.prepare(sql)};
+      const scope=Store.prototype.queueIdentity.call(reader);
+      const rows=unresolvedEffects(reader,scope);
+      if(rows.some(r=>r.queueScope!==scope)||scope!==Store.prototype.queueIdentity.call(reader))
+        throw Error('操作账与原队列身份不一致，停止核对。');
+      return rows;
+    }finally{db.close()}
+  }
+
+  static openExistingMobile(config,verifyBinding) {
+    if(typeof verifyBinding!=='function')throw Error('原队列绑定不能核实。');
+    return new Store(config.dataDir,{existingMobile:{projectPath:config.projectPath,mode:config.mode,verifyBinding}});
+  }
+
+  constructor(directory,{existingMobile}={}) {
+    if(existingMobile){
+      const {projectPath,mode,verifyBinding}=existingMobile,file=join(directory,'tasks.sqlite');
+      verifyBinding();
+      // Keep the read-only SQLite handle / snapshot live across the writable
+      // open. It checks schema and durable scope before issuing any DDL.
+      const preflight=new DatabaseSync(file,{readOnly:true});
+      try {
+        preflight.exec('PRAGMA busy_timeout=1500; BEGIN');
+        const snapshot=mobileQueueSnapshot(preflight,projectPath,mode);
+        verifyBinding();
+        // node:sqlite 26 supports SQLite URI mode=rw (no creation); 22 does
+        // not. The supported 22 path requires the existing file identity and
+        // live read handle. Hostile OS-level path exchanges are unsupported.
+        const writable=Number(process.versions.node.split('.')[0])>=26?pathToFileURL(file).href+'?mode=rw':file;
+        this.db=new DatabaseSync(writable);
+        try{
+          verifyBinding();
+          if(mobileQueueSnapshot(this.db,projectPath,mode)!==snapshot)throw Error('原队列 schema 在打开时变化。');
+          this.originalFileIdentity=this.queueIdentity();
+          this.verifyMobileBinding=verifyBinding;
+          verifyBinding();
+        }catch(error){this.db.close();throw error}
+      }finally{preflight.close()}
+      return;
+    }
     mkdirSync(directory, { recursive: true });
     this.db = new DatabaseSync(join(directory, 'tasks.sqlite'));
+    try{this.originalFileIdentity=this.queueIdentity()}catch(error){this.db.close();throw error}
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
@@ -194,6 +267,10 @@ export class Store {
       CREATE INDEX IF NOT EXISTS events_by_task_kind ON events(task_id, kind, seq);
       CREATE TABLE IF NOT EXISTS controller (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
         owner TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS controller_grant (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        controller TEXT NOT NULL, supervisor TEXT, parent INTEGER);
+      CREATE TABLE IF NOT EXISTS watchdog_ticket (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        owner TEXT NOT NULL,parent INTEGER NOT NULL,child INTEGER NOT NULL,nonce TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS watchdog_owner (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
         owner TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS subscriptions (
@@ -228,16 +305,23 @@ export class Store {
     }
   }
 
+  // A desktop queue is an existing database, not merely its directory name.
+  // The identity is used for new intents only. Never add it to legacy records.
+  queueIdentity() {
+    const file=this.statement("PRAGMA database_list").all().find(row=>row.name==='main')?.file;
+    const identity=digest(['desktop-queue/v2',...diskCoordinates(file,'file')]);
+    if(this.originalFileIdentity&&this.originalFileIdentity!==identity)throw Error('原队列文件已替换。');
+    return identity;
+  }
+
   transaction(run, { deferred = false } = {}) {
-    this.db.exec(deferred ? 'BEGIN' : 'BEGIN IMMEDIATE');
-    try {
-      const result = run();
-      this.db.exec('COMMIT');
+    if(!this.verifyMobileBinding)return ledger.transaction(this.db, run, deferred);
+    return ledger.transaction(this.db,()=>{
+      this.verifyMobileBinding();
+      const result=run();
+      this.verifyMobileBinding();
       return result;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    },deferred);
   }
 
   #taskTransaction(id, apply) {
@@ -248,12 +332,12 @@ export class Store {
     return task.childIds?.map((id) => this.get(id)) ?? [task];
   }
 
-  verifyScope(projectPath, mode) {
+  verifyScope(projectPath,mode,{existingOnly=false}={}) {
     const path = process.platform === 'win32' ? projectPath.toLowerCase() : projectPath;
     const scope = JSON.stringify({ path, mode });
     const read = this.statement('SELECT scope FROM database_scope WHERE singleton = 1');
     let existing = read.get();
-    if (!existing) {
+    if(!existing&&!existingOnly){
       this.statement('INSERT OR IGNORE INTO database_scope VALUES (1, ?)').run(scope);
       existing = read.get();
     }
@@ -274,6 +358,15 @@ export class Store {
     if (task.pausedAt) return task.id;
     if (task.parentId && this.get(task.parentId).pausedAt) return task.parentId;
     return null;
+  }
+
+  pendingReceiverOperations(){
+    return this.transaction(()=>unresolvedEffects(this,this.queueIdentity()),{deferred:true});
+  }
+
+  coordinatorCheckpoint(runId) {
+    const row=this.statement("SELECT seq,payload FROM events WHERE task_id IS NULL AND kind='coordinator_rebound' AND json_extract(payload,'$.runId')=? ORDER BY seq DESC LIMIT 1").get(runId);
+    return row?{seq:row.seq,...JSON.parse(row.payload)}:null;
   }
 
   coordinatorRecovery(runId) {
@@ -371,18 +464,11 @@ export class Store {
   }
 
   linkReceipt(task,run) {
-    const {dispatchId,sessionId,worktreeId,worktreePath}=run;
-    this.statement('UPDATE dispatch_audit SET receipt=? WHERE task_id=? AND version=? AND attempt=? AND receipt IS NULL')
-      .run(JSON.stringify({dispatchId,sessionId,worktreeId,worktreePath}),task.id,task.runVersion,task.attempt);
+    return ledger.linkReceipt(this, task, run);
   }
 
   settleDispatch(task,outcome,usage) {
-    const at=Date.now();
-    this.statement(`UPDATE dispatch_audit SET usage=json_object('operationId',json_extract(intent,'$.operationId'),
-      'dispatchKey',json_extract(intent,'$.dispatchKey'),'finishedAt',?,'outcome',?,
-      'elapsedMs',max(0,?-json_extract(intent,'$.startedAt')),'usage',json(?))
-      WHERE task_id=? AND version=? AND attempt=? AND usage IS NULL`)
-      .run(at,outcome,at,JSON.stringify(providerUsage(usage) ?? null),task.id,task.runVersion,task.attempt);
+    return ledger.settleDispatch(this, task, outcome, usage, providerUsage);
   }
 
   history(id, limit = 40, kind) {
@@ -566,7 +652,7 @@ export class Store {
     return parent;
   }
 
-  expandPendingPlans() {
+  expandPendingPlans(owns=()=>true) {
     // Plans created through the current queue are expanded at submission. Old queued roots may need migration.
     const candidates = this.queryTasks(`SELECT data FROM tasks INDEXED BY pending_plans WHERE ${unplannedRoots} ORDER BY rowid`);
     const plans = [];
@@ -579,6 +665,7 @@ export class Store {
     }
     if (!plans.length) return;
     this.transaction(() => {
+      if(!owns())return;
       for (const { task, plan, detail } of plans) {
         const current = this.get(task.id);
         if (!sameVersion(current, task.version, 'queued') || current.goal !== task.goal || !acceptsPlan(current)) continue;
@@ -619,7 +706,7 @@ export class Store {
       }
       const resuming = task.state === 'needs_input';
       revise(task, instruction, requiresGitHub);
-      if (resuming) task.detail = '已收到补充要求，等待重新派工。';
+      if (resuming) task.detail = pendingQuota(task.run)?'已收到补充要求，原额度停止仍待核对，保留原派工。':'已收到补充要求，等待重新派工。';
     }, 'instruction', { instruction });
   }
 
@@ -693,26 +780,7 @@ export class Store {
   }
 
   cancel(id) {
-    return this.#taskTransaction(id, (root) => {
-      if (endStates.includes(root.state) || root.state === 'cancel_pending' || root.cancelRequested) return null;
-      const targets = this.#children(root);
-      if (targets.some((task) => task.state === 'awaiting_approval')) throw new Error('请先在验收卡拒绝待审批动作。');
-      for (const task of targets) {
-        if (endStates.includes(task.state) || task.state === 'cancel_pending') continue;
-        // Attention can mean that an external launch succeeded without a receipt.
-        const couldBeRunning = task.state !== 'report_pending' && (task.run || task.state === 'launching' ||
-          task.launchUncertain || (task.state === 'attention' && task.launchUncertain !== false));
-        task.state = couldBeRunning ? 'cancel_pending' : 'cancelled';
-        if (!couldBeRunning) task.run = null;
-        else if (task.run) task.cancelTarget = cancellationKey(task);
-        this.put(task, 'cancel_requested');
-      }
-      if (root.childIds) {
-        root.cancelRequested = true;
-        this.put(root, 'cancel_requested');
-      }
-      return root;
-    });
+    return this.#taskTransaction(id, root => ledger.cancelInTransaction(this,root,t => this.#children(t)));
   }
 
   setPaused(id, paused, expected) {
@@ -738,9 +806,10 @@ export class Store {
     });
   }
 
-  settleGroups() {
+  settleGroups(owns=()=>true) {
     if (!this.statement('SELECT 1 FROM dirty_task_groups LIMIT 1').get()) return;
     return this.transaction(() => {
+      if(!owns())return;
       for (const parent of this.queryTasks('SELECT tasks.data FROM dirty_task_groups JOIN tasks USING (id) ORDER BY tasks.rowid')) {
         if (!Array.isArray(parent.childIds)) continue;
         const children = this.#children(parent);
@@ -827,12 +896,7 @@ export class Store {
   // A second shortcut, CLI or interactive login can point at this same queue.
   // Only process death or explicit release permits a new supervisor to claim it.
   claimWatchdog(owner) {
-    return this.transaction(() => {
-      const prior = this.statement('SELECT pid FROM watchdog_owner').get();
-      if (controllerAlive(prior)) return false;
-      this.statement('INSERT OR REPLACE INTO watchdog_owner VALUES (1, ?, ?, ?)').run(owner, process.pid, now());
-      return true;
-    });
+    return ledger.claimWatchdog(this, owner, controllerAlive);
   }
   renewWatchdog(owner) {
     return this.statement('UPDATE watchdog_owner SET heartbeat=? WHERE owner=? AND pid=?')
@@ -842,29 +906,12 @@ export class Store {
     this.statement('DELETE FROM watchdog_owner WHERE owner=? AND pid=?').run(owner, process.pid);
   }
 
-  acquire(owner) {
-    return this.transaction(() => {
-      const existing = this.controller();
-      if (controllerAlive(existing)) throw new Error(`已有总控进程 PID ${existing.pid}，本进程只保留一个派工者。`);
-      this.statement('INSERT OR REPLACE INTO controller VALUES (1, ?, ?, ?)').run(owner, process.pid, now());
-      // A dispatch interrupted before its receipt is an ambiguous side effect.
-      for (const task of this.list({ states: ['routing', 'launching'] })) {
-        if (task.state === 'routing') {
-          task.state = 'queued';
-          this.put(task);
-        } else {
-          Object.assign(task, { state: 'attention', launchUncertain: true,
-            detail: '总控在收到派工回执前退出，需要核对现有工作区和 Worker。' });
-          this.put(task, 'launch_unconfirmed', { attempt: task.attempt });
-        }
-      }
-    });
+  acquire(owner,ticket) {
+    return ledger.acquire(this, owner, ticket, controllerAlive);
   }
 
   heartbeat(owner) {
-    if (this.statement('UPDATE controller SET heartbeat = ? WHERE owner = ?').run(now(), owner).changes !== 1) {
-      throw new Error('总控已失去派工权。');
-    }
+    return ledger.heartbeat(this, owner);
   }
 
   controller() { return this.statement('SELECT owner, pid, heartbeat FROM controller').get(); }
@@ -877,7 +924,10 @@ export class Store {
     return this.statement('SELECT until_ms FROM quota_pauses WHERE provider = ?').get(provider ?? '')?.until_ms ?? 0;
   }
   quotaPaused(provider) { return this.quotaUntil(provider) > Date.now(); }
-  release(owner) { this.statement('DELETE FROM controller WHERE owner = ?').run(owner); }
+  release(owner) {
+    this.statement('DELETE FROM controller WHERE owner = ?').run(owner);
+    if (this.acquiredOwner === owner) this.acquiredOwner = undefined;
+  }
   close() { this.db.close(); }
 }
 
@@ -895,7 +945,7 @@ function makePrompt(task, decision, history, handoff, prerequisites, peers, conf
     ...(preference ? ['已验收的项目偏好仅供参考，当前指令和验收条件始终优先：'+preference] : []),
     ...(guidance ? ['调度者技术决定，仅在用户约束内适用：'+guidance] : []),
     ...(task.probeAttempt===task.attempt ? ['调度者要求本轮只读核对原检出、已授权前置成果、项目锁文件和现有本机工具。识别可复用的真实输入和隔离验证入口。不得重做已完成动作、越权取用外部资源或把替身结果当真实证据。仍缺材料请报告确切缺口。'] : []),
-    ...(task.nodeProof?.version===task.version ? ['远端只读清单，须独立核验，不能替代验收。',JSON.stringify(task.nodeProof)] : []),
+    ...(task.nodeProof?.version===task.version&&typeof config.computeNodes?.queueScope==='string'&&!!config.computeNodes.queueScope&&task.nodeProof.queueScope===config.computeNodes.queueScope ? ['远端只读清单，须独立核验，不能替代验收。',JSON.stringify(task.nodeProof)] : []),
     ...(handoff.sourceHandoff ? ['本任务含另一现场的来源指纹，请按本地证据复核。', JSON.stringify(handoff.sourceHandoff)] : []),
     ...(task.constraints ? [`总任务共同约束：${task.constraints}`] : []),
     ...(task.acceptance ? [`固定验收条件（复核时每项均填写对应 criterionId 和实际证据）：\n${task.acceptance.map(({ id, text }) => `${id} ${text}`).join('\n')}`] : []),
@@ -965,33 +1015,6 @@ function normalizeReport(report, task) {
   };
 }
 
-function replayBlocked(task) {
-  const receipt = task.workerReceipt;
-  return receipt && receipt.attempt === task.attempt && receipt.version === task.runVersion &&
-    (!receipt.unconfirmed || receipt.providerRejected || receipt.replayBlocked);
-}
-
-// Decide before discarding malformed fields. Normalization is for display, not proof
-// that a worker did no work. Recheck persisted vetoes inside each write transaction.
-function quotaDecision(task, observed, report) {
-  const raw = observed.report;
-  const flags = [observed.quota, raw?.quota];
-  const signaled = flags.includes(true);
-  const denied = flags.includes(false);
-  const invalidReport = !report && (observed.invalidReport === true || raw != null ||
-    (observed.emptyOutput === true && observed.quota !== true));
-  const emptyList = value => value === undefined || (Array.isArray(value) && value.length === 0);
-  const simpleFailure = report?.outcome === 'failed' && !report.question && raw.collaboration == null &&
-    emptyList(raw.files) && emptyList(raw.checks);
-  const bareFailure = raw ? !task.run?.kind && simpleFailure && isStandaloneQuota(report.summary)
-    : isStandaloneQuota(observed.detail);
-  const conflict = observed.quotaUnconfirmed === true || (signaled && (denied ||
-    flags.some(flag => flag !== undefined && typeof flag !== 'boolean') ||
-    observed.invalidReport === true || observed.providerRejected === true || Boolean(observed.completion) ||
-    replayBlocked(task) || Boolean(report && !simpleFailure)));
-  return { signaled, denied, invalidReport, bareFailure, conflict, progressReported: Boolean(report && !simpleFailure),
-    quota: signaled && !conflict && !invalidReport };
-}
 
 function holdQuota(store, task, decision) {
   task.state = 'needs_input';
@@ -1002,7 +1025,37 @@ function holdQuota(store, task, decision) {
     progressReported: decision.progressReported });
 }
 
-function recordReport(store, current, report, dispatchId, { quota, late, conflict } = {}) {
+// Only the original normalized report content identifies the receipt.
+// Local verification/phase/model fields and later conflict classification are not part of its identity.
+function canonicalReportValue(value){
+  if(Array.isArray(value))return value.map(canonicalReportValue);
+  if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonicalReportValue(value[key])]));
+  return value;
+}
+const pendingQuota=run=>run?.quotaStop??run?.quotaOutcomeUnknown;
+function quotaStopReportKey(task,report,run=task.run??task.lateReport?.run){
+  if(!pendingQuota(run)||!report)return null;
+  const original=Object.fromEntries(['taskId','version','attempt','outcome','summary','checks','files','question','quota','collaboration'].map(key=>[key,report[key]]));
+  return 'quota-stop-report:'+digest([task.id,run.dispatchId,run.version??task.runVersion,run.attempt??task.attempt,canonicalReportValue(original)]);
+}
+function markQuotaOutcomeUnknown(store,current){
+  if(pendingQuota(current.run))return false;
+  current.run.quotaOutcomeUnknown={at:Date.now(),requestId:randomUUID()};
+  store.event(current.id,'quota_outcome_unknown',{dispatchId:current.run.dispatchId,attempt:current.attempt,
+    requestId:current.run.quotaOutcomeUnknown.requestId},'quota-outcome-unknown:'+current.id+':'+current.runVersion+':'+current.attempt);
+  return true;
+}
+const rememberQuotaVeto=ledger.rememberQuotaVeto;
+function retainQuotaStopReport(store,current,report){
+  const detail=current.workerReceipt?.refusal??'原额度停止或结果仍待核对，保留原派工和可核对报告。';
+  const marker=pendingQuota(current.run),key=quotaStopReportKey(current,report);
+  if(report&&key!==marker.lastReportKey){
+    recordReport(store,current,report,current.run.dispatchId,{late:true,quota:report.quota===true,dedupe:key});
+    marker.lastReportKey=key;
+  }else if(current.detail===detail)return false;
+  current.detail=detail;
+}
+function recordReport(store, current, report, dispatchId, { quota, late, conflict, dedupe } = {}) {
   if (!report) return;
   if (conflict) {
     delete report.quota;
@@ -1010,7 +1063,7 @@ function recordReport(store, current, report, dispatchId, { quota, late, conflic
   }
   if (!quota && current.version === report.version) current.evidence = report;
   store.event(current.id, 'worker_report', { ...report, ...(quota && { quota: true }),
-    ...(dispatchId && { dispatchId }), ...(late && { late: true }) });
+    ...(dispatchId && { dispatchId }), ...(late && { late: true }) }, dedupe);
 }
 
 function checkReportCommit(report, task, config) {
@@ -1020,13 +1073,29 @@ function checkReportCommit(report, task, config) {
 }
 
 export class Controller {
-  constructor(config, store, executor) {
+  constructor(config, store, executor, {modelReceiver,repositoryReceiver,nativeReceiver,requireVerifiedEffects=false}={}) {
+    this.requireVerifiedEffects=requireVerifiedEffects;
+    this.repositoryGateway=gateway(repositoryReceiver);
+    this.modelGateway=gateway(modelReceiver);
     this.config = config;
     this.modelBudget = normalizeBudget(config.modelBudget);
     this.store = store;
-    this.executor = executor;
+    // A legacy executor, its contract string, and JSON configuration are not
+    // authority to start a detached helper. Strict workers can only be routed
+    // through this built-in adapter and an explicit host-supplied receiver;
+    // that adapter still performs per-operation admission and readback.
+    if(requireVerifiedEffects){
+      const pin=nativeReceiver?.principal;
+      const usable=config.mode==='orca'&&pin&&pin.queueScope===store.queueIdentity()&&
+        identifier(pin.receiverId)&&identifier(pin.runtimeId)&&
+        ['read','capability','mutate','status'].every(k=>typeof nativeReceiver[k]==='function');
+      this.executor=usable?new Orca(config,{receiver:nativeReceiver}):Object.freeze({});
+      this.nativeReadOnly=!usable;
+    }else{this.executor=executor;this.nativeReadOnly=false}
     this.approvals = config.approvals && new Approvals(store, config);
     this.owner = randomUUID();
+    // A helper on this exact Store may share its existing lease, never a future lease.
+    this.grant = store.acquiredOwner;
     this.bindingChecked = false;
     this.bindingError = null;
     this.dispatching = new Map();
@@ -1067,109 +1136,88 @@ export class Controller {
     return result;
   }
 
-  start() { this.store.acquire(this.owner); }
+  start(ticket) {
+    if(this.config.projectPath&&this.config.mode)this.store.verifyScope(this.config.projectPath,this.config.mode);
+    const owner = this.started ? randomUUID() : this.owner;
+    this.store.acquire(owner,ticket);
+    this.started = true;
+    this.grant = this.owner = owner;
+  }
   close() { this.store.release(this.owner); }
   drain() { return Promise.all([...this.dispatching.values(), ...this.observing.values()]); }
 
   async tick({ waitForDispatch = true } = {}) {
     const { store, executor, config, observing, dispatching } = this;
+    const tickGrant=this.grant,stillOwns=()=>this.grant===tickGrant && authorized(store,tickGrant);
     // A running controller already has a heartbeat timer. Always recheck ownership before a tick.
     const status = store.controller();
     const age = Date.now() - Date.parse(status?.heartbeat);
-    if (status?.owner !== this.owner || !(age >= 0 && age < Math.min(2000, config.staleMs / 2))) store.heartbeat(this.owner);
+    if (status?.owner !== this.owner || !authorized(store,this.owner) || !(age >= 0 && age < Math.min(2000, config.staleMs / 2))) store.heartbeat(this.owner);
     if (this.approvals) {
-      await this.approvals.execute();
+      await this.approvals.execute(tickGrant);
+      if(!stillOwns())return;
       for (const task of store.list({ requestingApproval: true })) {
+        if(!stillOwns())return;
         if (!task.worktreePath || store.pausedBy(task)) continue;
         const mergeTarget = mergeApprovalTarget(task);
         const kind = mergeTarget ? 'merge' : 'handoff';
         if ((!mergeTarget && !approvalRequested(task)) || this.approvals.byTask(task.id, task.version, kind)) continue;
         try {
-          if (mergeTarget) await this.approvals.prepareMerge(task.id, task.version, mergeTarget);
-          else await this.approvals.prepare(task.id, task.version);
+          if (mergeTarget) await this.approvals.prepareMerge(task.id, task.version, mergeTarget,stillOwns);
+          else await this.approvals.prepare(task.id, task.version,stillOwns);
         }
         catch (error) {
           const detail = fact(error);
           store.change(task.id, (current) => {
-            if (!sameVersion(current, task.version, 'completed')) return false;
+            if (!stillOwns() || !sameVersion(current, task.version, 'completed')) return false;
             Object.assign(current, { state: 'needs_input', detail, ...(mergeTarget && { blockedMergeTarget: mergeTarget }) });
           }, 'approval_preparation_blocked', { error: detail });
         }
       }
     }
-    store.expandPendingPlans();
+    if(!stillOwns())return;
+    store.expandPendingPlans(stillOwns);
+    if(this.modelGateway||this.repositoryGateway)for(const task of store.list({states:['needs_input']})){
+      if(task.repositoryIntent?.contract===CONTRACT)track(observing,task.id,()=>stillOwns()&&
+        reconcileRepository(store,tickGrant,this.repositoryGateway,task));
+      if(task.routerIntent?.contract===CONTRACT)track(observing,task.id,()=>stillOwns()&&
+        reconcileModel(store,tickGrant,this.modelGateway,task));
+    }
+    if(waitForDispatch&&(this.modelGateway||this.repositoryGateway))await Promise.all(observing.values());
+    if(!stillOwns())return;
     // Keep receipt recovery in the observation lane so an unavailable Worker cannot block its siblings.
     if (executor.recover) {
       for (const task of store.list({ states: recoverableStates })) {
-        if (!task.run) track(observing, task.id, () => this.recover(task));
+        if (!task.run) track(observing, task.id, () => stillOwns()&&this.recover(task,tickGrant));
       }
       if (waitForDispatch) await Promise.all(observing.values());
     }
+    if(!stillOwns())return;
     const observable = store.observationCandidates();
     let lateSlots = config.maxParallel - observable.filter((task) => task.lateReport && observing.has(task.id)).length;
     for (const task of observable) {
       if (observableStates.includes(task.state)) {
-        track(observing, task.id, () => this.observe(task));
+        track(observing, task.id, () => stillOwns()&&this.observe(task,tickGrant));
       } else if (lateSlots > 0 && task.lateReport && task.state === 'needs_input' &&
           task.version === task.lateReport.run.version && Date.now() >= task.lateReport.checkAfter &&
           !observing.has(task.id)) {
         lateSlots--;
-        track(observing, task.id, () => this.recoverLateReport(task));
+        track(observing, task.id, () => stillOwns()&&this.recoverLateReport(task,tickGrant));
       }
     }
     if (waitForDispatch) await Promise.all(observing.values());
-    const current = store.dispatchCandidates(activeStates);
-    const byId = new Map(current.map((task) => [task.id, task]));
-    const find = (id) => {
-      if (!id) return;
-      if (!byId.has(id)) byId.set(id, store.find(id));
-      return byId.get(id);
-    };
-    const workspaceOf = (task) => task.worktreeId ?? find(task.workspaceFrom)?.worktreeId;
-    const occupied = new Set();
-    let slots = config.maxParallel;
-    for (const task of current) {
-      const active = activeStates.includes(task.state);
-      if (active ? task.state !== 'report_pending' : task.state === 'attention' && task.launchUncertain) slots--;
-      if (active || task.launchUncertain) occupied.add(workspaceOf(task));
-    }
-    const launches = [];
-    const teams = new Map();
-    const teamLoad = new Map();
-    for (const task of current) if (task.parentId && task.state !== 'report_pending') {
-      teamLoad.set(task.parentId, (teamLoad.get(task.parentId) ?? 0) + 1);
-    }
-    for (const task of slots > 0 ? store.queued() : []) {
-      if (task.quotaRetryAt > Date.now() || task.nodeLease?.until > Date.now() || task.launchUncertain || task.childIds || task.pausedAt) continue;
-      const parent = find(task.parentId);
-      if (parent?.cancelRequested || parent?.pausedAt ||
-          task.dependencies?.some((id) => find(id)?.state !== 'completed')) continue;
-      if (parent && config.teamPlanning?.enabled) {
-        if (!teams.has(parent.id)) {
-          const jobs = parent.childIds.map(find).filter(job => !endStates.includes(job.state) && !job.pausedAt && !(job.quotaRetryAt > Date.now()) &&
-            !job.dependencies.some(dep => find(dep)?.state !== 'completed'));
-          teams.set(parent.id,teamSize(jobs.map(job => ({
-            durationMs: config.teamPlanning.estimateMs?.[job.intensity] ?? 60000,
-            writes: job.readOnly ? [] : [workspaceOf(job) || 'shared']
-          })),config.teamPlanning.overheadMs ?? 10000));
-        }
-        if ((teamLoad.get(parent.id) ?? 0) >= teams.get(parent.id)) continue;
-      }
-      const workspace = workspaceOf(task);
-      if (workspace && occupied.has(workspace)) continue;
-      if (workspace) occupied.add(workspace);
-      if (parent) teamLoad.set(parent.id,(teamLoad.get(parent.id) ?? 0)+1);
-      launches.push(task);
-      if (launches.length >= slots) break;
-    }
+    if(!stillOwns())return;
+    const launches = selectLaunches(store,config,activeStates,endStates,teamSize);
     if (executor.ensureCoordinator && (!this.bindingChecked || launches.length)) {
       try {
-        await executor.ensureCoordinator(store);
+        await executor.ensureCoordinator(store, send => issueUnderGrant(store,tickGrant,()=>true,send));
+        if(!stillOwns())return;
         if (this.bindingError) store.event(null, 'coordinator_ready');
         this.bindingError = null;
         this.bindingChecked = true;
       } catch (error) {
         const detail = fact(error);
+        if(!stillOwns())return;
         if (this.bindingError !== detail) store.event(null, 'coordinator_blocked', { code: error.code, detail });
         this.bindingError = detail;
         launches.length = 0;
@@ -1178,23 +1226,37 @@ export class Controller {
     if (launches.length) {
       const policy = store.routingPolicy(config.adaptiveRouting);
       const feedback = policy.mode !== 'disabled' ? store.routingFeedback() : {};
-      for (const task of launches) track(dispatching, task.id, () => this.route(task, feedback, policy));
+      for (const task of launches) track(dispatching, task.id, () => stillOwns()&&this.route(task, feedback, policy,tickGrant));
     }
     if (waitForDispatch) await this.drain();
     else await Promise.resolve(); // Let already-resolved observations enqueue their writes before tick returns.
-    store.settleGroups();
+    if(stillOwns())store.settleGroups(stillOwns);
   }
 
-  async recover(task) {
+  async recover(task,grant=this.grant) {
+    if(this.nativeReadOnly)return;
     const { store } = this;
-    const eligible = (current) => !current.run && current.attempt === task.attempt &&
-      current.launchToken === task.launchToken && current.runVersion === task.runVersion && recoverableStates.includes(current.state);
-    try {
-      const run = await this.executor.recover(task);
-      if (!run) return;
-      store.change(task.id, (current) => {
-        if (!eligible(current)) return false;
-        attachRun(current, run, true);
+    if (!authorized(store,grant)) return;
+    const eligible=current=>ledger.canReconcile(store,grant,current,task);
+    const native=store.transaction(()=>{
+      const current=store.get(task.id);
+      return eligible(current)?launchRecoveryState(store,current):null;
+    },{deferred:true});
+    // If any original native admission exists but its identity or envelope
+    // is unverified, do not even invoke a generic recovery wrapper.
+    if(!native||native.kind==='unverified')return;
+    const pin=native.kind==='pinned'?native.pin:null;
+    try{
+      if(pin?.contract===CONTRACT&&this.executor.contract!==CONTRACT)return;
+      const run=await this.executor.recover(pin?{...task,recoveryPin:pin}:task,{store,grant});
+      if(!run||(pin&&run.runtimeId!==pin.runtimeId))return;
+      store.change(task.id,current=>{
+        if(!eligible(current))return false;
+        // Re-check all three states atomically. Even an absent admission
+        // becoming present during a generic read prevents attaching its result.
+        if(JSON.stringify(launchRecoveryState(store,current))!==JSON.stringify(native))return false;
+        if(!verifiedNativeReceipt(store,current,run,this.requireVerifiedEffects||pin?.contract===CONTRACT))return false;
+        ledger.attachRun(current, run, true);
         store.linkReceipt(current,run);
         current.launchUncertain = false;
         if (current.state === 'attention') current.state = 'running';
@@ -1208,50 +1270,77 @@ export class Controller {
     }
   }
 
-  async route(task, feedback = {}, policy = this.store.routingPolicy(this.config.adaptiveRouting)) {
+  async route(task, feedback = {}, policy = this.store.routingPolicy(this.config.adaptiveRouting),grant=this.grant) {
     const { store } = this;
+    const owns = () => authorized(store,grant);
     const config = { ...this.config, adaptiveRouting: cohort(task,this.config,policy) };
     if (policy.pilot) feedback = policy.pilot.feedback;
-    const claimed = store.change(task.id, (current) => {
-      if (current.nodeLease?.until > Date.now() || current.state !== 'queued' || current.launchUncertain || current.run || current.version !== task.version || store.pausedBy(current) ||
-          current.dependencies?.some((id) => store.get(id).state !== 'completed')) return false;
-      if (current.nodeLease) {
-        store.event(current.id,'node_expired',{epoch:current.nodeLease.epoch});
-        delete current.nodeLease;
-      }
-      if (current.workspaceFrom && !current.worktreeId) {
-        const { worktreeId, worktreePath } = store.get(current.workspaceFrom);
-        Object.assign(current, worktreeId ? { worktreeId, worktreePath, state: 'routing' }
-          : { state: 'needs_input', detail: '前置任务没有可复用的工作区。' });
-      } else current.state = 'routing';
-    }, 'routing', { version: task.version });
+    const claimed = ledger.claimQueued(store,task,owns);
     if (claimed?.state !== 'routing') return;
     const blockRouting = (detail, kind) => store.change(task.id, (current) => {
-      if (current.state !== 'routing') return false;
+      if (!owns() || current.state !== 'routing') return false;
       current.state = current.version === claimed.version ? 'needs_input' : 'queued';
-      current.detail = detail;
+      const pending = current.repositoryIntent;
+      current.detail = pending?.contract===CONTRACT?'原建仓请求待核对，禁止重新创建。'+detail:pending ? '建仓结果未知，须人工对账。' + detail +
+        ' 核实原请求与仓库后可补充：已核实并采用 ' + pending.target + ' ' + pending.key : detail;
     }, kind, { error: detail });
+    if(pendingOperations(store).some(op=>op.taskId===claimed.id)){
+      blockRouting('原外部操作尚未核清，禁止切换提供方、任务轮次或操作键。','receiver_operation_pending');
+      return;
+    }
+    const strict=this.requireVerifiedEffects||this.executor?.contract===CONTRACT||config.contract!==undefined;
     const currentRequest = claimed.instructions.at(-1)?.text ?? claimed.goal;
-    const repositoryOnly = Boolean(config.github?.repository) &&
+    const repositoryOnly = claimed.repositoryIntent?.only ?? (Boolean(config.github?.repository) &&
       /GitHub/i.test(currentRequest) && /(?:创建|建立|新建).{0,50}(?:空仓库|私有仓库)/s.test(currentRequest) &&
-      /(?:唯一动作|只创建|仅创建|只建仓|只建).{0,40}(?:仓库|GitHub)|唯一动作|只建仓/s.test(currentRequest);
-    if ((claimed.requiresGitHub || repositoryOnly) && !claimed.githubRepo) {
-      try {
+      /(?:唯一动作|只创建|仅创建|只建仓|只建).{0,40}(?:仓库|GitHub)|唯一动作|只建仓/s.test(currentRequest));
+    if ((claimed.requiresGitHub || repositoryOnly || claimed.repositoryIntent) && !claimed.githubRepo) {
+      if(strict||this.repositoryGateway||config.github?.contract!==undefined||claimed.repositoryIntent?.contract===CONTRACT){
+        try{
+          const updated=await createRepository({db:store,owner:grant,gateway:this.repositoryGateway,task:claimed,only:repositoryOnly,
+            configuration:()=>({projectPath:this.config.projectPath,github:this.config.github})});
+          if(!owns()||!sameVersion(updated,claimed.version,'routing'))return;
+          claimed.githubRepo=updated.githubRepo;
+        }catch(error){
+          blockRouting(error?.providerRefusal?error.message:fact(error),'github_repository_blocked');return;
+        }
+      }else try {
         const repository = await ensureGitHubRepo(config, {
-          stillNeeded: () => {
-            const current = store.get(task.id);
-            return sameVersion(current, claimed.version, 'routing') && !store.pausedBy(current);
+          pending: claimed.repositoryIntent?.target,
+          acknowledge: claimed.repositoryIntent && claimed.version > claimed.repositoryIntent.version &&
+            currentRequest.trim() === '已核实并采用 ' + claimed.repositoryIntent.target + ' ' + claimed.repositoryIntent.key,
+          issueCreate: (target,send) => {
+            // Persist before invoking the CLI. No lost acknowledgement can turn into a new create.
+            const intent = { target, version: claimed.version, key: randomUUID(), only: repositoryOnly };
+            const reserved = store.change(task.id,current => {
+              if (!owns() || current.repositoryIntent || !sameVersion(current, claimed.version, 'routing') ||
+                  store.pausedBy(current)) return false;
+              current.repositoryIntent = intent;
+            },'repository_intent',intent);
+            if (!reserved) throw Error('建仓授权已失效。');
+            return issueUnderGrant(store,grant,() => {
+              const current = store.get(task.id);
+              return current.repositoryIntent?.key === intent.key && sameVersion(current, claimed.version, 'routing') &&
+                !store.pausedBy(current);
+            },send);
           },
         });
         store.change(task.id, (current) => {
+          if (!owns() || current.state !== 'routing') return false;
+          if (current.version !== claimed.version) {
+            current.state = current.repositoryIntent ? 'needs_input' : 'queued';
+            if (current.repositoryIntent) current.detail = '建仓期间任务版本变化，结果未知，须核对原请求。';
+            return;
+          }
+          if (current.repositoryIntent && repository.url !== 'https://github.com/' + current.repositoryIntent.target) return false;
+          delete current.repositoryIntent;
           current.githubRepo = repository;
           if (repositoryOnly && sameVersion(current, claimed.version, 'routing') &&
-              ['created', 'confirmed'].includes(repository.source)) {
+              ['created', 'confirmed', 'acknowledged'].includes(repository.source)) {
             current.state = 'completed';
             current.detail = `GitHub 已确认私有仓库地址：${repository.url}`;
           }
         }, 'github_repository_ready', repository);
-        if (repositoryOnly && store.get(task.id).state !== 'routing') return;
+        if (!owns() || !sameVersion(store.get(task.id),claimed.version,'routing')) return;
       } catch (error) {
         blockRouting(fact(error), 'github_repository_blocked');
         return;
@@ -1282,22 +1371,36 @@ export class Controller {
     }
     const notes = projectNotes(store);
     const preference = autonomous ? preferenceHints(store,config,claimed) : null;
-    let decision;
+    let decision,routerKey,modelCall;
     try {
       const unavailable = new Set(claimed.failedWorkerIds ?? []);
       const workers = config.workers.filter((item) => !unavailable.has(item.id) && !store.quotaPaused(providerFor(item)));
       let router = autonomous && claimed.evidence?.phase==='verify' ? null : config.router;
       if (router?.provider === 'gemini-cli' && store.quotaPaused('gemini')) router = null;
-      if (router && this.modelBudget) {
-        if (!this.modelBudget.routerUnits) router = null;
-        else if (!claimed.retryPhase && !store.transaction(() => {
-          const quote = budgetQuote(store,this.modelBudget,claimed.id,{id:'router'},null,new Date(),'router');
-          if (quote.blocked) return false;
-          store.event(claimed.id,'budget_reserved',{...quote,workerId:'router',version:claimed.version});
-          return true;
-        })) router=null;
-      }
-      const args = { task: claimed, workers, history, evidence: claimed.evidence, feedback,
+      if(router&&this.modelBudget&&(!this.modelBudget.routerUnits||budgetQuote(store,this.modelBudget,claimed.id,{id:'router'},null,new Date(),'router').blocked))router=null;
+      const issueModel=send=>{
+        const key=randomUUID(),provider=router?.provider??'http';
+        const intent={key,version:claimed.version,criteria:digest([claimed.goal,claimed.constraints,claimed.acceptance,claimed.instructions]),provider,model:router?.model??null,endpoint:digest([router?.endpoint??null,router?.binary??null])};
+        const reserved=store.change(task.id,current=>{
+          if(!owns()||!sameVersion(current,claimed.version,'routing')||store.pausedBy(current)||current.routerIntent) return false;
+          if(this.modelBudget){const quote=budgetQuote(store,this.modelBudget,claimed.id,{id:'router'},null,new Date(),'router');if(quote.blocked)return false;
+            store.event(claimed.id,'budget_reserved',{...quote,workerId:'router',version:claimed.version,operationId:key});}
+          current.routerIntent=intent;
+        },'router_intent',intent);
+        if(!reserved)throw Error('模型路由授权、预算或任务已改变，未发送。');
+        routerKey=key;
+        return issueUnderGrant(store,grant,()=>{const row=store.get(claimed.id);return sameVersion(row,claimed.version,'routing')&&!store.pausedBy(row)&&row.routerIntent?.key===key},send);
+      };
+      if(this.modelGateway||strict||router?.contract!==undefined)issueModel.versioned=async({system,input})=>{
+        modelCall=await routeModel({db:store,owner:grant,gateway:this.modelGateway,task:claimed,router,system,input,
+          quote:()=>this.modelBudget?.routerUnits&&this.modelBudget.mode!=='shadow'
+            ?budgetQuote(store,this.modelBudget,claimed.id,{id:'router'},null,new Date(),'router'):null,
+          policyHash:()=>digest([this.config.router,this.config.modelBudget,this.config.workers,
+            store.routingPolicy(config.adaptiveRouting).revision])});
+        routerKey=modelCall.pin.key;
+        return modelCall.result.decision;
+      };
+      const args = { task: claimed, workers, history, evidence: claimed.evidence, feedback, issueModel,
         config: { ...config, router, ...(autonomous && {reviewProfiles:config.workers}) },
         workspaceNotes: notes.map(({ text }) => text) };
       decision = await decide(args);
@@ -1329,7 +1432,7 @@ export class Controller {
         decision = {action:'needs_input', reason:'缺少已确认的跨模型家族复核者，保留原证据。'};
       }
     } catch (error) {
-      blockRouting(fact(error), 'router_error');
+      blockRouting(error?.providerRefusal ? error.message : fact(error), 'router_error');
       return;
     }
     const selected = config.workers.find((item) => item.enabled !== false && item.id === decision.workerId);
@@ -1337,7 +1440,19 @@ export class Controller {
     const worker = selected ? { ...selected, effort: reasoning.effort } : null;
     let peers, intent;
     const next = await store.commitChange(task.id, (current) => {
-      if (current.state !== 'routing') return false;
+      if (!owns() || current.state !== 'routing') return false;
+      if(routerKey){
+        if(current.routerIntent?.key!==routerKey)return false;
+        if(current.version!==claimed.version||store.pausedBy(current)){current.state='needs_input';current.detail='原模型回执已到但任务改变，必须核对原记录。';return}
+        if(modelCall&&!modelCall.eligible()){
+          current.state='needs_input';current.detail='原模型调用条件已改变，只可核对原请求。';return;
+        }
+        const charge=modelCall?settleModel(store,current,modelCall.pin,modelCall.result):null;
+        store.event(current.id,'router_receipt',{key:routerKey,provider:charge?.provider??current.routerIntent.provider,
+          model:charge?.model??current.routerIntent.model,decisionHash:digest(decision),
+          ...(charge&&{contract:CONTRACT,providerRequestId:charge.providerRequestId,usage:charge.usage,receiptSHA256:charge.receiptSHA256})});
+        delete current.routerIntent;
+      }
       if (current.version !== claimed.version || store.pausedBy(current) ||
           store.routingPolicy(this.config.adaptiveRouting).revision !== policy.revision) {
         current.state = 'queued';
@@ -1403,6 +1518,9 @@ export class Controller {
       } else if (!worker || decision.action === 'needs_input' || !['dispatch', 'review'].includes(decision.action)) {
         current.state = 'needs_input';
         if (decision.instructions) current.detail = `${decision.reason}\n${decision.instructions}`;
+      } else if (this.nativeReadOnly) {
+        Object.assign(current,{state:'needs_input',detail:'当前执行器没有经核验的原生接收端，仅限只读。未派工、未启动 helper。'});
+        store.event(current.id,'worker_receiver_read_only',{version:current.version});
       } else if ((current.attemptsThisVersion ?? 0) >= config.maxAttempts) {
         current.state = 'needs_input';
         current.detail = '任务已达到自动执行轮次上限，需要人工查看已有结果。';
@@ -1416,10 +1534,7 @@ export class Controller {
           ...(policy.pilot && config.adaptiveRouting==='enabled' && {pilotRevision:policy.revision}), version: current.version, attempt: current.attempt,
           phase: decision.phase, workerId: worker.id, effort: worker.effort, worktreeId: current.worktreeId,
           worktreePath: current.worktreePath, startedAt: Date.now() };
-        if (!store.statement('INSERT OR IGNORE INTO dispatch_audit(task_id,version,attempt,intent) VALUES (?,?,?,?)')
-            .run(current.id,current.version,current.attempt,JSON.stringify(intent)).changes) {
-          throw new Error('派工轮次已登记，需要核查原回执。');
-        }
+        ledger.registerIntent(store,current,intent);
         if (cost) store.event(task.id, 'budget_reserved', { ...cost, dispatchKey, workerId:worker.id, effort:worker.effort, attempt: current.attempt });
         peers = siblings(store, current).map(({ id, goal, state }) => ({ id, goal: goal.slice(0, 180), state }));
         Object.assign(current, { state: 'launching', phase: decision.phase,
@@ -1427,8 +1542,12 @@ export class Controller {
           workerId: worker.id, effort: worker.effort, model: worker.model,
           launchToken: randomUUID(), launchUncertain: false, launchRequestId: null });
       }
-    }, 'decision', { ...decision, reasoning, version: claimed.version, routingPolicyRevision: policy.revision });
-    if (next?.state !== 'launching') return;
+    }, 'decision', { ...decision, reasoning, version: claimed.version, routingPolicyRevision: policy.revision }).catch(error=>{
+      if(!modelCall)throw error;
+      blockRouting(fact(error),'router_settlement_blocked');
+      return null;
+    });
+    if (next?.state !== 'launching' || !owns()) return;
     try {
       const prerequisites = (next.dependencies ?? []).map((id) => {
         const precedent = store.get(id);
@@ -1436,35 +1555,53 @@ export class Controller {
           worktree: precedent.worktreePath, preview: precedent.preview?.url,
           files: (precedent.result?.files ?? []).slice(0, 12) };
       });
-      const run = await this.executor.launch({ task: {...next,intent}, worker, attempt: next.attempt,
-        prompt: makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, peers, config, preference) });
+      const issue = issueForLaunch(store,grant,next,Boolean(this.modelBudget));
+      const prompt = makePrompt(next, decision, history, handoffFor(store, next, notes), prerequisites, peers, config, preference);
+      const run = await issue(() => this.executor.launch({ task: {...next,intent}, worker, attempt: next.attempt, prompt, issue }));
       await store.commitChange(task.id, (current) => {
-        if (!['launching', 'cancel_pending'].includes(current.state) || current.launchToken !== next.launchToken ||
+        if (!owns() || !['launching', 'cancel_pending'].includes(current.state) || current.launchToken !== next.launchToken ||
             current.run || current.attempt !== intent.attempt || current.runVersion !== intent.version) return false;
-        attachRun(current, run);
+        if(!verifiedNativeReceipt(store,current,run,this.requireVerifiedEffects||this.executor.contract===CONTRACT))
+          throw Object.assign(Error('原派工回执或请求键不一致，停止外部写入。'),{uncertain:true,replayDenied:true,nativeMutation:true});
+        ledger.attachRun(current, run);
         store.linkReceipt(current,run);
         if (current.state === 'launching') current.state = 'running';
       }, 'launched', { run, version: next.runVersion, attempt: next.attempt });
     } catch (error) {
       const detail = fact(error);
-      const uncertain = error.uncertain !== false;
-      const quota = error.quota !== false && !error.replayDenied && !isProviderRejection(detail) &&
-        (isQuotaError(detail) || isQuotaError(error.code));
-      store.change(task.id, (current) => {
-        if (current.launchToken !== next.launchToken || current.run) return false;
+      // A proven native refusal may close the original intent only if its
+      // exact initial request was admitted in this journal before transport.
+      let nativeKnown=error.nativeMutation!==true||error.localDidNotStart===true;
+      if(!nativeKnown&&error.nativeNonexecution===true&&error.executionStarted===false&&error.retrySafe===true){
+        const row=store.statement('SELECT payload FROM events WHERE task_id=? AND kind=? AND dedupe=?')
+          .get(task.id,'launch_request_admitted','launch-original:'+digest([task.id,intent.version,intent.attempt]));
+        let original;try{original=row?JSON.parse(row.payload):null}catch{/* corrupt evidence is unknown */}
+        const receiver=original?.field==='requestId'?error.requestId:original?.field==='operationId'?error.operationId:null;
+        nativeKnown=Boolean(original&&original.operationId===intent.operationId&&original.dispatchKey===intent.dispatchKey&&
+          original.version===intent.version&&original.attempt===intent.attempt&&original.launchToken===next.launchToken&&
+          typeof original.runtimeId==='string'&&!!original.runtimeId&&original.runtimeId===error.receiverRuntimeId&&
+          typeof receiver==='string'&&receiver&&!receiver.startsWith('-')&&!/[\s\x00-\x1f\x7f]/.test(receiver));
+      }
+      const uncertain=error.uncertain!==false||!nativeKnown;
+      const bindingRejected=error.bindingRejected===true&&!uncertain;
+      const quota=error.quota!==false&&!error.replayDenied&&!isProviderRejection(detail)&&
+        (error.nativeMutation!==true||!uncertain)&&(isQuotaError(detail)||isQuotaError(error.code));
+      store.change(task.id,(current)=>{
+        if(!owns()||current.launchToken!==next.launchToken||current.run||current.attempt!==intent.attempt||current.runVersion!==intent.version)return false;
         if (!uncertain) store.settleDispatch(current,quota?'quota':'launch_rejected');
-        Object.assign(current, { launchUncertain: uncertain, launchRequestId: uncertain ? error.requestId ?? null : null,
+        Object.assign(current, { launchUncertain: uncertain, launchRequestId: uncertain ? error.requestId ?? error.operationId ?? null : null,
           detail });
         const provider = providerFor(worker);
         if (quota) this.pauseProvider(provider,error.retryAfterMs);
         const canRetryQuota = quota && !uncertain && this.quotaReassignmentAllowed(current, provider);
         if (current.state === 'cancel_pending' && !uncertain) current.state = 'cancelled';
         if (current.state !== 'launching') return;
-        current.state = uncertain ? 'attention' : canRetryQuota || error.bindingRejected ? 'queued' : 'needs_input';
-        const restoreAttempt = error.bindingRejected && current.version === next.runVersion;
+        current.state = uncertain ? 'attention' : canRetryQuota || bindingRejected ? 'queued' : 'needs_input';
+        const restoreAttempt = bindingRejected && current.version === next.runVersion;
         if (restoreAttempt) current.attemptsThisVersion = Math.max(0, current.attemptsThisVersion - 1);
         if (restoreAttempt || canRetryQuota) current.retryPhase = next.phase;
-      }, 'launch_error', { error: detail, code: error.code, requestId: error.requestId, uncertain });
+      }, 'launch_error', { error: detail, code: error.code, requestId: error.requestId??error.operationId, uncertain, bindingRejected,nativeAdmissionVerified:nativeKnown,
+        retrySafe:error.retrySafe===true,...(error.executionStarted===false&&{executionStarted:false}),replayDenied:error.replayDenied===true });
     }
   }
 
@@ -1486,52 +1623,92 @@ export class Controller {
     this.store.pauseQuota(provider, Date.now() + delay);
   }
 
-  async stopLimitedWorker(task, observed) {
+  // Standalone, read/observation-only clients exist for legacy use without a running controller.
+  canObserve(grant) {
+    return grant ? authorized(this.store,grant) : !this.store.controller();
+  }
+
+  stopGuard(grant, id, matches) {
+    let consumed = false;
+    const issue=send => this.store.transaction(() => {
+      if (consumed || !this.canObserve(grant) || !matches(this.store.get(id))) throw Error('停止授权或原派工已失效。');
+      consumed = true;
+      return { pending: send() };
+    }).pending;
+    issue.fence={db:this.store,owner:grant,eligible:()=>!consumed&&this.canObserve(grant)&&matches(this.store.get(id))};
+    return issue;
+  }
+
+  async stopLimitedWorker(task, observed, grant = this.grant) {
+    if(this.nativeReadOnly)return;
     const { id, run } = task;
+    if(run.contract===CONTRACT&&(!boundRun(this.store,run)||!isObservation(run,observed)||!observed.providerEvidence))return false;
     if (run.kind !== 'supervised' || !run.dispatchId || observed.dispatchId !== run.dispatchId ||
         !observed.sessionId || (run.sessionId && observed.sessionId !== run.sessionId) ||
         observed.report || observed.completion || observed.quota !== true) return false;
-    const at = Date.now();
+    const at = Date.now(), requestId=randomUUID();
     const claimed = this.store.change(id, current => {
-      if (!['running', 'report_pending'].includes(current.state) || current.version !== task.runVersion ||
+      if (!this.canObserve(grant) || !['running', 'report_pending'].includes(current.state) || current.version !== task.runVersion ||
           current.runVersion !== task.runVersion || current.attempt !== task.attempt || current.launchToken !== task.launchToken ||
           current.run?.dispatchId !== run.dispatchId || current.run.sessionId !== run.sessionId || this.store.pausedBy(current) ||
           replayBlocked(current) || (current.state === 'report_pending' && !current.workerReceipt?.unconfirmed) ||
-          (current.run.quotaStop && at - current.run.quotaStop.at < 45000)) return false;
+          pendingQuota(current.run)) return false;
       const provider = providerFor(this.config.workers.find(worker => worker.id === current.workerId));
-      if (!provider) return false;
+      if (!provider||run.contract===CONTRACT&&(provider!==run.provider||!boundRun(this.store,current.run)||!isObservation(current.run,observed))) return false;
       this.pauseProvider(provider, observed.retryAfterMs, observed.retryAt);
       if (!this.quotaReassignmentAllowed(current, provider)) return false;
-      current.run.quotaStop = { at, retryAt: observed.retryAt };
+      current.run.quotaStop = { at, requestId, retryAt: observed.retryAt,
+        ...(run.contract===CONTRACT&&{providerEvidence:observed.providerEvidence}) };
       current.detail = '模型额度不足，正在确认原 Worker 停止自动续跑。';
       current.state = 'running';
-    }, 'quota_stop_requested', { dispatchId: run.dispatchId, attempt: task.attempt, retryAt: observed.retryAt });
+    }, 'quota_stop_requested', { dispatchId: run.dispatchId, attempt: task.attempt, requestId, retryAt: observed.retryAt,
+      ...(run.contract===CONTRACT&&{providerEvidence:observed.providerEvidence}) });
     if (!claimed) return false;
     // Stop outside the transaction. A lost reply leaves the original dispatch pinned for recovery.
-    const receipt = await this.executor.stop(run, { quotaSession: observed.sessionId }).catch(() => null);
-    if (receipt?.confirmed === true) return true;
+    const issue = this.stopGuard(grant,id,current => current.run?.dispatchId === run.dispatchId &&
+      current.run?.quotaStop?.requestId === requestId && current.run?.quotaStop?.at === at && current.state === 'running' && current.launchToken === task.launchToken);
+    const receipt = await this.executor.stop(run, { quotaSession: observed.sessionId, issue, requestId, ...(run.contract===CONTRACT&&{quotaEvidence:observed.providerEvidence}) }).catch(() => null);
+    if (receipt?.confirmed === true && confirmedStop(this.executor.stopReceiptProtocol?.(run),{dispatchId:run.dispatchId,sessionId:run.sessionId},receipt)) return true;
     this.store.change(id, current => {
-      if (current.run?.dispatchId !== run.dispatchId || current.run.quotaStop?.at !== at || current.state !== 'running') return false;
-      if (receipt?.changed) delete current.run.quotaStop;
+      if (!this.canObserve(grant) || current.run?.dispatchId !== run.dispatchId || current.run.quotaStop?.requestId !== requestId || current.run.quotaStop?.at !== at || current.state !== 'running') return false;
+      // Only the native pre-send chat reread can attest this invocation never entered worker-stop.
+      if (receipt?.changed && receipt?.notIssued === true) delete current.run.quotaStop;
       current.detail = receipt?.changed ? '原会话状态已变化，继续跟踪原派工。' : '模型额度不足，原 Worker 停止回执待核对，已保留原派工。';
     }, 'quota_stop_unconfirmed', { dispatchId: run.dispatchId, attempt: task.attempt });
     return false;
   }
 
-  async observeCancellation(task, observed) {
+  async observeCancellation(task, observed, grant = this.grant) {
+    if(this.nativeReadOnly)return;
     const { id, run, attempt, runVersion: version, workerId } = task;
     const { store } = this;
     const target = { taskId: id, version, attempt, workerId, dispatchId: run.dispatchId, sessionId: run.sessionId };
-    const conflicts = value => Object.entries(target).some(([key, expected]) =>
-      expected != null && value?.[key] != null && value[key] !== expected);
+    const conflicts = value => cancellationConflicts(target, value);
     const key = cancellationKey(task);
-    const matches = current => current.state === 'cancel_pending' && cancellationKey(current) === key &&
+    const matches = current => this.canObserve(grant) && current.state === 'cancel_pending' && cancellationKey(current) === key &&
       (!current.cancelTarget || current.cancelTarget === key);
+    // A current authenticated refusal or a read-only report concerning the
+    // already pinned quota-stop belongs to its original cancelled dispatch.
+    // Never overwrite it with the generic cancellation status or reissue stop.
+    if(run.contract===CONTRACT&&observed&&boundRun(store,run)&&isObservation(run,observed)&&
+        (observed.quotaReplayVeto===true||observed.quotaStopEvidenceUnconfirmed&&pendingQuota(run))){
+      const report=normalizeReport(observed.report,task);
+      store.change(id,current=>{
+        if(!matches(current)||!current.run||!boundRun(store,current.run)||conflicts(current.run)||conflicts(observed)||
+          current.run.receiverIntent.requestSHA256!==run.receiverIntent.requestSHA256||
+          current.stopRequest?.requestId!==task.stopRequest?.requestId||current.stopRequest?.phase!==task.stopRequest?.phase)return false;
+        const marked=observed.quotaReplayVeto===true&&markQuotaOutcomeUnknown(store,current);
+        if(!pendingQuota(current.run))return false;
+        const veto=rememberQuotaVeto(store,current,observed),kept=retainQuotaStopReport(store,current,report);
+        return marked||veto?undefined:kept;
+      });
+      return;
+    }
     if ((task.cancelTarget && task.cancelTarget !== key) || conflicts(run) || conflicts(observed) ||
         conflicts(observed?.completion) || !['running', 'idle', 'exited'].includes(observed?.state)) {
       const detail = '正在取消，尚未核实原 Worker 身份或状态。请核对原派工回执。';
       if (task.detail !== detail) store.change(id, current => {
-        if (current.state !== 'cancel_pending' || cancellationKey(current) !== key) return false;
+        if (!this.canObserve(grant) || current.state !== 'cancel_pending' || cancellationKey(current) !== key) return false;
         current.detail = detail;
       });
       return;
@@ -1550,58 +1727,92 @@ export class Controller {
       delete current.cancelTarget;
       current.detail = '原 Worker 已停止，任务已取消。';
     };
-    if (finished) {
-      store.change(id, current => matches(current) ? settle(current) : false,
-        'stop_confirmed', { ...target, observed: observed.state });
+    const protocol = this.executor.stopReceiptProtocol?.(run);
+    if(run.contract===CONTRACT&&(protocol!=='dispatch-v2'||!boundRun(store,run)||!isObservation(run,observed)))return;
+    const recorded = task.stopRequest?.protocol;
+    if (recorded != null && recorded !== (protocol ?? 'legacy')) return;
+    if (confirmedCancellationObservation(protocol, target, observed, Boolean(report), Boolean(finished))) {
+      store.change(id, current => {
+        if (!matches(current) || current.stopRequest?.requestId !== task.stopRequest?.requestId ||
+            current.stopRequest?.phase !== task.stopRequest?.phase) return false;
+        settle(current);
+      }, 'stop_confirmed', { ...target, observed: observed.state });
       return;
     }
-    // One owner at a time. A successor can reclaim a dead controller's intent
-    // after re-reading the run. A returned but unconfirmed stop uses backoff.
-    const requestId = randomUUID();
-    const claim = store.change(id, current => {
-      const owner = store.controller()?.owner;
-      if ((owner && owner !== this.owner) || !matches(current)) return false;
-      const previous = current.stopRequest;
-      if (previous?.retryAt > Date.now() && !(owner && previous.owner && previous.owner !== owner)) return false;
-      current.cancelTarget = key;
-      current.stopAttempted = true;
-      current.stopRequest = { requestId, owner, count: (previous?.count ?? 0) + 1, retryAt: Date.now() + 45000 };
-    }, 'stop_requested', { ...target, requestId });
-    if (!claim) return;
+    if (protocol != null && protocol !== 'dispatch-v1' && protocol !== 'dispatch-v2') return;
+    const requestId = ledger.admitCancellation(store, task, {
+      target, observed, protocol: protocol ?? 'legacy', owner: this.owner, matches,
+    });
+    if (!requestId) return;
+    const admitted = current => matches(current) && current.cancelTarget === key && current.stopAttempted === true &&
+      current.stopRequest?.requestId === requestId && current.stopRequest.phase === 'admitted' &&
+      !current.stopRequest.frozen && current.stopRequest.targetKey === key &&
+      current.stopRequest.protocol === (protocol ?? 'legacy');
+    const issue = this.stopGuard(grant, id, admitted);
     let receipt;
-    try { receipt = await this.executor.stop(run); }
+    try { receipt = await this.executor.stop(run, { issue, requestId }); }
     catch (error) { receipt = { detail: fact(error) }; }
-    const confirmed = receipt === true || (receipt?.confirmed === true && !conflicts(receipt));
+    const confirmed = protocol!=='dispatch-v2'&&confirmedStop(protocol, target, receipt);
     store.change(id, current => {
-      if (!matches(current) || current.stopRequest?.requestId !== requestId) return false;
+      if (!admitted(current)) return false;
       if (confirmed) return settle(current);
       const request = current.stopRequest;
       delete request.owner;
+      request.frozen=true; // retryAt, if present, is legacy diagnostics; never authorizes another stop.
       request.retryAt = Date.now() + Math.min(60000, 5000 * 2 ** (request.count - 1));
       current.detail = receipt?.detail || '正在等待原 Worker 停止确认。';
     }, confirmed ? 'stop_confirmed' : 'stop_unconfirmed', { ...target, requestId });
   }
 
-  async observe(task) {
+  async observe(task,grant=this.grant) {
+    if(this.nativeReadOnly)return;
     const { store, executor } = this;
-    if (!task.run) return;
-    let observed;
-    try { observed = await executor.inspect(task.run); }
+    if (!task.run || !this.canObserve(grant)) return;
+    let observed, observedRun=task.run;
+    if(task.run.contract===CONTRACT&&(!boundRun(store,task.run)||executor.contract!==CONTRACT))return;
+    try { observed = await executor.inspect(observedRun,{store,grant,requestId:task.stopRequest?.phase==='admitted'?task.stopRequest.requestId:undefined}); }
     catch (error) { observed = { state: 'unknown', detail: fact(error) }; }
-    if (task.state === 'cancel_pending') return this.observeCancellation(task, observed);
+    if (!this.canObserve(grant)) return;
+    if(task.run.contract===CONTRACT&&!isObservation(task.run,observed))return;
+    if (task.state === 'cancel_pending') return this.observeCancellation(task, observed,grant);
     if (!observed) return;
     if (observed.quotaStop && !observed.report && quotaDecision(task, observed, null).quota) {
-      if (!await this.stopLimitedWorker(task, observed)) return;
-      // A report or refusal may have arrived while worker-stop was in flight.
+      const confirmed = await this.stopLimitedWorker(task, observed,grant);
+      if(!this.canObserve(grant))return;
+      // Even an unacknowledged stop is read-only here: an original report may have arrived while worker-stop was in flight.
       // Re-read the same dispatch. An uncertain read leaves the stop intent durable.
       const pinned = store.get(task.id)?.run;
       if (!pinned?.quotaStop || pinned.dispatchId !== task.run.dispatchId || pinned.sessionId !== task.run.sessionId) return;
-      const latest = await executor.inspect(pinned).catch(() => null);
-      if (!latest || !['idle', 'exited'].includes(latest.state) ||
+      const latest = await executor.inspect(pinned,{store,grant,requestId:pinned.quotaStop.requestId}).catch(() => null);
+      if(pinned.contract===CONTRACT&&(!isObservation(pinned,latest)||!boundRun(store,pinned)))return;
+      if (!this.canObserve(grant)||!latest || (!['idle','exited'].includes(latest.state)&&!latest.quotaStopEvidenceUnconfirmed) ||
           (latest.dispatchId && latest.dispatchId !== pinned.dispatchId) ||
           (latest.sessionId && latest.sessionId !== observed.sessionId)) return;
-      observed = latest.quotaStop && latest.quota && latest.dispatchId === pinned.dispatchId &&
+      // Never synthesize the native receiver's proof from a quota flag.
+      observedRun=pinned;
+      observed = confirmed && this.executor.stopReceiptProtocol?.(pinned)==null &&
+        latest.quotaStop && latest.quota && latest.dispatchId === pinned.dispatchId &&
         latest.sessionId === observed.sessionId ? { ...latest, state: 'exited', quotaStopped: true } : latest;
+    }
+    if(observed.quotaStopEvidenceUnconfirmed||observed.quotaOutcomeUnconfirmed){
+      const retained=normalizeReport(observed.report,task);
+      store.change(task.id,current=>{
+        if(!this.canObserve(grant)||!['running','report_pending'].includes(current.state)||
+          !current.run||current.run.dispatchId!==task.run.dispatchId||
+          current.run.sessionId!==task.run.sessionId||current.runVersion!==task.runVersion||
+          current.attempt!==task.attempt||current.launchToken!==task.launchToken||current.workerId!==task.workerId||
+          current.worktreeId!==task.worktreeId||current.worktreePath!==task.worktreePath||current.run.operationId!==task.run.operationId||
+          cancellationConflicts({dispatchId:task.run.dispatchId,sessionId:task.run.sessionId},observed))return false;
+        let marked=false;
+        if(!pendingQuota(current.run)){
+          if(!observed.quotaOutcomeUnconfirmed||!['dispatch-v1','dispatch-v2'].includes(this.executor.stopReceiptProtocol?.(current.run))||
+            observed.dispatchId!==current.run.dispatchId)return false;
+          marked=markQuotaOutcomeUnknown(store,current);
+        }
+        const veto=rememberQuotaVeto(store,current,observed),kept=retainQuotaStopReport(store,current,retained);
+        return marked||veto?undefined:kept;
+      });
+      return;
     }
     if (observed?.quotaStopped && (observed.dispatchId !== task.run.dispatchId ||
         (observed.sessionId && task.run.sessionId && observed.sessionId !== task.run.sessionId))) return;
@@ -1609,13 +1820,13 @@ export class Controller {
     if (!stopped) {
       if (observed.sessionId && !task.run.sessionId) {
         store.change(task.id, (current) => {
-          if (current.state === 'cancel_pending' || !current.run || current.attempt !== task.attempt) return false;
+          if (!this.canObserve(grant) || current.state === 'cancel_pending' || !current.run || current.attempt !== task.attempt) return false;
           current.run.sessionId = observed.sessionId;
         }, 'session_identified', { sessionId: observed.sessionId });
       }
       if (observed.detail && observed.detail !== task.detail) {
         store.change(task.id, current => {
-          if (current.state !== task.state || current.attempt !== task.attempt) return false;
+          if (!this.canObserve(grant) || current.state !== task.state || current.attempt !== task.attempt) return false;
           current.detail = observed.detail;
         });
       }
@@ -1627,12 +1838,68 @@ export class Controller {
     const rejected = observed.providerRejected === true && !report && !observed.completion;
     let healingCheck;
     await store.commitChange(task.id, (current) => {
-      if (current.state === 'cancel_pending' || !current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
+      if (!this.canObserve(grant) || current.state === 'cancel_pending' || !current.run || !activeStates.includes(current.state) || current.attempt !== task.attempt ||
           current.runVersion !== task.runVersion || current.run.dispatchId !== task.run.dispatchId) return false;
       if (observed.completion?.dispatchId && task.run.dispatchId && observed.completion.dispatchId !== task.run.dispatchId) {
         current.detail = '完成回执属于其他派工，等待原回执。';
         return;
       }
+      // Decide against the *committed* stop intent, never the snapshot passed
+      // to the async adapter. Another observer may have admitted stop while this
+      // observation was in flight. All final native settlement paths share this gate.
+      if((current.run.contract===CONTRACT||task.run.contract===CONTRACT)&&
+          (!boundRun(store,current.run)||current.run.contract!==CONTRACT||!isObservation(observedRun,observed)||
+            current.run.receiverIntent.requestSHA256!==observedRun.receiverIntent?.requestSHA256))return false;
+      // Direct legacy chat has no dispatch stop protocol. Its explicit veto
+      // still belongs to this exact session and must survive a later quota
+      // hint or a restart. An idle projection is not terminal evidence.
+      if(current.run.kind==='chat'&&current.run.contract==null&&
+          (observed.quotaReplayVeto===true||current.run.quotaOutcomeUnknown?.replayVeto)){
+        if(!current.run.sessionId||current.run.sessionId!==observed.sessionId||
+           current.run.sessionId!==task.run.sessionId||current.run.runtimeId!==task.run.runtimeId||
+           current.run.operationId!==task.run.operationId||current.workerId!==task.workerId||
+           current.launchToken!==task.launchToken||current.worktreeId!==task.worktreeId||
+           current.worktreePath!==task.worktreePath)return false;
+        const marked=markQuotaOutcomeUnknown(store,current);
+        const veto=rememberQuotaVeto(store,current,observed),kept=retainQuotaStopReport(store,current,report);
+        return marked||veto?undefined:kept;
+      }
+      if(['dispatch-v1','dispatch-v2'].includes(this.executor.stopReceiptProtocol?.(current.run))&&
+          (pendingQuota(current.run)||observed.quota===true||report?.quota===true||observed.quotaUnconfirmed===true)){
+        if(current.run.sessionId!==task.run.sessionId||current.launchToken!==task.launchToken||
+           current.workerId!==task.workerId||current.worktreeId!==task.worktreeId||current.worktreePath!==task.worktreePath||
+           current.run.operationId!==task.run.operationId)return false;
+        const target={taskId:current.id,version:current.runVersion,attempt:current.attempt,workerId:current.workerId,
+          dispatchId:current.run.dispatchId,sessionId:current.run.sessionId};
+        if(cancellationConflicts(target,observed)||cancellationConflicts(target,observed.completion))return false;
+        const seen=pendingQuota(observedRun),intended=pendingQuota(current.run);
+        const end=confirmedCancellationObservation(this.executor.stopReceiptProtocol?.(current.run),target,observed,Boolean(report),false);
+        const veto=rememberQuotaVeto(store,current,observed);
+        // Check the committed marker, not only the snapshot used by inspect.
+        // A newer observer may have persisted a refusal while our read was in flight.
+        // Likewise a previously authenticated original report contradicts any
+        // later claim of quota with no work, even if the receiver omits the report.
+        if(current.run.contract===CONTRACT&&(intended?.replayVeto||
+            (intended?.lastReportKey&&observed.quota===true))){
+          const blocked=rememberQuotaVeto(store,current,{quotaReplayVeto:true});
+          const kept=retainQuotaStopReport(store,current,report);return veto||blocked?undefined:kept;
+        }
+        if(current.run.contract===CONTRACT&&current.run.quotaStop&&observed.quota===true&&
+           (!observed.providerEvidence||!current.run.quotaStop.providerEvidence||
+             digest(current.run.quotaStop.providerEvidence)!==digest(observed.providerEvidence))){
+          rememberQuotaVeto(store,current,{quotaReplayVeto:true});retainQuotaStopReport(store,current,report);return;
+        }
+        const notStarted=!current.run.quotaStop&&!observed.quotaReplayVeto&&!intended?.replayVeto&&!replayBlocked(current)&&observed.quotaProof==='not_started'&&observed.quota===true&&
+          observed.dispatchId===target.dispatchId&&Boolean(target.sessionId)&&observed.sessionId===target.sessionId;
+        if(!intended){
+          if(!notStarted&&!(end&&observed.quotaProof==='ended_report'&&report?.quota===true)){
+            markQuotaOutcomeUnknown(store,current);rememberQuotaVeto(store,current,observed);retainQuotaStopReport(store,current,report);return;
+          }
+        }else if(!seen||seen.at!==intended.at||seen.requestId!==intended.requestId||(!end&&!notStarted)){
+          const retained=retainQuotaStopReport(store,current,report);return veto?undefined:retained;
+        }
+      }
+      const reportDedupe=quotaStopReportKey(current,report);
       const decision = quotaDecision(current, observed, report);
       const { signaled, conflict, quota, invalidReport, bareFailure } = decision;
       if (current.run.quotaStop && !observed.quotaStopped && !report && !rejected &&
@@ -1663,6 +1930,7 @@ export class Controller {
           version: task.runVersion, attempt: task.attempt, receivedAt };
         if (!current.workerReceipt.unconfirmed || (!sameReceipt && !rejected)) delete current.workerReceipt.providerRejected;
         else if (rejected) current.workerReceipt.providerRejected = true;
+        if(task.run.contract===CONTRACT&&rejected&&typeof observed.detail==='string')current.workerReceipt.refusal=observed.detail.slice(0,16384);
         if (!sameReceipt) store.event(task.id, 'worker_completion_received', current.workerReceipt);
         if (Date.now() - Date.parse(receivedAt) < completionReportGraceMs) {
           current.state = 'report_pending';
@@ -1689,11 +1957,14 @@ export class Controller {
         }
         return;
       }
+      if(current.run.contract===CONTRACT&&quota&&observed.providerEvidence)
+        store.event(current.id,'provider_usage_v2',{dispatchKey:current.run.receiverIntent.dispatchKey,...observed.providerEvidence},
+          'provider-usage-v2:'+current.run.receiverIntent.dispatchKey);
       current.run = null;
       current.stopAttempted = false;
       const settlement = conflict ? 'unconfirmed' : quota ? 'quota' : report?.outcome ?? 'unconfirmed';
       store.settleDispatch(current, settlement, observed.usage);
-      recordReport(store, current, report, task.run.dispatchId, { quota, conflict });
+      recordReport(store, current, report, task.run.dispatchId, { quota, conflict, dedupe:reportDedupe });
       if (!quota && !invalidReport && !rejected && current.version === task.runVersion && (bareFailure || conflict)) {
         holdQuota(store, current, decision);
         return;
@@ -1704,7 +1975,7 @@ export class Controller {
           Object.hasOwn(this.config.selfHeal.testCriteria ?? {}, check.criterionId) &&
           Object.hasOwn(this.config.selfHeal.profiles ?? {},this.config.selfHeal.testCriteria[check.criterionId]));
       }
-      if (healingCheck) {
+      if (healingCheck && this.canObserve(grant)) {
         Object.assign(current,{state:'needs_input',healing:true,detail:'已保存失败现场，正在隔离复现。'});
         return;
       }
@@ -1749,18 +2020,34 @@ export class Controller {
     }
   }
 
-  async recoverLateReport(task) {
+  async recoverLateReport(task,grant=this.grant) {
+    if(this.nativeReadOnly)return;
     const { run, until } = task.lateReport;
     const expired = Date.now() >= until;
-    const observed = expired ? null : await this.executor.inspect(run).catch(() => null);
+    const observed = expired ? null : await this.executor.inspect(run,{store:this.store,grant}).catch(() => null);
+    if(run.contract===CONTRACT&&(!boundRun(this.store,run)||(!expired&&!isObservation(run,observed))))return;
     const report = normalizeReport(observed?.report, task);
     const verification = checkReportCommit(report, task, this.config);
     if (verification) await verification;
     this.store.change(task.id, (current) => {
-      if (!sameVersion(current, run.version, 'needs_input') || current.attempt !== run.attempt ||
+      if (!this.canObserve(grant) || !sameVersion(current, run.version, 'needs_input') || current.attempt !== run.attempt ||
           current.lateReport?.run.dispatchId !== run.dispatchId || current.lateReport.run.sessionId !== run.sessionId ||
           current.launchToken !== task.launchToken || current.workerId !== task.workerId ||
           current.worktreeId !== task.worktreeId || current.worktreePath !== task.worktreePath) return false;
+      const persistedRun=current.lateReport.run;
+      if(pendingQuota(persistedRun)&&['dispatch-v1','dispatch-v2'].includes(this.executor.stopReceiptProtocol?.(persistedRun))){
+        const target={taskId:current.id,version:persistedRun.version,attempt:persistedRun.attempt,
+          workerId:current.workerId,dispatchId:persistedRun.dispatchId,sessionId:persistedRun.sessionId};
+        if(!observed||!confirmedCancellationObservation(this.executor.stopReceiptProtocol?.(persistedRun),target,observed,Boolean(report),false)){
+          // Legacy snapshots can have parked an unknown stop in lateReport.
+          // Restore the original pinned run, not a new dispatch, even on expiry.
+          current.run=persistedRun;current.state='running';delete current.lateReport;
+          if(observed&&!cancellationConflicts(target,observed))rememberQuotaVeto(this.store,current,observed);
+          retainQuotaStopReport(this.store,current,observed&&!cancellationConflicts(target,observed)?report:null);
+          return;
+        }
+      }
+      const reportDedupe=quotaStopReportKey(current,report,persistedRun);
       if (expired) { delete current.lateReport; return; }
       current.lateReport.checkAfter = Date.now() + lateReportRetryMs;
       if (!observed || !['idle', 'exited'].includes(observed.state) ||
@@ -1781,7 +2068,7 @@ export class Controller {
         delete current.lateReport;
         const conflict = decision.conflict || decision.signaled;
         this.store.settleDispatch(current, conflict ? 'unconfirmed' : report.outcome, observed.usage);
-        recordReport(this.store, current, report, run.dispatchId, { late: true, conflict });
+        recordReport(this.store, current, report, run.dispatchId, { late: true, conflict, dedupe:reportDedupe });
         if (conflict) return holdQuota(this.store, current, decision);
         current.state = 'queued';
         current.retryPhase = null;
