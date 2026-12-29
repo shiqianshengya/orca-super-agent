@@ -1,0 +1,21 @@
+# Windows CI source-build proposal (draft only)
+
+This repository is an independent extension repository, not a published fork of the upstream native desktop product. This draft concerns source verification and the extension's existing Windows trial package only. It does not establish an independently signed or accepted modified native product.
+
+No GitHub Actions run or trusted signing integration is claimed. The companion YAML is a disabled manual-only review document stored outside the active GitHub workflows directory. No build is run by opening this documentation PR. Activating it requires separate project approval, an exact reviewed complete source revision, implemented build gates, actual test evidence and approval of locked dependencies and runner access.
+
+## Actual source entry points
+
+- The mobile package declares a lockfile (`mobile/package-lock.json`), Node >=22.13.0, and test script `npm test`. Any actual workflow must fix reviewed Node versions, use locked dependencies and verify what test code does before execution. The complete project original test inventory, added regressions, generated-source parity, known failures and platform skips are separate required gates; do not replace them with a short mobile-only test.
+- `distribution/build-trial-bundle.ps1` generates a trial bundle from the selected source and pinned vendor files. Its input inventory is `distribution/packages.json`; vendor filenames, exact release versions, SHA-256 digests, release/source references and lawful redistribution must all be checked. Use only approved exact assets, never arbitrary local prebuilt files. The package script's `-VerifyPath -CompareSource -ExpectedSHA256` options verify the source and archive identity.
+- `distribution/build-trial-exe.ps1 -Bundle <verified zip>` builds this project's own trial launcher from source using the Windows framework compiler. The launcher is not a modified upstream installer. Any third-party executables contained in a bundle remain separately attributed and must not be signed as this project's own executable.
+- The actual verified native derivative build, if pursued, requires its own visible upstream fork, reviewed integrated public source, independent product name/version and update channel, dependency license notices and CI build provenance. It is outside this proposed workflow.
+
+## Required implementation before enabling
+
+1. Use a trusted, reviewed GitHub-hosted Windows Actions workflow, immutable source ref and reviewed fixed Action/toolchain revisions. Require exact source checkout, public source/license manifest and approved review. Permit only read-only GitHub access at this stage; no signing or publishing token and no automatic PR execution.
+2. Implement and review the explicit gate/build scripts named in the draft. They must reject missing approval, incomplete source, changed input digests, unreviewed tool acquisition, test inventory gaps, any unresolved required failure, unsafe unknown operation state and ineligible third-party components. Test logs and actual source-to-binary evidence must remain available for review. Missing gates must fail; do not replace them with unconditional success.
+3. Install reviewed locked dependencies only on the approved CI runner. Run complete original and added regression inventories, retain raw counts and explicit skips/failures/cancellations, then build the actual selected unsigned trial package and verify exact source, version, artifact SHA-256 and inventory. Restrict artifact upload to approved, redacted unsigned outputs; no live user databases, secret credentials or private task logs.
+4. Actual build-system evidence is a real successful run on the approved source with verified outputs and build provenance. A YAML file, disabled job, test fixture pass or Git commit signature does not prove a working signing build. Actual provider/device/runtime acceptance, manual signing approval and final release approval remain distinct.
+
+Read [SignPath Foundation terms](https://signpath.org/terms) and [GitHub trusted build documentation](https://docs.signpath.io/trusted-build-systems/github) for the separate signing program. This draft asserts no relationship with or acceptance by SignPath.
