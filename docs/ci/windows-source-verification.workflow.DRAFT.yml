@@ -1,0 +1,78 @@
+# REVIEW DRAFT ONLY; stored outside .github/workflows and deliberately disabled.
+name: Reviewed Windows extension source build
+on:
+  workflow_dispatch:
+    inputs:
+      approved_commit:
+        description: Exact reviewed source commit (must equal this workflow ref)
+        required: true
+        type: string
+      trial_version:
+        description: Approved trial package version
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-unsigned:
+    if: ${{ false }}
+    runs-on: windows-2022
+    environment: reviewed-source-verification
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fail closed before entry if approved implementation is absent
+        shell: pwsh
+        env:
+          EXPECTED: ${{ inputs.approved_commit }}
+          TRIAL_VERSION: ${{ inputs.trial_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED -notmatch '^[a-f0-9]{40}$' -or $env:EXPECTED -cne $env:GITHUB_SHA -or (git rev-parse HEAD) -cne $env:EXPECTED) { throw 'Unreviewed source' }
+          if ($env:TRIAL_VERSION -notmatch '^trial[.-][a-zA-Z0-9.-]+$') { throw 'Invalid trial version' }
+          foreach ($path in @('ci/verify-reviewed-source.ps1','ci/run-required-regressions.ps1','ci/build-verified-unsigned.ps1','mobile/package-lock.json','distribution/packages.json')) {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing reviewed implementation: $path" }
+          }
+          & ./ci/verify-reviewed-source.ps1 -Commit $env:EXPECTED
+          if ($LASTEXITCODE -ne 0) { throw 'Source admission failed' }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.13.1'
+          package-manager-cache: false
+      - name: Locked dependency stage and reviewed complete regression
+        shell: pwsh
+        env:
+          EXPECTED: ${{ inputs.approved_commit }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((node --version) -cne 'v22.13.1') { throw 'Node version mismatch' }
+          Push-Location mobile
+          try {
+            npm.cmd ci --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw 'Locked dependency installation failed' }
+          } finally { Pop-Location }
+          # Required script is not yet implemented; it must arrange and verify approved exact
+          # toolchains and the complete test inventory, not substitute the mobile-only suite.
+          & ./ci/run-required-regressions.ps1 -Commit $env:EXPECTED
+          if ($LASTEXITCODE -ne 0) { throw 'Required regression failed' }
+      - name: Build and verify own unsigned trial package
+        shell: pwsh
+        env:
+          EXPECTED: ${{ inputs.approved_commit }}
+          TRIAL_VERSION: ${{ inputs.trial_version }}
+        run: |
+          $ErrorActionPreference='Stop'
+          # The reviewed implementation must call the existing source build and archive verification
+          # commands, check vendor bytes and metadata, and stage only approved outputs.
+          & ./ci/build-verified-unsigned.ps1 -Commit $env:EXPECTED -Version $env:TRIAL_VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned build or verification failed' }
+          if ((git rev-parse HEAD) -cne $env:EXPECTED -or (git diff --name-only HEAD)) { throw 'Source drift' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-extension-review-only
+          path: stage/verified-unsigned
+          if-no-files-found: error
+# No signing, publishing or release job.
