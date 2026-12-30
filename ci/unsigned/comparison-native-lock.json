@@ -1,0 +1,159 @@
+{
+  "scope": "exact local comparison component hashes, not claimed full original VS/SDK equivalence",
+  "ide": "17.14.45",
+  "toolset": "14.44.35207",
+  "sdk": "10.0.26100.0",
+  "ucrt": "10.0.26100.0",
+  "files": [
+    {
+      "version": "19.44.35230.0",
+      "sha256": "e87e78b3ef6580b75aebda843f8a22e874612d9f766344046551399f898eb226",
+      "key": "VC/bin/cl.exe",
+      "bytes": 677736
+    },
+    {
+      "version": "14.44.35230.0",
+      "sha256": "49a5df25c3182a22684375b1d62a025016deffccea247894fe5ca2c85610c6a6",
+      "key": "VC/bin/link.exe",
+      "bytes": 3252616
+    },
+    {
+      "version": "19.44.35230.0",
+      "sha256": "a9348b973d399e7e042a79be7e22dc054e008381a2ef3d9f394300e41aa47470",
+      "key": "VC/bin/c1xx.dll",
+      "bytes": 12330336
+    },
+    {
+      "version": "19.44.35230.0",
+      "sha256": "e2fdfd6505cd6e9b670922733a914fbf22cae5d226943290548f24eaf699267a",
+      "key": "VC/bin/c2.dll",
+      "bytes": 10456376
+    },
+    {
+      "version": "19.44.35230.0",
+      "sha256": "3b82d58d21354fdb611efdd5ab82ec0484acfa5f3de37ca6bea42c630ff2c24a",
+      "key": "VC/bin/c1.dll",
+      "bytes": 3429728
+    },
+    {
+      "version": "14.44.35230.0",
+      "sha256": "69317eda3d44fd723b959c87d5a3b0617e3b7be70b02ff3f51ec45288ec559d2",
+      "key": "VC/bin/lib.exe",
+      "bytes": 23424
+    },
+    {
+      "version": "17.14.60.43110",
+      "sha256": "9fb50c5bfd8ea1de1c66151b25e60b7d4f4f56873618da98abb54090fb21aa75",
+      "key": "MSBuild/x86",
+      "bytes": 436528
+    },
+    {
+      "version": "17.14.60.43110",
+      "sha256": "7da5f86d7dfa627c4071edc9563fda7ace7ec0aaadd8b2aaccb92d2a823535c0",
+      "key": "MSBuild/x64",
+      "bytes": 435504
+    },
+    {
+      "version": "10.0.26100.9457 (WinBuild.160101.0800)",
+      "sha256": "9e2ee68da28b3318f50a9f1008d64567a9b402bda384a007a9b71a3f16bd011b",
+      "key": "SDK/rc.exe",
+      "bytes": 55736
+    },
+    {
+      "version": "10.0.26100.9457 (WinBuild.160101.0800)",
+      "sha256": "fa74dd31612c78de40169599640fb955ef9ccb9f2dfabf80f100022ff1b8bc22",
+      "key": "SDK/mt.exe",
+      "bytes": 1976744
+    },
+    {
+      "version": "4.8.9221.0 built by: NET481REL1LAST_25H2",
+      "sha256": "46809206887326d2d24db1eff1f3064de972c3451abe766b49111450a5e08e00",
+      "key": "NET/csc.exe",
+      "bytes": 2569832
+    },
+    {
+      "version": null,
+      "sha256": "842f5ce7ad8cf5aab7491b791e7968d2be510ae93f4019d3311797289399d221",
+      "key": "SDK/lib/kernel32.lib",
+      "bytes": 311908
+    },
+    {
+      "version": null,
+      "sha256": "e86009160c44b11e57565e2eefa78d1e878dc12e50f760ef25bbea143b74a773",
+      "key": "SDK/lib/user32.lib",
+      "bytes": 170460
+    },
+    {
+      "version": null,
+      "sha256": "f7b6d1e4a2f2a16c6a78ed821c8aa7f0b488112bb4da778285086e4588ca197a",
+      "key": "SDK/lib/ole32.lib",
+      "bytes": 118864
+    },
+    {
+      "version": null,
+      "sha256": "043f509f20d5dc6269ddd81e8741b4ff075e2fc7983f5477b6cc618577b1cd8d",
+      "key": "SDK/lib/d3d11.lib",
+      "bytes": 3834
+    },
+    {
+      "version": null,
+      "sha256": "181cf09753c8db1ec62aaacc91574f1c6b54ae13526d1e77e83fd051c756af7f",
+      "key": "SDK/lib/dxgi.lib",
+      "bytes": 5522
+    },
+    {
+      "version": null,
+      "sha256": "a368aa4cf7d0463a1f27ca3d2d0133cde5edf4a2607ac954d80f6dc794f1788f",
+      "key": "SDK/lib/windowsapp.lib",
+      "bytes": 1490672
+    },
+    {
+      "version": null,
+      "sha256": "c6a7ee4c2f67832d9d73700ff778cddd818c57f5b5355195e0dea00b79d2fe8e",
+      "key": "SDK/lib/shell32.lib",
+      "bytes": 272252
+    },
+    {
+      "version": null,
+      "sha256": "7ef4eac926bf597d2f243f16cdfed7e0db22cb3ca34a1d7e088a84c994a03d66",
+      "key": "SDK/ucrt/ucrt.lib",
+      "bytes": 285588
+    },
+    {
+      "version": null,
+      "sha256": "c3a20426b5142bfd0848468a3b95c47440759f0391ef2764e5020672811803cb",
+      "key": "SDK/ucrt/libucrt.lib",
+      "bytes": 43370172
+    },
+    {
+      "version": null,
+      "sha256": "8fe40dd342b90b35d62b8f5d55b4e92df7785c122976618365cfe3b014cc857a",
+      "key": "VC/lib/libcmt.lib",
+      "bytes": 6534094
+    },
+    {
+      "version": null,
+      "sha256": "59d3ab1065f0a14bd9b27debef4008a91eafbc7411290013f61091bf12dfca0f",
+      "key": "VC/lib/msvcprt.lib",
+      "bytes": 4050616
+    },
+    {
+      "version": null,
+      "sha256": "da86944db1497552c378e6252a7177fbefbdaeba4e69a6457de4db7fb2d235de",
+      "key": "VC/lib/libcpmt.lib",
+      "bytes": 21684758
+    },
+    {
+      "version": null,
+      "sha256": "1acbd98b43a4be8373e25c65dcae4412f36f6111d6b64e47e4a2a97a1d16b27b",
+      "key": "VC/lib/vcruntime.lib",
+      "bytes": 285940
+    },
+    {
+      "version": null,
+      "sha256": "e4f8daf356d63592ff6d6f7ad90c8c9da4c1230273ad113a9a2b56afd6bfcb04",
+      "key": "VC/lib/libvcruntime.lib",
+      "bytes": 2087406
+    }
+  ]
+}

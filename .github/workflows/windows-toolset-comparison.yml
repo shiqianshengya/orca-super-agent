@@ -1,0 +1,78 @@
+name: Windows unsigned installer comparison (VS 17.14.46, not reference)
+on:
+  push:
+    branches: [ci-proof/windows-comparison-711b4d0]
+permissions:
+  contents: read
+concurrency:
+  group: comparison-orca-711b4d0
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'shiqianshengya/orca-super-agent' && github.ref == 'refs/heads/ci-proof/windows-comparison-711b4d0'
+    runs-on: windows-2022
+    timeout-minutes: 330
+    env:
+      CI: 'true'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_REQUIRE_ORCAD_TEMPLATE: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      NODE_OPTIONS: --max-old-space-size=4096
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Configure ephemeral checkout
+        run: |
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git config --global core.longpaths true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path "$env:GITHUB_WORKSPACE/evidence","$env:GITHUB_WORKSPACE/isolated-work" | Out-Null
+          @{ run=$env:GITHUB_RUN_ID;attempt=$env:GITHUB_RUN_ATTEMPT;workflowCommit=$env:GITHUB_SHA;image=$env:ImageVersion;source='711b4d016571859f3cd2be917de1c17c7b63e60b';policy='comparison 17.14.46 does not prove reference 17.14.47; no signing, no release, no repository writes' } | ConvertTo-Json | Set-Content evidence/run.json
+      - name: Checkout proposed build policy (no credentials persisted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: policy
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            ci/unsigned
+      - name: Checkout product source, NOT branch head or upstream baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: shiqianshengya/orca-super-agent
+          ref: 711b4d016571859f3cd2be917de1c17c7b63e60b
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set exact Python version
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Set tools from pinned artifacts; reject compiler drift
+        run: ./policy/ci/unsigned/tools.ps1 -Work "$env:GITHUB_WORKSPACE/isolated-work" -Evidence "$env:GITHUB_WORKSPACE/evidence"
+      - name: Verify source identities and declared inputs
+        run: |
+          & $env:PROOF_NODE ./policy/ci/unsigned/verify-inputs.cjs source | Tee-Object evidence/inputs.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Source to unsigned NSIS installer; full embedded payload verified
+        run: ./policy/ci/unsigned/build.ps1 -Source "$env:GITHUB_WORKSPACE/source" -Work "$env:GITHUB_WORKSPACE/isolated-work" -Evidence "$env:GITHUB_WORKSPACE/evidence"
+      - name: Keep failure or success evidence (no application data, secrets or home directories)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: provenance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Unsigned test artifact, NOT a release or signing request
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: comparison-unsigned-win-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: source/native/dist/Orca-Super-Agent-1.4.291-Windows-x64-unsigned.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
