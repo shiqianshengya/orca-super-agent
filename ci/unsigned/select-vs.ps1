@@ -17,6 +17,11 @@ if($env:VCToolsVersion -cne '14.44.35207' -or $env:WindowsSDKVersion.TrimEnd('\'
 $lock=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'comparison-native-lock.json') -Raw|ConvertFrom-Json
 if($lock.files.Count -ne 25){throw 'incomplete comparison lock'}
 $toolset=Join-Path $vs.installationPath 'VC/Tools/MSVC/14.44.35207';$sdk=$env:WindowsSdkDir
+$cloud=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'cloud-csc-lock.json') -Raw|ConvertFrom-Json
+if($cloud.key -cne 'NET/csc.exe' -or $cloud.expectedVS -cne $vs.installationVersion -or @($lock.files|Where-Object {$_.key -ceq $cloud.key}).Count -ne 1){throw 'invalid independent hosted C# reference'}
+function Test-HostedCscIdentity([string]$Version,[string]$Sha,[long]$Bytes,[string]$Signature,[string]$Signer,[object]$Reference) {
+ return ($Version -ceq $Reference.version -and $Sha -ceq $Reference.sha256 -and $Bytes -eq $Reference.bytes -and $Signature -ceq $Reference.requiredAuthenticodeStatus -and $Signer -ceq $Reference.requiredSimpleSignerName)
+}
 $observed=@()
 foreach($entry in $lock.files){
  $parts=$entry.key.Split('/');$name=$parts[-1]
@@ -26,11 +31,19 @@ foreach($entry in $lock.files){
  elseif($parts[0] -eq 'NET'){$root=Join-Path $env:windir 'Microsoft.NET/Framework64/v4.0.30319'}else{throw 'unexpected lock entry'}
  $file=Get-Item -LiteralPath (Join-Path $root $name)
  $h=(Get-FileHash $file.FullName).Hash.ToLowerInvariant()
- $same=$h -ceq $entry.sha256 -and $entry.bytes -eq $file.Length
- $observed+=@{key=$entry.key;expectedVersion=$entry.version;actualVersion=$file.VersionInfo.FileVersion;expectedSha=$entry.sha256;actualSha=$h;exact=$same}
+ $localSame=$h -ceq $entry.sha256 -and $entry.bytes -eq $file.Length
+ if($entry.key -ceq 'NET/csc.exe'){
+  $sig=Get-AuthenticodeSignature -LiteralPath $file.FullName
+  $signer=if($sig.SignerCertificate){$sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false)}else{''}
+  $status=$sig.Status.ToString()
+  $same=Test-HostedCscIdentity -Version $file.VersionInfo.FileVersion -Sha $h -Bytes $file.Length -Signature $status -Signer $signer -Reference $cloud
+  $observed+=@{key=$entry.key;policy='independent hosted .NET security-servicing lock';expectedVersion=$cloud.version;actualVersion=$file.VersionInfo.FileVersion;expectedSha=$cloud.sha256;actualSha=$h;expectedBytes=$cloud.bytes;actualBytes=$file.Length;signatureStatus=$status;signaturePublisher=$signer;localBaselineVersion=$entry.version;localBaselineSha=$entry.sha256;localExact=$localSame;exact=$same}
+ }else{
+  $observed+=@{key=$entry.key;policy='unchanged exact local comparator component';expectedVersion=$entry.version;actualVersion=$file.VersionInfo.FileVersion;expectedSha=$entry.sha256;actualSha=$h;expectedBytes=$entry.bytes;actualBytes=$file.Length;localExact=$localSame;exact=$localSame}
+ }
 }
-$record=[ordered]@{scope='Alternative toolchain comparison. No original 17.14.47 reproducibility claim.';VS='17.14.46';VSBuild=$vs.installationVersion;toolset=$env:VCToolsVersion;sdk=$env:WindowsSDKVersion;ucrt=$env:UCRTVersion;observations=$observed}
+$record=[ordered]@{scope='Independent hosted VS17.14.46 comparison, including Microsoft Server2022 .NET KB5137284 csc identity; local comparison lock remains unchanged. No original 17.14.47 reproducibility claim.';VS='17.14.46';VSBuild=$vs.installationVersion;toolset=$env:VCToolsVersion;sdk=$env:WindowsSDKVersion;ucrt=$env:UCRTVersion;observations=$observed}
 $record|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'evidence/comparison-toolset.json') -Encoding utf8NoBOM
-if(@($observed|Where-Object {!$_.exact}).Count){throw '25-file exact local component comparator rejected: see recorded differences, no silent substitutions'}
+if(@($observed|Where-Object {!$_.exact}).Count){throw '24 unchanged component locks plus exact independent hosted C# identity rejected: see recorded differences, no fallback'}
 $env:ORCA_COMPARISON_VCVARS=$wrap
 return $vs
