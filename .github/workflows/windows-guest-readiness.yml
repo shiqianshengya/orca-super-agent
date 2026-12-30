@@ -1,0 +1,69 @@
+name: Disposable Windows desktop readiness (no product)
+on:
+  push:
+    branches:
+      - ci-review/windows-guest-readiness-20261230
+permissions: {}
+concurrency:
+  group: isolated-windows-guest-readiness
+  cancel-in-progress: false
+jobs:
+  readiness:
+    if: github.repository == 'shiqianshengya/orca-super-agent' && github.ref == 'refs/heads/ci-review/windows-guest-readiness-20261230'
+    runs-on: windows-2022
+    timeout-minutes: 4
+    steps:
+      - name: Check only this hosted guest and its own test window
+        env:
+          PROBE_HOST_KIND: ${{ runner.environment }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PROBE_HOST_KIND -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Requires the named GitHub-hosted Windows x64 job; no local run.' }
+          if ($env:GITHUB_REPOSITORY -ne 'shiqianshengya/orca-super-agent' -or $env:GITHUB_REF -ne 'refs/heads/ci-review/windows-guest-readiness-20261230') { throw 'Unexpected review job identity.' }
+          # These runtime strings restrict this harmless probe, they NEVER admit an installer, source, signer or recovery test.
+          $drive = [IO.DriveInfo]::new('D')
+          if (-not $drive.IsReady -or $drive.AvailableFreeSpace -lt 6GB) { throw 'At least 6 GiB in the disposable D volume is required; no C fallback.' }
+          $desktop = [Environment]::UserInteractive
+          if (-not $desktop) { throw 'No interactive desktop here; product GUI tests are not admissible.' }
+          Add-Type -AssemblyName System.Windows.Forms
+          $form = [Windows.Forms.Form]::new()
+          $button = [Windows.Forms.Button]::new()
+          $button.Text = 'Confirm disposable guest probe'
+          $button.Width = 225
+          $form.Text = 'Disposable guest readiness only'
+          $form.Width = 280
+          $form.Height = 110
+          $form.ShowInTaskbar = $false
+          $form.Controls.Add($button)
+          $state = [pscustomobject]@{ clicks = 0 }
+          $button.Add_Click({ $state.clicks++ })
+          $job = $null
+          try {
+            $form.Show()
+            [Windows.Forms.Application]::DoEvents()
+            if (-not $form.Visible -or -not $button.IsHandleCreated) { throw 'No visible fixture window.' }
+            # Only the HWND just created by this process. Never enumerate windows, desktop content, processes or accounts.
+            $job = Start-Job -ArgumentList $button.Handle.ToInt64(),$PID -ScriptBlock {
+              param([long]$buttonHandle, [int]$expectedPid)
+              $ErrorActionPreference = 'Stop'
+              Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+              $el = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($buttonHandle))
+              if ($el.Current.ProcessId -ne $expectedPid -or $el.Current.Name -ne 'Confirm disposable guest probe') { throw 'Not the exact private fixture button.' }
+              $invoke = $el.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+              $invoke.Invoke()
+              'fixture-invoked'
+            }
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            while ($watch.Elapsed.TotalSeconds -lt 30 -and ($state.clicks -ne 1 -or $job.State -ne 'Completed')) {
+              [Windows.Forms.Application]::DoEvents()
+              if ($job.State -in @('Failed','Stopped','Disconnected')) { throw 'Independent UI Automation helper did not complete.' }
+              Start-Sleep -Milliseconds 40
+            }
+            if ($state.clicks -ne 1 -or $job.State -ne 'Completed' -or ((Receive-Job -Job $job) -join '') -ne 'fixture-invoked') { throw 'No independent invocation evidence.' }
+            [ordered]@{ test='neutral-infrastructure-only'; osVersion=[Environment]::OSVersion.Version.ToString(); arch=$env:RUNNER_ARCH; session=[Diagnostics.Process]::GetCurrentProcess().SessionId; hostedImage=$env:ImageVersion; runId=$env:GITHUB_RUN_ID; commit=$env:GITHUB_SHA; interactive=$desktop; dFreeMiB=[math]::Floor($drive.AvailableFreeSpace/1MB); privateWindowClicked=$state.clicks; productDownloaded=$false; productInstalled=$false; productRegistryOperationRequested=$false; guestAdmissionGranted=$false; rollbackVerified=$false } | ConvertTo-Json -Compress
+          } finally {
+            if ($null -ne $job) { if ($job.State -notin @('Completed','Failed','Stopped')) { Stop-Job -Job $job }; Remove-Job -Job $job -Force }
+            $form.Close()
+            $form.Dispose()
+          }
