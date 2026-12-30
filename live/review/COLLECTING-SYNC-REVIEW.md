@@ -1,0 +1,24 @@
+# Supplemental C++ capture publication synchronization
+
+Independent local child of independently reviewed OrcaLive heartbeat commit d621dfe4063c173d68fdb1cb2d34e08058360e34. The original lab and accepted heartbeat candidate remain unchanged. Source before SHA256 063AD4FA3522794C730410DCBAFA4F2A1AB6E30B91702879B2CD5DD6DD494502; after FEA524C3EB92D0F522FAE3496220F35DA3289CD9954E16C57C791F3960327325. Exact accepted heartbeat raw logs are copied into work/heartbeat-raw. Frozen old native binary is work/frozen-native/CaptureHost.exe SHA256 DB2ADD0E8070E47FC6E8D27899D4E6944FB97FB15D5DBD98006BD1586AA7FCA9. Old CompiledPin.cs SHA256 A1DD3A79F3266ACEC506F0A264F743C9C211B7A86612C123598D96F76038CE15 and old CANDIDATE-SHA256SUMS.txt SHA256 4EBF24FBFA4F5CBB3EDDA97DA9E975173DBAEA01245B13E8A9D0C75B39E16BBF remain unchanged.
+
+Reasoning: actual Sampler.start initializes frame resources, registers callbacks and writes ordinary collecting bool outside callback mutex; frame reads it under mutex and stop resets inside lock. Callback registration/WinRT invocation alone is not explicit C++ synchronization for this ordinary field. Before a callback observes collecting true, acquire now synchronizes with release publication of initialized state, and existing frame/stop mutex continues to protect other callback/session state. Stop stores false under same existing lock; no new mutex, no lock held across StartCapture, no callback or WinRT call reorder, no changes to closing/revoked/deadline/failed/productionTrustEstablished/authorization. Exactly four source substitutions. An actual WGC callback race is not reproduced or claimed fixed beyond this specific publication field.
+
+Supplemental test includes the exact production Sampler type; renames product entry and never calls it. Compile-time assertion is red against ordinary bool; two ordinary C++ threads exercise release/acquire publication of non-capture integer data and reset through actual field, using frame-equivalent mutex. Finally invokes production stop only on never-started Sampler with all device/session/pool handles null. No WGC/GPU/picker/real screen or input access; test is synthetic concurrency, not a real WinRT race or device acceptance.
+
+Reproduction and build:
+- Existing Visual Studio 2022 BuildTools vcvars64 (v17.14.45), original Build-Native.cmd existing /W4 /WX /O2 /EHsc /std:c++17; no new dependency.
+- Before patch: cmd.exe /d /c review\Build-Collecting-Test.cmd uses exact production source and compile-time assertion: exit 2/C2338. Not a runtime race reproduction. work/collecting-baseline-compile.log SHA256 93DC6B4B4F74DC66413AB4B886466EAE5A936416035141E1F19AE42BB9822BE1.
+- Fixed original cmd.exe /d /c Build-Native.cmd exit 0, work/native-build-fixed.log SHA256 79055FFD90A59A9E315123C6FE43F32534925C1A9A74294DC76A09CD9B8BDD57. New unsigned bin/CaptureHost.exe SHA256 49907B8356D0AB6DDA09F7E73FAB081C1E5A8B01A56E34F8C3FA51F90747B1BB; not an installable or signed production binary.
+- Fixed supplemental cmd.exe /d /c review\Build-Collecting-Test.cmd exit 0 (same command/path-independent script bytes as work/build-collecting-test.cmd); work/collecting-fixed-compile.log SHA256 E0BA8C3C95E531CBAC632F57E66C1EB846089F15EBD1C94F955AF0248236A476. Supplemental work/collecting-sync-test.exe SHA256 7BD7EEEA1710D8D32033697F378F011F4A1D50D42FDD6AD2916E4014072A85BA.
+- Execute solely work/collecting-sync-test.exe: 10 serial runs each exit 0, 1,000 synthetic handoffs and no-handle stop per run. work/collecting-sync-execution.log SHA256 161DC2811208ECC0C78A45355ECFA8674CA71F41D18573435104F73CFB11C95A.
+
+Original and newly compiled native binaries, explicit non-capture self-test flags only:
+| Flag | Baseline exit | Fixed exit | Identical raw output SHA256 (each log) |
+|---|---:|---:|---|
+| --self-test | 0 | 0 | 501B165D220B5BF1E71C67428F8939550EE8D5E227AAD4A0D58355FFB53739EB |
+| --path-self-test | 0 | 0 | BB7EEED4A50C9DC2A98CAEC34ABB31EC4D8FF3914C2476D01A666DD6C2FE7224 |
+| --trust-self-test | 0 | 0 | 19BAA6AE59A346028FD4B2E8277AAA365060BAC4B772872CB690906B8D00CBA4 |
+| --policy-check | 4 denied | 4 denied | BA2DD9E325E1DB26717749CB10C14D32E2E78B5CDFF4BE7724BA010F6E0F3661 |
+
+Logs work/native-{baseline,fixed}-{self-test,path-self-test,trust-self-test,policy-check}.log. Original --trust-self-test asserts production signing and authenticated host gate closed; --policy-check refuses isolated path. No --pick or product WPF invocation. No original TS tests or original logs changed. No runtime/host signer configuration, system changes, new dependencies, or signatures. As old pins intentionally remain immutable, new unsigned binary is only isolated compile evidence; future authorized production sign/build must regenerate exact manifest/pins in reviewed sequence. Actual device capture/authorization/close and real receiver acceptance remain blocked. Independent review required; no publication.

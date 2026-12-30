@@ -1,0 +1,348 @@
+{
+  "liveCommit": "21ed5fe98a7c954a70878f29f5e2eef9bf5ab4f8",
+  "nativeCommit": "f47636955e103fc7d302e212dccaa88514da9502",
+  "clientCommit": "b3e3956d06aa7340165269987328d254f15e8785",
+  "containsExecutable": false,
+  "containsBundledNode": false,
+  "containsSignedManifest": false,
+  "registeredHost": false,
+  "releaseAllowed": false,
+  "formalCandidateRoots": [
+    "agent.mjs",
+    "formal-host.mjs",
+    "presentation.mjs",
+    "transport/original-owned-pipe.mjs",
+    "windows.mjs",
+    "worker-link.mjs"
+  ],
+  "formalReachable": [
+    "agent.mjs",
+    "common-epoch.mjs",
+    "delivery.mjs",
+    "formal-host.mjs",
+    "formal-model-authorization.mjs",
+    "formal-ports.cjs",
+    "local-mailbox.mjs",
+    "ports.cjs",
+    "presentation.mjs",
+    "research.mjs",
+    "scope.mjs",
+    "store.mjs",
+    "supervisor.mjs",
+    "transport/original-owned-pipe.mjs",
+    "window-authority.mjs",
+    "windows.mjs",
+    "worker-link.mjs"
+  ],
+  "buildOnly": [
+    "agent/native-policy.cjs"
+  ],
+  "compatibleCoreClientInputs": [
+    {
+      "relativePath": "client/outputs/orca-super-agent/contract-v2.mjs",
+      "sha256": "13b10a4f8a2ec0439f378004bff76c2884cfffe1c94aa06b3d66da331ab10d73"
+    },
+    {
+      "relativePath": "client/outputs/orca-super-agent/control-flow.mjs",
+      "sha256": "28ffa7af085e8568baddcdff590ea357d411a9ed7a3282cd2a91b83152d0b2f5"
+    },
+    {
+      "relativePath": "client/outputs/orca-super-agent/operation-journal.mjs",
+      "sha256": "23481325057591cc52587f2d5a9107e0413804132cf45d0b7aedc843c82c0d04"
+    },
+    {
+      "relativePath": "client/outputs/orca-super-agent/policy-decisions.mjs",
+      "sha256": "8b96aef3f4b7f25a2a5f63fa32430726002098b6c05e6d3c5cf83bf50c07cf70"
+    },
+    {
+      "relativePath": "client/outputs/orca-super-agent/execution-fence.mjs",
+      "sha256": "abb854b60d6d1a990fa92aee96f68265fffc71bdb967414d91060426109b305c"
+    },
+    {
+      "relativePath": "client/outputs/orca-super-agent/native-v2.mjs",
+      "sha256": "73820a58dde232960e0a980b6e786c7c1c64b355ea2c1c855f7dba0ff91df419"
+    },
+    {
+      "relativePath": "client/outputs/orca-super-agent/model-v2.mjs",
+      "sha256": "6b06b48a9cb0f5f16e1013e2ed40ab774da4a510449e21cdf643c4e66d3d5d6c"
+    }
+  ],
+  "files": [
+    {
+      "path": "live-data/agent/agent.mjs",
+      "bytes": 31743,
+      "sha256": "5037ff9a5b184af321a18732b1244938b5a475350f0b03663e983cbd579f9746",
+      "sourceManifestEntry": "agent/agent.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "delivery.mjs",
+        "ports.cjs",
+        "research.mjs",
+        "scope.mjs",
+        "store.mjs",
+        "supervisor.mjs",
+        "windows.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/common-epoch.mjs",
+      "bytes": 7878,
+      "sha256": "f03983774931618a42c205dd2bf4763500b5d4e15c133114d479a7208eba00e0",
+      "sourceManifestEntry": "agent/common-epoch.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "scope.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/delivery.mjs",
+      "bytes": 6106,
+      "sha256": "fb1a88ef24e7ec69e28621726b2b6032b0fd9c1ebf322c01c258eb9dffbe4883",
+      "sourceManifestEntry": "agent/delivery.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "ports.cjs",
+        "scope.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/formal-host.mjs",
+      "bytes": 16196,
+      "sha256": "a76144e4f877053c2d508eeaec2c2673f784baf1ea1c04b9975a810d181b39ec",
+      "sourceManifestEntry": "agent/formal-host.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "formal-model-authorization.mjs",
+        "formal-ports.cjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/formal-inputs.json",
+      "bytes": 2257,
+      "sha256": "757f9c296843044257951a4374d6f51ecdf3fc6cd321e7d66529b15335b0d844",
+      "sourceManifestEntry": "formal-inputs.json"
+    },
+    {
+      "path": "live-data/agent/formal-model-authorization.mjs",
+      "bytes": 1407,
+      "sha256": "7718af29e5a32d720f987516047d076b7292ca8fe433414fade8085c530e2942",
+      "sourceManifestEntry": "agent/formal-model-authorization.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": []
+    },
+    {
+      "path": "live-data/agent/formal-ports.cjs",
+      "bytes": 58133,
+      "sha256": "495623f799a5739d484f69018cddef32f328df03644574f4328693236221ccf8",
+      "sourceManifestEntry": "agent/formal-ports.cjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": []
+    },
+    {
+      "path": "live-data/agent/handshake.cjs",
+      "bytes": 49344,
+      "sha256": "670aa68c135585926954d6c0f749ab7dd8ceef841dab4c5c70763a87440b9172",
+      "sourceManifestEntry": "agent/handshake.cjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": []
+    },
+    {
+      "path": "live-data/agent/inputs.json",
+      "bytes": 20272,
+      "sha256": "ec88671004ec47ac194e52d45c49056c3ddc1c85b1c32bc13e84b2d5c0f6031c",
+      "sourceManifestEntry": "inputs.json"
+    },
+    {
+      "path": "live-data/agent/intake.mjs",
+      "bytes": 577,
+      "sha256": "978383d1601eb52482cda1adb1134a9258b03f769935d0cfee28c50dcfa27fe9",
+      "sourceManifestEntry": "agent/intake.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "agent.mjs",
+        "presentation.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/local-mailbox.mjs",
+      "bytes": 8002,
+      "sha256": "82011173e1f97cd6ef08c7f557b95b531de8cd3653576be25f64e7cc2d396a86",
+      "sourceManifestEntry": "agent/local-mailbox.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "common-epoch.mjs",
+        "ports.cjs",
+        "scope.mjs",
+        "store.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/native-policy.cjs",
+      "bytes": 201293,
+      "sha256": "290cc5e6cb01bea74429cbd2915759e30c1361431a2b7eefe55f439e4aa409b6",
+      "sourceManifestEntry": "agent/native-policy.cjs",
+      "external": [
+        "semver",
+        "zod"
+      ],
+      "dynamicLoaders": [
+        "createRequire at 4879",
+        "installSiblingRequire at 4885"
+      ],
+      "relativeDependencies": []
+    },
+    {
+      "path": "live-data/agent/ports.cjs",
+      "bytes": 90049,
+      "sha256": "8b42a74d92331b95d3d2f6e35987b4f4de6006db1fad806af7f508ef5f8ee51a",
+      "sourceManifestEntry": "agent/ports.cjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": []
+    },
+    {
+      "path": "live-data/agent/presentation.mjs",
+      "bytes": 11586,
+      "sha256": "e8ed9e3d623ddddc6fe787fd0ddc1ada7a257fbfd9f888805960d0c205d98d95",
+      "sourceManifestEntry": "agent/presentation.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "scope.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/research.mjs",
+      "bytes": 9253,
+      "sha256": "b91bda3446bedc07d0d5508cf4be1ed76b95a342e870a4a2280e7c9233e93ca8",
+      "sourceManifestEntry": "agent/research.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "ports.cjs",
+        "scope.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/scope.mjs",
+      "bytes": 12706,
+      "sha256": "2e6475b7c5273123e976199b96a4750efe446a54cfe40325546bd324af3b73ac",
+      "sourceManifestEntry": "agent/scope.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "formal-model-authorization.mjs",
+        "ports.cjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/store.mjs",
+      "bytes": 22281,
+      "sha256": "37d8d17593f4186a9260993002d99f79d118fb5612e267d3554d11a123c81a1d",
+      "sourceManifestEntry": "agent/store.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "scope.mjs",
+        "window-authority.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/supervisor.mjs",
+      "bytes": 7857,
+      "sha256": "3f82e426afc1ba8e5ac5000c028ee213a327589c5f18e7020973c4746317a584",
+      "sourceManifestEntry": "agent/supervisor.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "scope.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/transport/original-owned-pipe.mjs",
+      "bytes": 18353,
+      "sha256": "17d08d650e1565dde592a8b7867c329fb6df67351027f474e86d443028e52492",
+      "sourceManifestEntry": "agent/transport/original-owned-pipe.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "common-epoch.mjs",
+        "local-mailbox.mjs",
+        "ports.cjs",
+        "scope.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/window-authority.mjs",
+      "bytes": 13850,
+      "sha256": "70088300b708debec7aa47f142baa7637634393b2ada18780bb89492b6e1735c",
+      "sourceManifestEntry": "agent/window-authority.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "scope.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/windows.mjs",
+      "bytes": 11446,
+      "sha256": "3a98d871fc4e317e00f001a9aafcd72145d5929ba53f08e196ba259c549f4f6a",
+      "sourceManifestEntry": "agent/windows.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "ports.cjs",
+        "scope.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/worker-client.mjs",
+      "bytes": 5277,
+      "sha256": "37a79f5992446cf5ad4a9062f14eb17d7b20a8c61b85b4ec958f617c690e2757",
+      "sourceManifestEntry": "agent/worker-client.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "common-epoch.mjs",
+        "local-mailbox.mjs",
+        "scope.mjs",
+        "worker-link.mjs"
+      ]
+    },
+    {
+      "path": "live-data/agent/worker-link.mjs",
+      "bytes": 12445,
+      "sha256": "9649717c96810f3094d6beed07b70cca9eed3024263e765e441bcfbf1cde0fe9",
+      "sourceManifestEntry": "agent/worker-link.mjs",
+      "external": [],
+      "dynamicLoaders": [],
+      "relativeDependencies": [
+        "common-epoch.mjs",
+        "scope.mjs"
+      ]
+    }
+  ],
+  "nativeAuthoritySources": [
+    {
+      "relativePath": "src/main/runtime/orchestration/db/messages/native-terminal-mail-original.ts",
+      "gitBlob": "7d1ece26fc770415c32cd92d3883a62bf2f447f2",
+      "bytes": 43975,
+      "sha256": "132a0b92c94a6e7a74cbb6b225e1d424a3beb64f84755c3d591a63aea17ce0c2"
+    },
+    {
+      "relativePath": "src/main/runtime/rpc/super-agent-native-owner-main-composition.ts",
+      "gitBlob": "689546194220f07d43f770b66eb28b51636cf5ba",
+      "bytes": 29494,
+      "sha256": "5cdf5c5ad96fb4c15af11cce0cb73f6db33a18cab45548222650e79c90d80a7a"
+    }
+  ]
+}

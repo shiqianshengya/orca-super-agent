@@ -1,0 +1,1108 @@
+{
+  "protocol": "orca-product-super-agent-payload/1",
+  "sourceCommit": "90565ff4ff0c5527d42e1e7413d27380868d953a",
+  "entry": "runtime/agent.mjs",
+  "embeddedEntry": "runtime/embedded-runtime.mjs",
+  "inheritedReceiverEntry": "runtime/receiver-host.mjs",
+  "watchdog": [
+    "watchdog",
+    "--follow",
+    "--recover"
+  ],
+  "approvalTemplate": "approval-template/orca-plugin.json",
+  "files": [
+    {
+      "path": "approval-template/README.md",
+      "source": "outputs/orca-approval-card/README.md",
+      "gitBlob": "ecbe09d6dcf51934c3eecedeceadf0fa1560b942",
+      "bytes": 1675,
+      "sha256": "bf4ff1ea511f1e79f46d2d5e84f119bb51c73c3bf4fd08474e41abdf98cf3848"
+    },
+    {
+      "path": "approval-template/orca-plugin.json",
+      "source": "outputs/orca-approval-card/orca-plugin.json",
+      "gitBlob": "109b773b497a7c72ed048f6798af613958ef0126",
+      "bytes": 548,
+      "sha256": "6c9dbe928e451074db275a676310f30c89bc6d3efe8862ad878e24634cf0185e"
+    },
+    {
+      "path": "approval-template/src/review.tsx",
+      "source": "outputs/orca-approval-card/src/review.tsx",
+      "gitBlob": "eac8979416c6a8b3e0a5a337c2228e207268b2cf",
+      "bytes": 19516,
+      "sha256": "c418eb7f8939e23f4fe54f8a958089c9e5c3ae3d0a2b371dfbf690363ceb4420"
+    },
+    {
+      "path": "approval-template/src/worker.mjs",
+      "source": "outputs/orca-approval-card/src/worker.mjs",
+      "gitBlob": "a9db427d5b191fdf1edbe75b38ac85fcea43e4c7",
+      "bytes": 1977,
+      "sha256": "b2028f24952dcb5d5dba7cd26c1864c6eb9aa7bbe399ae63984abe083e2a9d84"
+    },
+    {
+      "path": "runtime/README.md",
+      "source": "outputs/orca-super-agent/README.md",
+      "gitBlob": "7f7492780b7c7630d3ec55c528d26849c578f02b",
+      "bytes": 19168,
+      "sha256": "af1f016f091b2b0de6cdf2b59f064fd3270fdf7dd5028646fcfddff59298adae"
+    },
+    {
+      "path": "runtime/action-policy.mjs",
+      "source": "outputs/orca-super-agent/action-policy.mjs",
+      "gitBlob": "d3ce9da3b24f2f02b8a0e30975832bf0de9e7702",
+      "bytes": 4362,
+      "sha256": "084218e8dff9042be3770a88fa8662f5b52193445f07d21478b180564e4468e7"
+    },
+    {
+      "path": "runtime/agent.mjs",
+      "source": "outputs/orca-super-agent/agent.mjs",
+      "gitBlob": "3171b14841ffb9dce9802df512b8100717678f13",
+      "bytes": 37260,
+      "sha256": "6cf2dc707e6fc39af37c5d243d0ce3b63d5691471c7acf16c964e2d86509d502"
+    },
+    {
+      "path": "runtime/approval-panel-api.mjs",
+      "source": "outputs/orca-super-agent/approval-panel-api.mjs",
+      "gitBlob": "026b83063c7363192329c1283478e16320299876",
+      "bytes": 1930,
+      "sha256": "0d89bd389759805d76b790fbd5a54dae75011271900c23a621db5c9086f792f3"
+    },
+    {
+      "path": "runtime/approvals.mjs",
+      "source": "outputs/orca-super-agent/approvals.mjs",
+      "gitBlob": "fbfb42868860ed27e9c5325157088f01a9375a51",
+      "bytes": 68966,
+      "sha256": "ff8b1d42876f15fa44a1c06e85637b0bc937b1d6bea7b132aae1fbe30d319af9"
+    },
+    {
+      "path": "runtime/codex.mjs",
+      "source": "outputs/orca-super-agent/codex.mjs",
+      "gitBlob": "3c23b6682eaf87e2299558c52edbef89f28d7acf",
+      "bytes": 26269,
+      "sha256": "d462c12bcc3bdb15eaff9a57419bcadaa21c0cea5430c0e6471957028ed3126a"
+    },
+    {
+      "path": "runtime/collaboration.mjs",
+      "source": "outputs/orca-super-agent/collaboration.mjs",
+      "gitBlob": "cad3cb3f9058ea11effc535096cb103918f01203",
+      "bytes": 4520,
+      "sha256": "d66d90f68bb5fce415bba12e4a5c8512c5f72a98c84d2555c0015bcd69aeea44"
+    },
+    {
+      "path": "runtime/contract-v2.mjs",
+      "source": "outputs/orca-super-agent/contract-v2.mjs",
+      "gitBlob": "20926be2585273e3fa978470387c19dd80d1ddea",
+      "bytes": 13471,
+      "sha256": "13b10a4f8a2ec0439f378004bff76c2884cfffe1c94aa06b3d66da331ab10d73"
+    },
+    {
+      "path": "runtime/control-flow.mjs",
+      "source": "outputs/orca-super-agent/control-flow.mjs",
+      "gitBlob": "8b241807e69e0106dab026366f01a8232deef5bc",
+      "bytes": 19214,
+      "sha256": "28ffa7af085e8568baddcdff590ea357d411a9ed7a3282cd2a91b83152d0b2f5"
+    },
+    {
+      "path": "runtime/controller-persistence.mjs",
+      "source": "outputs/orca-super-agent/controller-persistence.mjs",
+      "gitBlob": "326b13aa5ce9d359bd05d084d77f2e52ab22dc6b",
+      "bytes": 16916,
+      "sha256": "7eb4f6bd12c39b4dd46690fbf246a428ecbdc5df485c87d3b86ad7bdad6cb1c2"
+    },
+    {
+      "path": "runtime/controller-read.mjs",
+      "source": "outputs/orca-super-agent/controller-read.mjs",
+      "gitBlob": "1b493b487f037b3f04f300eddf487ed20e461cb9",
+      "bytes": 4870,
+      "sha256": "1315ea2c91411ce9734400b8dfd950e4feeca705af99001a577456b8b6043390"
+    },
+    {
+      "path": "runtime/controller-state.mjs",
+      "source": "outputs/orca-super-agent/controller-state.mjs",
+      "gitBlob": "7709fd582cae21cbc7eccdd212863febaf330187",
+      "bytes": 6555,
+      "sha256": "7ad482982be402039e5c268e4a76111480c96a4a7aed3afafaa2be84785c31a0"
+    },
+    {
+      "path": "runtime/controller-store.mjs",
+      "source": "outputs/orca-super-agent/controller-store.mjs",
+      "gitBlob": "0eb04f9d5fbbd5901b5ebbfa5114d18afae83e83",
+      "bytes": 31762,
+      "sha256": "90c6883ce8a985e36f5e2bbd7484a04818f2c22fa7501e8021ac6939e37c4a6c"
+    },
+    {
+      "path": "runtime/controller.mjs",
+      "source": "outputs/orca-super-agent/controller.mjs",
+      "gitBlob": "c5402fc81bff93c41fff71cbaf9fdc87739b8a17",
+      "bytes": 103310,
+      "sha256": "f1a3a0a7f3f2fb2ee9987705c27d2ca5d898941e3b9110f5a8053470db5cd464"
+    },
+    {
+      "path": "runtime/delivery.mjs",
+      "source": "outputs/orca-super-agent/delivery.mjs",
+      "gitBlob": "17127bda5f44e57db43a3293744c2a3e9539b7f6",
+      "bytes": 10066,
+      "sha256": "8e202e50fd94a077f1296a46fe537cfce07e08638891271e74c2600e7f7f76d3"
+    },
+    {
+      "path": "runtime/disk-identity.mjs",
+      "source": "outputs/orca-super-agent/disk-identity.mjs",
+      "gitBlob": "8bb731aad0f272d1d24e03a5d02353d77f3142a7",
+      "bytes": 1529,
+      "sha256": "c14cd628b87c2955d91d55b1042333ba947ceb5072d2a001273b131f3b674836"
+    },
+    {
+      "path": "runtime/dsh-continuity.mjs",
+      "source": "outputs/orca-super-agent/dsh-continuity.mjs",
+      "gitBlob": "d78a7af69d18a087af5516c97535fe434389bae6",
+      "bytes": 35503,
+      "sha256": "e00988fe40c734ef79eac5c854b07a6c8469889065d4cbfe16d4e1d385498209"
+    },
+    {
+      "path": "runtime/embedded-runtime.mjs",
+      "source": "outputs/orca-super-agent/embedded-runtime.mjs",
+      "gitBlob": "53ab1a3f8bd885b0f4961b7e42c27d7aad811456",
+      "bytes": 496,
+      "sha256": "2710624d75dd0805f1c8cfd61dbd92ad0c54f11e1d835fa8eb459d3b6823bb9d"
+    },
+    {
+      "path": "runtime/evolution-lifecycle.mjs",
+      "source": "outputs/orca-super-agent/evolution-lifecycle.mjs",
+      "gitBlob": "a04ec788c2c8147cd7594c6caf0794f0c307f8aa",
+      "bytes": 9089,
+      "sha256": "d3dae05db68dc97edf297790a36302d75b2af8127c48094e1b6fd682aca1b33c"
+    },
+    {
+      "path": "runtime/evolution-upgrade.mjs",
+      "source": "outputs/orca-super-agent/evolution-upgrade.mjs",
+      "gitBlob": "96839b0db00a3b528beaf61b10d45992d9c18ba5",
+      "bytes": 10929,
+      "sha256": "0099d74ac4c341664d1ff6805d0702d131164126008edcce18c2a0654eb5adbd"
+    },
+    {
+      "path": "runtime/evolution.mjs",
+      "source": "outputs/orca-super-agent/evolution.mjs",
+      "gitBlob": "6e0ddf6c64792a1b4d02022c2e2b0c5fbad9427b",
+      "bytes": 18628,
+      "sha256": "a3b7fa8aaab6dece351a91e606f7036a5aaeb13c60e4445b50a827b017d71589"
+    },
+    {
+      "path": "runtime/execution-fence.mjs",
+      "source": "outputs/orca-super-agent/execution-fence.mjs",
+      "gitBlob": "e6e31f2f47a475b5b10dcec91ce33ca0680dbe3e",
+      "bytes": 18661,
+      "sha256": "abb854b60d6d1a990fa92aee96f68265fffc71bdb967414d91060426109b305c"
+    },
+    {
+      "path": "runtime/gemini-router.mjs",
+      "source": "outputs/orca-super-agent/gemini-router.mjs",
+      "gitBlob": "713df0ccbc7b3a86bed3ba2cf20e52e46f14b10e",
+      "bytes": 4517,
+      "sha256": "01e5c429b75fb97af093065892fa8cee7d93f5dbad772451fecc96318c346f30"
+    },
+    {
+      "path": "runtime/github-repo.mjs",
+      "source": "outputs/orca-super-agent/github-repo.mjs",
+      "gitBlob": "ff54dff4b47a8a89e01882af004f5b858a72d18c",
+      "bytes": 5004,
+      "sha256": "836e9153307c15ec779b78321318cc7e64ef30a3b531eeffd8caaa3c2e4959c0"
+    },
+    {
+      "path": "runtime/handoff.mjs",
+      "source": "outputs/orca-super-agent/handoff.mjs",
+      "gitBlob": "27a141534d588316cd5353a29531777d0dda0f58",
+      "bytes": 3877,
+      "sha256": "223c0f5f4404ed5f08e34f14913024696e0366e80f4e34d61edf55ca3b333e6d"
+    },
+    {
+      "path": "runtime/model-v2.mjs",
+      "source": "outputs/orca-super-agent/model-v2.mjs",
+      "gitBlob": "5b6573e4eda15bdea377d7456f4d3f9307dc407f",
+      "bytes": 14510,
+      "sha256": "6b06b48a9cb0f5f16e1013e2ed40ab774da4a510449e21cdf643c4e66d3d5d6c"
+    },
+    {
+      "path": "runtime/models.example.json",
+      "source": "outputs/orca-super-agent/models.example.json",
+      "gitBlob": "17b13683605301b2b4858fbaae02d83148417c14",
+      "bytes": 1524,
+      "sha256": "51866618e25f64fbaab1a5e6b57ca1e2d87a0421b08386450f250a5a44b81a3b"
+    },
+    {
+      "path": "runtime/native-v2.mjs",
+      "source": "outputs/orca-super-agent/native-v2.mjs",
+      "gitBlob": "cc16ce9c23ef4501823d60cc7ce327b418643827",
+      "bytes": 22649,
+      "sha256": "73820a58dde232960e0a980b6e786c7c1c64b355ea2c1c855f7dba0ff91df419"
+    },
+    {
+      "path": "runtime/nodes.mjs",
+      "source": "outputs/orca-super-agent/nodes.mjs",
+      "gitBlob": "12dc5d5f651a13d176e5a3426b39db00d46cc7fe",
+      "bytes": 13087,
+      "sha256": "8530bcde5202249f791c690f74975c42d6e4d65b38e50082aa75441d4935842b"
+    },
+    {
+      "path": "runtime/operation-journal.mjs",
+      "source": "outputs/orca-super-agent/operation-journal.mjs",
+      "gitBlob": "36017602fa7ec231e04a0899e219bcb8d22b29c2",
+      "bytes": 33524,
+      "sha256": "23481325057591cc52587f2d5a9107e0413804132cf45d0b7aedc843c82c0d04"
+    },
+    {
+      "path": "runtime/orca.mjs",
+      "source": "outputs/orca-super-agent/orca.mjs",
+      "gitBlob": "eb28172d9acaacff8a11e02da7bed472230286df",
+      "bytes": 77782,
+      "sha256": "fcf6f836760dcb44a36834b05c048b9a88812b69013f3f8cfadae794c056409b"
+    },
+    {
+      "path": "runtime/policy-decisions.mjs",
+      "source": "outputs/orca-super-agent/policy-decisions.mjs",
+      "gitBlob": "7f9dd410e0ee6117edf98b92927ccb48110b62db",
+      "bytes": 8610,
+      "sha256": "8b96aef3f4b7f25a2a5f63fa32430726002098b6c05e6d3c5cf83bf50c07cf70"
+    },
+    {
+      "path": "runtime/preview.mjs",
+      "source": "outputs/orca-super-agent/preview.mjs",
+      "gitBlob": "07da61c3866c03c99c271d87ba44771335259c1d",
+      "bytes": 4356,
+      "sha256": "8443d1d7d65389cafb67c5c255d63f05b2c6e935491cc8b26262c7eba3f89d3d"
+    },
+    {
+      "path": "runtime/queue-mcp.mjs",
+      "source": "outputs/orca-super-agent/queue-mcp.mjs",
+      "gitBlob": "f2205a31e90d8772de754142c9e88dea14d8f254",
+      "bytes": 6423,
+      "sha256": "a452a114565ff1865181d9c643ebce3eabbf9cfdc8d77e88e1d9101f7fbac1e4"
+    },
+    {
+      "path": "runtime/quota.mjs",
+      "source": "outputs/orca-super-agent/quota.mjs",
+      "gitBlob": "fc8ad79c05af8ea3ff8471d2aca38d0a34fad8f3",
+      "bytes": 4439,
+      "sha256": "b1ce9003038fe5b6c8657668caf22ea22756a4e6bf55f710ec2115cd538cf8d1"
+    },
+    {
+      "path": "runtime/receiver-admission.mjs",
+      "source": "outputs/orca-super-agent/receiver-admission.mjs",
+      "gitBlob": "e4073ccce996e81e5234e1c134410e24f01c97de",
+      "bytes": 16367,
+      "sha256": "0fde6f4bd52d5407e9ca210be596fce1f044c5e8cab775bfc210ec1ddb006400"
+    },
+    {
+      "path": "runtime/receiver-host.mjs",
+      "source": "outputs/orca-super-agent/receiver-host.mjs",
+      "gitBlob": "a8831a9cf8365789209afd9a79171b495ba9a9f7",
+      "bytes": 8620,
+      "sha256": "5207da6a6c037cb6e534172cddbbe9a55b5751bf0bd7413de1dae6498b49372a"
+    },
+    {
+      "path": "runtime/repository-v2.mjs",
+      "source": "outputs/orca-super-agent/repository-v2.mjs",
+      "gitBlob": "cdc55efb40b73052d1734c19f80245d0f6a9bd8a",
+      "bytes": 9537,
+      "sha256": "e8e3006e410462de681612cea5f24b747bf02dc2cbc590d41575cc326d5b9a3f"
+    },
+    {
+      "path": "runtime/router.mjs",
+      "source": "outputs/orca-super-agent/router.mjs",
+      "gitBlob": "bc5a8c3a064de97b86c09755192d38d7f3c4e531",
+      "bytes": 36071,
+      "sha256": "5f959647ec6ef45f9a9d8ea533158e02ae2d171aa3683c0dca3b26c55a852311"
+    },
+    {
+      "path": "runtime/self-heal.mjs",
+      "source": "outputs/orca-super-agent/self-heal.mjs",
+      "gitBlob": "2fc971fb1f4677d87ee2f857dee488fca364bf97",
+      "bytes": 11409,
+      "sha256": "070deb39051697343d1cb3a9a010212c09cd89bdb49d5f1a8b8087fd36d9f763"
+    },
+    {
+      "path": "runtime/site-handoff.mjs",
+      "source": "outputs/orca-super-agent/site-handoff.mjs",
+      "gitBlob": "96dd835fbbe3bafc69acaf96b3a8b2715aed8b53",
+      "bytes": 4738,
+      "sha256": "ace864160624763461cb4e32abc87ff85eb0b4f476f88bb15c6d16dda5ef8342"
+    },
+    {
+      "path": "runtime/site-observations.mjs",
+      "source": "outputs/orca-super-agent/site-observations.mjs",
+      "gitBlob": "155b8a0c8b754a269e6603023feb3fa364c02b54",
+      "bytes": 6927,
+      "sha256": "e99b68f1dc2e79dc6a8c7ec728024b1719d75ba24ec2895ab72db7efbd043590"
+    },
+    {
+      "path": "runtime/sqlite-dispatch.mjs",
+      "source": "outputs/orca-super-agent/sqlite-dispatch.mjs",
+      "gitBlob": "6e2845968c7a16156ff2405dc34b29e30418dac9",
+      "bytes": 14804,
+      "sha256": "874c20b82d47cef57a732762e64acc7554fbd53c665dacc798a5a0a5ab77beeb"
+    },
+    {
+      "path": "runtime/study.mjs",
+      "source": "outputs/orca-super-agent/study.mjs",
+      "gitBlob": "aff3a9f562f01d5bb48f3a2a467f8052871f3981",
+      "bytes": 14217,
+      "sha256": "7138abaa16d1f204ae7a3d58e0b9b664f800168c9b0f873868acc37eec01d2ef"
+    },
+    {
+      "path": "runtime/supervision.mjs",
+      "source": "outputs/orca-super-agent/supervision.mjs",
+      "gitBlob": "c7dbc575cc8a61b24bb0f9afec44a4c87ea44087",
+      "bytes": 1937,
+      "sha256": "11bdd2eaf8598d9163f4b384d12d7eab5400079ae4ccce9de4c819fc48a16be0"
+    },
+    {
+      "path": "runtime/task-commands.mjs",
+      "source": "outputs/orca-super-agent/task-commands.mjs",
+      "gitBlob": "95c3400d0c0f72fb810bde6db8d7b93ebd7d7f4f",
+      "bytes": 2628,
+      "sha256": "cf929bcb2d1b578bfbfcb5d83c743a5d57deda152641a9b2afcf9181c5fd5f3c"
+    },
+    {
+      "path": "runtime/task-plan.mjs",
+      "source": "outputs/orca-super-agent/task-plan.mjs",
+      "gitBlob": "0aa40c5fec4a2f4698585e5383c80ceea06c7ca9",
+      "bytes": 7459,
+      "sha256": "8c339da297bee13bcfc99283e696f21a7785819da982c30457926a5be3c2d09b"
+    },
+    {
+      "path": "runtime/worker-report.mjs",
+      "source": "outputs/orca-super-agent/worker-report.mjs",
+      "gitBlob": "991e4c613752447dc8c24a57f81a01af03290bd5",
+      "bytes": 2029,
+      "sha256": "6b736b21ea6c3dd8e366f1ef3b947a6a0f0050d6eaeb276febb232ea2ac4f086"
+    }
+  ],
+  "canonicalSources": [
+    {
+      "path": "outputs/orca-approval-card/src/worker.mts",
+      "source": "outputs/orca-approval-card/src/worker.mts",
+      "gitBlob": "2a8cbbff469ce407d26733427d4914c8f6d2abae",
+      "bytes": 2414,
+      "sha256": "1acc48ef069208b5b9bc684f436b8cf6092815cc48aa778a7b1fad191cec6850"
+    },
+    {
+      "path": "outputs/orca-approval-card/tsconfig.json",
+      "source": "outputs/orca-approval-card/tsconfig.json",
+      "gitBlob": "4b11b7fa4544770419c6074ba7cdb955b955b053",
+      "bytes": 77,
+      "sha256": "1c2f6d4e831913fcba8d8b36d6b78c04078e1f2ba0ddc032bf3633b4adfa0dd9"
+    },
+    {
+      "path": "outputs/orca-approval-card/tsconfig.worker.json",
+      "source": "outputs/orca-approval-card/tsconfig.worker.json",
+      "gitBlob": "9688f4aad4039ac9ff974360dae1cbcbb3a0c504",
+      "bytes": 445,
+      "sha256": "75ff9a8e8b4bb48d73974c3f983297ca4562d036f9722277f3e3a0239ee88976"
+    },
+    {
+      "path": "review/package-lock.json",
+      "source": "review/package-lock.json",
+      "gitBlob": "55f6ff1c564275d0be16664ea94638e77fe66941",
+      "bytes": 2535,
+      "sha256": "8a4412359095860ce01abf61671c4cf0ef4fe93ea53e0b9cce79439cc8ca24c4"
+    },
+    {
+      "path": "review/package.json",
+      "source": "review/package.json",
+      "gitBlob": "fb7e6e6f2dcee978fb0013f25565b2f5aea12e8b",
+      "bytes": 317,
+      "sha256": "77ac921b146cfbc11aaf8247230dda5c9846900405dae94e0a6fa41563dda039"
+    },
+    {
+      "path": "review/src/action-policy.mts",
+      "source": "review/src/action-policy.mts",
+      "gitBlob": "268698e5d0d77349d0a3e386494419ccf4210d23",
+      "bytes": 5018,
+      "sha256": "0b03dca1f0cd1aab584c22383a33da2b4a3f88db4691d5becc5ad8cf5ebe038c"
+    },
+    {
+      "path": "review/src/agent.mts",
+      "source": "review/src/agent.mts",
+      "gitBlob": "bc0e63c42361df85525f6c76d369c753045f1e5e",
+      "bytes": 37712,
+      "sha256": "47f11481899179900604cf5363f148aba889285a4c914c68109649d573e61b53"
+    },
+    {
+      "path": "review/src/approval-panel-api.mts",
+      "source": "review/src/approval-panel-api.mts",
+      "gitBlob": "ea3d0b23465a92914f1ac9acc0ae1479a7226d71",
+      "bytes": 2017,
+      "sha256": "43236c16ad46ad484197f4956415d5105f742257608dcae1e595a6cd1467bf32"
+    },
+    {
+      "path": "review/src/approval-types.d.mts",
+      "source": "review/src/approval-types.d.mts",
+      "gitBlob": "5724b1d12292f89c5f023de0ee7cd1909a2e206b",
+      "bytes": 865,
+      "sha256": "ceaf42fc5c9b2afa54421ae9a060019fa83bd446493fa908ddaf6d0adbfd2cb4"
+    },
+    {
+      "path": "review/src/approvals.mts",
+      "source": "review/src/approvals.mts",
+      "gitBlob": "4f8daa3b257b8c9e76ebeb466134350f94c4728b",
+      "bytes": 64376,
+      "sha256": "7d8022377aff56f29a875a1cd02570dbf0490499a731d8878871ace946cc970f"
+    },
+    {
+      "path": "review/src/codex.mts",
+      "source": "review/src/codex.mts",
+      "gitBlob": "5e5beb548c76c52208c858d954321d8aa9ca4c2c",
+      "bytes": 25821,
+      "sha256": "8310c52fe628ab6f38bb0ea66f698087057972ddf5532b853bd5efe19ce87c45"
+    },
+    {
+      "path": "review/src/collaboration.mts",
+      "source": "review/src/collaboration.mts",
+      "gitBlob": "e75a32a06ee7ee6f6a3987efb6603735fee4223e",
+      "bytes": 5477,
+      "sha256": "68412b87312bf2f5257bc6f05cb8445b8dfc8ff6cab1f33ae30434dc52605eeb"
+    },
+    {
+      "path": "review/src/contract-v2.mts",
+      "source": "review/src/contract-v2.mts",
+      "gitBlob": "ed8cdc2230db9178363021482ef02d75613b5024",
+      "bytes": 14145,
+      "sha256": "35c7c52663f07466bc89e44335f1f93aef80f86db2edc181a6a0f841fd60fcff"
+    },
+    {
+      "path": "review/src/control-flow.mts",
+      "source": "review/src/control-flow.mts",
+      "gitBlob": "5d78e533f075bef229cbf7e3f2e10b566dbf528b",
+      "bytes": 20101,
+      "sha256": "69e4bb658280a3c3fead3bd12e42dc25721859703782bee86cb73b8152c8b392"
+    },
+    {
+      "path": "review/src/controller-persistence.mts",
+      "source": "review/src/controller-persistence.mts",
+      "gitBlob": "2e9e1b161c3bf86307a0b38c3de66f6277dca3cb",
+      "bytes": 19687,
+      "sha256": "b567bf5910417e467e380b47fac7f76b4a11471e62fec48f6e68e0fec8d6f7e2"
+    },
+    {
+      "path": "review/src/controller-read.mts",
+      "source": "review/src/controller-read.mts",
+      "gitBlob": "86d4c4039ebb5ede2fe784c1ced5127426c55592",
+      "bytes": 5326,
+      "sha256": "ff4e437be3d6c6768e510b113bbb0d7d4d2f0b86806f6f237d15d2b87cb306e3"
+    },
+    {
+      "path": "review/src/controller-state.mts",
+      "source": "review/src/controller-state.mts",
+      "gitBlob": "27a5aa8e0140addb2b94f01e9937d875bfe4c129",
+      "bytes": 8354,
+      "sha256": "eee31680b4a1a34316cc30229bcb10d07a43ce59c98217ab1d532bdb69ec30f9"
+    },
+    {
+      "path": "review/src/controller-store.mts",
+      "source": "review/src/controller-store.mts",
+      "gitBlob": "f59496af3b13a74b20bdbbe59076aa9d3e016bf7",
+      "bytes": 31120,
+      "sha256": "5a56209de6bfe55dbca4aaf89dda32e28e9d3473a317a1712f1be04182f8a32d"
+    },
+    {
+      "path": "review/src/controller-types.d.mts",
+      "source": "review/src/controller-types.d.mts",
+      "gitBlob": "4d21d0c30e61a91ba834023934338cab11487f40",
+      "bytes": 9599,
+      "sha256": "ba88881c4b3c3cc4aa615adfa6af5b522dc368166c81abd8ef708c56bf4bd024"
+    },
+    {
+      "path": "review/src/controller.mts",
+      "source": "review/src/controller.mts",
+      "gitBlob": "92daf67603996ca46049ad9f3bf88a442f7805cc",
+      "bytes": 95081,
+      "sha256": "e447d1f401213e809bc82cf71ec7e7777c7ea5abce96ff521b68468796c4f18f"
+    },
+    {
+      "path": "review/src/delivery.mts",
+      "source": "review/src/delivery.mts",
+      "gitBlob": "a7eb61d3174e4a92169d2bd57ec1ad8b53d1b8a7",
+      "bytes": 13439,
+      "sha256": "451273a6747403b5a71d3056f1912605099dc6303b38f42236ded092f08733b5"
+    },
+    {
+      "path": "review/src/disk-identity.mts",
+      "source": "review/src/disk-identity.mts",
+      "gitBlob": "203b7c132e9164dc9ee4932bd51d6841e8ca2b86",
+      "bytes": 1502,
+      "sha256": "26de36946374cda3a7529086dc66aa155592da10b24e1eaf609c59931035a82f"
+    },
+    {
+      "path": "review/src/dsh-continuity.mts",
+      "source": "review/src/dsh-continuity.mts",
+      "gitBlob": "f3bff40c5d614923a039ccb8b901bdbec0bf480c",
+      "bytes": 37337,
+      "sha256": "736ebcd614b6ff42933507597fa94b4e3e94b341fbd9d1b2d11a86d947a84a59"
+    },
+    {
+      "path": "review/src/embedded-runtime.mts",
+      "source": "review/src/embedded-runtime.mts",
+      "gitBlob": "a855ee0e8f7b2abad3e4270bd501036ad55ba8de",
+      "bytes": 504,
+      "sha256": "05df8949bc593dee6284906d3b613d0bee2fb00c8aed7d8d596b174502172b56"
+    },
+    {
+      "path": "review/src/evolution-lifecycle.mts",
+      "source": "review/src/evolution-lifecycle.mts",
+      "gitBlob": "c1dbb1cd4c6a9970976ea5fa0c515d495edb6055",
+      "bytes": 8598,
+      "sha256": "2da43d124f340b98971a1d9b85af6961abca46a79fb1e948cf259e02d7db6bf5"
+    },
+    {
+      "path": "review/src/evolution-upgrade.mts",
+      "source": "review/src/evolution-upgrade.mts",
+      "gitBlob": "14a7f8327f977a172609377d9ac6886dadcc60c8",
+      "bytes": 10048,
+      "sha256": "bdffd7cb277ab537e8d7c33814c817ae21992f8ec09a7aa7ca6aec994cbd3398"
+    },
+    {
+      "path": "review/src/evolution.mts",
+      "source": "review/src/evolution.mts",
+      "gitBlob": "ea4b5f8c51b25c999cfc3aafc0a656e574d5cba7",
+      "bytes": 17932,
+      "sha256": "516c6c755d99d41e6d6889dffbf4f50e377309fdf2feac1a2fdcd70337c6986c"
+    },
+    {
+      "path": "review/src/execution-fence.mts",
+      "source": "review/src/execution-fence.mts",
+      "gitBlob": "4c3483eacbd9bb2a5ae781618bc58eef6cef7048",
+      "bytes": 19347,
+      "sha256": "5970af13b1888f00ae6b1da5d4cdfe47d6fe27bb8beaa1c56bfd98f3a1db6eb0"
+    },
+    {
+      "path": "review/src/gemini-router.mts",
+      "source": "review/src/gemini-router.mts",
+      "gitBlob": "d677df36b03f133cc1ae9d08f2b4e115aa71ef03",
+      "bytes": 4358,
+      "sha256": "f811364661ef7e01b0f8f38dba6842ce8414b866c3caf97db2be94380261eca0"
+    },
+    {
+      "path": "review/src/github-repo.mts",
+      "source": "review/src/github-repo.mts",
+      "gitBlob": "fbfcac3d43134c326bf43146133742594afab849",
+      "bytes": 5315,
+      "sha256": "b76e1744f61ad8bfbcc823348b8982ca86850e54599d0f5d14a3b009b7aec0ad"
+    },
+    {
+      "path": "review/src/handoff.mts",
+      "source": "review/src/handoff.mts",
+      "gitBlob": "41caca079bb4fbedcdf61d5563079f1dd78b27a9",
+      "bytes": 4435,
+      "sha256": "b4300a92eaffa05e70ab544593262d7d376102d5940ac684419f6669036b861e"
+    },
+    {
+      "path": "review/src/model-v2.mts",
+      "source": "review/src/model-v2.mts",
+      "gitBlob": "0506f23055cba3234982d91b15bef28c50bfd302",
+      "bytes": 14442,
+      "sha256": "e5ab9e7537ff38ef94c07d6b3c4979d6bc8d49eaa266ebb6b344c86af1eeb439"
+    },
+    {
+      "path": "review/src/native-v2.mts",
+      "source": "review/src/native-v2.mts",
+      "gitBlob": "af744c9a81c09dccde4c25427eba7bebc9e281e8",
+      "bytes": 23175,
+      "sha256": "f147a78d4cd2bf338bd0ae9a96b00ca8273b82b49dab13d5d20ddea1130744c0"
+    },
+    {
+      "path": "review/src/nodes.mts",
+      "source": "review/src/nodes.mts",
+      "gitBlob": "62366db6cf9dbc2f53be80a0dbee0e2d5c7813c3",
+      "bytes": 14139,
+      "sha256": "22a51b7acc7adb21428a7cfca983aca1c97a8a723eaed134e19a5a3bad2140b8"
+    },
+    {
+      "path": "review/src/operation-journal.mts",
+      "source": "review/src/operation-journal.mts",
+      "gitBlob": "02bb968615befe40f99ac464efa62a44ed4d72d2",
+      "bytes": 32206,
+      "sha256": "83a7bca117afbb8b7659d5a0046e7dbbce8bcb76fd3cbf7b9dcbed85e7da9875"
+    },
+    {
+      "path": "review/src/orca.mts",
+      "source": "review/src/orca.mts",
+      "gitBlob": "c2424eadbe633d7d467553b6c796798395d3740c",
+      "bytes": 79527,
+      "sha256": "453348163121fbf25a51a4ae214996956358a62d2687dd3532ef161140117ab5"
+    },
+    {
+      "path": "review/src/policy-decisions.mts",
+      "source": "review/src/policy-decisions.mts",
+      "gitBlob": "9ca4fd8cfa4dc0560d8363c8019295fb65916aa0",
+      "bytes": 8970,
+      "sha256": "8ee1c9f8de3abab8a0d158fb365084c72f020cc3a804b2012633e64a9a701a5d"
+    },
+    {
+      "path": "review/src/preview.mts",
+      "source": "review/src/preview.mts",
+      "gitBlob": "f6b75255f63709509aed79a622e622439972c107",
+      "bytes": 4180,
+      "sha256": "63727387d4b4aa8f6f23b70b81c53a3e3e869b51ff96ed57247dd65087b030e7"
+    },
+    {
+      "path": "review/src/queue-mcp.mts",
+      "source": "review/src/queue-mcp.mts",
+      "gitBlob": "4eb6e0e810f725a69a1576bff33ae9798b2cc94c",
+      "bytes": 6705,
+      "sha256": "fbba17b6ebbbd518169c8f1bc108876ebadd867eca7fb430253fce5f61d47ff4"
+    },
+    {
+      "path": "review/src/quota.mts",
+      "source": "review/src/quota.mts",
+      "gitBlob": "c116e864d371efc3da18c1c61feb357f2d3624a5",
+      "bytes": 5347,
+      "sha256": "3a626e28b8dd1d8a79be28da36ec7736c4fa067b934c721f165038ee5d12731f"
+    },
+    {
+      "path": "review/src/receiver-admission.mts",
+      "source": "review/src/receiver-admission.mts",
+      "gitBlob": "39c63be07492cdf2a545c366cc5a118a46a6232d",
+      "bytes": 15325,
+      "sha256": "09763c45864994c1de68e469059cd2833b8f6fb123123240e60b3d5dc2981d42"
+    },
+    {
+      "path": "review/src/receiver-host.mts",
+      "source": "review/src/receiver-host.mts",
+      "gitBlob": "785d4fb95381074b7f52a40617a72f8cba1b2de5",
+      "bytes": 7838,
+      "sha256": "1ab63b0da35719fd3ac82f5dabd92d659545ae0765b81bb99c139e963ce50be7"
+    },
+    {
+      "path": "review/src/repository-v2.mts",
+      "source": "review/src/repository-v2.mts",
+      "gitBlob": "111398f330ae108e9826191bc622eba4e8968ea4",
+      "bytes": 9848,
+      "sha256": "c72635347db0447d2b3240f565200ed995a7128fd10ec361daffb69dbc449623"
+    },
+    {
+      "path": "review/src/router.mts",
+      "source": "review/src/router.mts",
+      "gitBlob": "fee4cc8d522217968d4d8aeca7909a25d873e38e",
+      "bytes": 41181,
+      "sha256": "65d10ff2121f5237745b3ca5aa528a950527d6870ec3423c514e254ae2d3b641"
+    },
+    {
+      "path": "review/src/self-heal.mts",
+      "source": "review/src/self-heal.mts",
+      "gitBlob": "5489c82fde8c919ad15b127c8b6ba090083a98cb",
+      "bytes": 12995,
+      "sha256": "9ef9fa3ef3f7f1d67034e829e8cd789667484d9f7b49b6a32e03de84cfd6ce89"
+    },
+    {
+      "path": "review/src/site-handoff.mts",
+      "source": "review/src/site-handoff.mts",
+      "gitBlob": "983a61cd1409ade370741206624364054a8a891a",
+      "bytes": 5652,
+      "sha256": "7f354328af4e9b820d6a679e0a1437349b189132ee8714bd67363ffd5fb9ffe4"
+    },
+    {
+      "path": "review/src/site-observations.mts",
+      "source": "review/src/site-observations.mts",
+      "gitBlob": "e20afb87fa41e680d69e1daf1e8f7634f209265e",
+      "bytes": 7335,
+      "sha256": "649fda0bd95edd30f0ba38c1f6f5e790f473d2182da451b93ead1f3a5281cb92"
+    },
+    {
+      "path": "review/src/sqlite-dispatch.mts",
+      "source": "review/src/sqlite-dispatch.mts",
+      "gitBlob": "5ed13e437fa2f6e4c72c8b1b2cd2edca9df0a541",
+      "bytes": 15234,
+      "sha256": "7b0e2465d18e7eaf199aece287e9d11863b5df240a9dc15b9c28eaddafda1a32"
+    },
+    {
+      "path": "review/src/study.mts",
+      "source": "review/src/study.mts",
+      "gitBlob": "e1b903320058e40b0769a0b7f0c6d2ee6048dcc9",
+      "bytes": 15403,
+      "sha256": "008e9eecccabb6724e7554f5e4a427a50b84c8ed30944b6f742541a6c7841ffd"
+    },
+    {
+      "path": "review/src/supervision.mts",
+      "source": "review/src/supervision.mts",
+      "gitBlob": "09985b958946ddaae93c03b334b0784983796c2d",
+      "bytes": 2263,
+      "sha256": "76cf76647aea32fb0b5a4b3a06bece91347706ed576caa79d8527b74ed865434"
+    },
+    {
+      "path": "review/src/task-commands.mts",
+      "source": "review/src/task-commands.mts",
+      "gitBlob": "5fa7457809caf6092c532d64ee59fe91a997e076",
+      "bytes": 3930,
+      "sha256": "db64a8950d497e876ce2d3cb00c7072dc066c2c20c22b8f5d1cf5c7b71b6fb7e"
+    },
+    {
+      "path": "review/src/task-plan.mts",
+      "source": "review/src/task-plan.mts",
+      "gitBlob": "fb142fa23603317b45be262f24a925a9f22f72de",
+      "bytes": 8452,
+      "sha256": "19ce91b542e908bf784533cfd629c115ef889df03b1d7af2a890e22e2e23bdc0"
+    },
+    {
+      "path": "review/src/worker-report.mts",
+      "source": "review/src/worker-report.mts",
+      "gitBlob": "eba378213b96cfca4970c885f5cb0432793e4994",
+      "bytes": 2762,
+      "sha256": "f753ef1017b8c03196b0b61bb51f2f0d277fdd9dec7ccac8ba4c252438c80b14"
+    },
+    {
+      "path": "review/tsconfig.json",
+      "source": "review/tsconfig.json",
+      "gitBlob": "38ef9231e5a6824fbfcc16647ecbdcf92d2efae4",
+      "bytes": 383,
+      "sha256": "be8e9c1440d2ba161683999021f14e34104e47d99bcdd0d2af21e333678cdf8e"
+    }
+  ],
+  "liveData": {
+    "sourceManifestSHA256": "bbe43d1d693347252fe75b5a3e88da9bc312eae8ecfa9e96e3ac1cc7be376066",
+    "liveCommit": "21ed5fe98a7c954a70878f29f5e2eef9bf5ab4f8",
+    "nativeCommit": "f47636955e103fc7d302e212dccaa88514da9502",
+    "clientCommit": "b3e3956d06aa7340165269987328d254f15e8785",
+    "containsExecutable": false,
+    "containsBundledNode": false,
+    "containsSignedManifest": false,
+    "registeredHost": false,
+    "releaseAllowed": false,
+    "formalCandidateRoots": [
+      "agent.mjs",
+      "formal-host.mjs",
+      "presentation.mjs",
+      "transport/original-owned-pipe.mjs",
+      "windows.mjs",
+      "worker-link.mjs"
+    ],
+    "formalReachable": [
+      "agent.mjs",
+      "common-epoch.mjs",
+      "delivery.mjs",
+      "formal-host.mjs",
+      "formal-model-authorization.mjs",
+      "formal-ports.cjs",
+      "local-mailbox.mjs",
+      "ports.cjs",
+      "presentation.mjs",
+      "research.mjs",
+      "scope.mjs",
+      "store.mjs",
+      "supervisor.mjs",
+      "transport/original-owned-pipe.mjs",
+      "window-authority.mjs",
+      "windows.mjs",
+      "worker-link.mjs"
+    ],
+    "buildOnly": [
+      "agent/native-policy.cjs"
+    ],
+    "compatibleCoreClientInputs": [
+      {
+        "relativePath": "client/outputs/orca-super-agent/contract-v2.mjs",
+        "sha256": "13b10a4f8a2ec0439f378004bff76c2884cfffe1c94aa06b3d66da331ab10d73"
+      },
+      {
+        "relativePath": "client/outputs/orca-super-agent/control-flow.mjs",
+        "sha256": "28ffa7af085e8568baddcdff590ea357d411a9ed7a3282cd2a91b83152d0b2f5"
+      },
+      {
+        "relativePath": "client/outputs/orca-super-agent/operation-journal.mjs",
+        "sha256": "23481325057591cc52587f2d5a9107e0413804132cf45d0b7aedc843c82c0d04"
+      },
+      {
+        "relativePath": "client/outputs/orca-super-agent/policy-decisions.mjs",
+        "sha256": "8b96aef3f4b7f25a2a5f63fa32430726002098b6c05e6d3c5cf83bf50c07cf70"
+      },
+      {
+        "relativePath": "client/outputs/orca-super-agent/execution-fence.mjs",
+        "sha256": "abb854b60d6d1a990fa92aee96f68265fffc71bdb967414d91060426109b305c"
+      },
+      {
+        "relativePath": "client/outputs/orca-super-agent/native-v2.mjs",
+        "sha256": "73820a58dde232960e0a980b6e786c7c1c64b355ea2c1c855f7dba0ff91df419"
+      },
+      {
+        "relativePath": "client/outputs/orca-super-agent/model-v2.mjs",
+        "sha256": "6b06b48a9cb0f5f16e1013e2ed40ab774da4a510449e21cdf643c4e66d3d5d6c"
+      }
+    ],
+    "files": [
+      {
+        "path": "live-data/agent/agent.mjs",
+        "bytes": 31743,
+        "sha256": "5037ff9a5b184af321a18732b1244938b5a475350f0b03663e983cbd579f9746",
+        "sourceManifestEntry": "agent/agent.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "delivery.mjs",
+          "ports.cjs",
+          "research.mjs",
+          "scope.mjs",
+          "store.mjs",
+          "supervisor.mjs",
+          "windows.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/common-epoch.mjs",
+        "bytes": 7878,
+        "sha256": "f03983774931618a42c205dd2bf4763500b5d4e15c133114d479a7208eba00e0",
+        "sourceManifestEntry": "agent/common-epoch.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "scope.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/delivery.mjs",
+        "bytes": 6106,
+        "sha256": "fb1a88ef24e7ec69e28621726b2b6032b0fd9c1ebf322c01c258eb9dffbe4883",
+        "sourceManifestEntry": "agent/delivery.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "ports.cjs",
+          "scope.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/formal-host.mjs",
+        "bytes": 16196,
+        "sha256": "a76144e4f877053c2d508eeaec2c2673f784baf1ea1c04b9975a810d181b39ec",
+        "sourceManifestEntry": "agent/formal-host.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "formal-model-authorization.mjs",
+          "formal-ports.cjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/formal-inputs.json",
+        "bytes": 2257,
+        "sha256": "757f9c296843044257951a4374d6f51ecdf3fc6cd321e7d66529b15335b0d844",
+        "sourceManifestEntry": "formal-inputs.json"
+      },
+      {
+        "path": "live-data/agent/formal-model-authorization.mjs",
+        "bytes": 1407,
+        "sha256": "7718af29e5a32d720f987516047d076b7292ca8fe433414fade8085c530e2942",
+        "sourceManifestEntry": "agent/formal-model-authorization.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": []
+      },
+      {
+        "path": "live-data/agent/formal-ports.cjs",
+        "bytes": 58133,
+        "sha256": "495623f799a5739d484f69018cddef32f328df03644574f4328693236221ccf8",
+        "sourceManifestEntry": "agent/formal-ports.cjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": []
+      },
+      {
+        "path": "live-data/agent/handshake.cjs",
+        "bytes": 49344,
+        "sha256": "670aa68c135585926954d6c0f749ab7dd8ceef841dab4c5c70763a87440b9172",
+        "sourceManifestEntry": "agent/handshake.cjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": []
+      },
+      {
+        "path": "live-data/agent/inputs.json",
+        "bytes": 20272,
+        "sha256": "ec88671004ec47ac194e52d45c49056c3ddc1c85b1c32bc13e84b2d5c0f6031c",
+        "sourceManifestEntry": "inputs.json"
+      },
+      {
+        "path": "live-data/agent/intake.mjs",
+        "bytes": 577,
+        "sha256": "978383d1601eb52482cda1adb1134a9258b03f769935d0cfee28c50dcfa27fe9",
+        "sourceManifestEntry": "agent/intake.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "agent.mjs",
+          "presentation.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/local-mailbox.mjs",
+        "bytes": 8002,
+        "sha256": "82011173e1f97cd6ef08c7f557b95b531de8cd3653576be25f64e7cc2d396a86",
+        "sourceManifestEntry": "agent/local-mailbox.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "common-epoch.mjs",
+          "ports.cjs",
+          "scope.mjs",
+          "store.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/native-policy.cjs",
+        "bytes": 201293,
+        "sha256": "290cc5e6cb01bea74429cbd2915759e30c1361431a2b7eefe55f439e4aa409b6",
+        "sourceManifestEntry": "agent/native-policy.cjs",
+        "external": [
+          "semver",
+          "zod"
+        ],
+        "dynamicLoaders": [
+          "createRequire at 4879",
+          "installSiblingRequire at 4885"
+        ],
+        "relativeDependencies": []
+      },
+      {
+        "path": "live-data/agent/ports.cjs",
+        "bytes": 90049,
+        "sha256": "8b42a74d92331b95d3d2f6e35987b4f4de6006db1fad806af7f508ef5f8ee51a",
+        "sourceManifestEntry": "agent/ports.cjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": []
+      },
+      {
+        "path": "live-data/agent/presentation.mjs",
+        "bytes": 11586,
+        "sha256": "e8ed9e3d623ddddc6fe787fd0ddc1ada7a257fbfd9f888805960d0c205d98d95",
+        "sourceManifestEntry": "agent/presentation.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "scope.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/research.mjs",
+        "bytes": 9253,
+        "sha256": "b91bda3446bedc07d0d5508cf4be1ed76b95a342e870a4a2280e7c9233e93ca8",
+        "sourceManifestEntry": "agent/research.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "ports.cjs",
+          "scope.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/scope.mjs",
+        "bytes": 12706,
+        "sha256": "2e6475b7c5273123e976199b96a4750efe446a54cfe40325546bd324af3b73ac",
+        "sourceManifestEntry": "agent/scope.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "formal-model-authorization.mjs",
+          "ports.cjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/store.mjs",
+        "bytes": 22281,
+        "sha256": "37d8d17593f4186a9260993002d99f79d118fb5612e267d3554d11a123c81a1d",
+        "sourceManifestEntry": "agent/store.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "scope.mjs",
+          "window-authority.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/supervisor.mjs",
+        "bytes": 7857,
+        "sha256": "3f82e426afc1ba8e5ac5000c028ee213a327589c5f18e7020973c4746317a584",
+        "sourceManifestEntry": "agent/supervisor.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "scope.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/transport/original-owned-pipe.mjs",
+        "bytes": 18353,
+        "sha256": "17d08d650e1565dde592a8b7867c329fb6df67351027f474e86d443028e52492",
+        "sourceManifestEntry": "agent/transport/original-owned-pipe.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "common-epoch.mjs",
+          "local-mailbox.mjs",
+          "ports.cjs",
+          "scope.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/window-authority.mjs",
+        "bytes": 13850,
+        "sha256": "70088300b708debec7aa47f142baa7637634393b2ada18780bb89492b6e1735c",
+        "sourceManifestEntry": "agent/window-authority.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "scope.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/windows.mjs",
+        "bytes": 11446,
+        "sha256": "3a98d871fc4e317e00f001a9aafcd72145d5929ba53f08e196ba259c549f4f6a",
+        "sourceManifestEntry": "agent/windows.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "ports.cjs",
+          "scope.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/worker-client.mjs",
+        "bytes": 5277,
+        "sha256": "37a79f5992446cf5ad4a9062f14eb17d7b20a8c61b85b4ec958f617c690e2757",
+        "sourceManifestEntry": "agent/worker-client.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "common-epoch.mjs",
+          "local-mailbox.mjs",
+          "scope.mjs",
+          "worker-link.mjs"
+        ]
+      },
+      {
+        "path": "live-data/agent/worker-link.mjs",
+        "bytes": 12445,
+        "sha256": "9649717c96810f3094d6beed07b70cca9eed3024263e765e441bcfbf1cde0fe9",
+        "sourceManifestEntry": "agent/worker-link.mjs",
+        "external": [],
+        "dynamicLoaders": [],
+        "relativeDependencies": [
+          "common-epoch.mjs",
+          "scope.mjs"
+        ]
+      }
+    ],
+    "nativeAuthoritySources": [
+      {
+        "relativePath": "src/main/runtime/orchestration/db/messages/native-terminal-mail-original.ts",
+        "gitBlob": "7d1ece26fc770415c32cd92d3883a62bf2f447f2",
+        "bytes": 43975,
+        "sha256": "132a0b92c94a6e7a74cbb6b225e1d424a3beb64f84755c3d591a63aea17ce0c2"
+      },
+      {
+        "relativePath": "src/main/runtime/rpc/super-agent-native-owner-main-composition.ts",
+        "gitBlob": "689546194220f07d43f770b66eb28b51636cf5ba",
+        "bytes": 29494,
+        "sha256": "5cdf5c5ad96fb4c15af11cce0cb73f6db33a18cab45548222650e79c90d80a7a"
+      }
+    ]
+  }
+}

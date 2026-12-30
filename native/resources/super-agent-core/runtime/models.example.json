@@ -1,0 +1,52 @@
+{
+  "mode": "orca",
+  "projectPath": "C:/path/to/your/local/git-repository",
+  "dataDir": "./state",
+  "maxParallel": 2,
+  "pollMs": 2500,
+  "quotaCooldownMs": 86400000,
+  "router": {
+    "provider": "gemini-cli",
+    "model": "gemini-4-hydrogen",
+    "effort": "low",
+    "policy": "ambiguous",
+    "timeoutMs": 22000
+  },
+  "workers": [
+    {
+      "id": "deepseek-investigate",
+      "agent": "dsh",
+      "model": "[\"deepseek-official\",\"deepseek-v4.1-flash\"]",
+      "effort": "low",
+      "surface": "chat",
+      "roles": ["investigate", "verify", "deep"],
+      "family": "deepseek",
+      "capabilities": ["investigation", "verification", "reasoning"],
+      "effortLevels": { "routine": "low", "complex": "high", "hard": "max" },
+      "priority": -3
+    },
+    {
+      "id": "sol-implement",
+      "agent": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "surface": "chat",
+      "roles": ["implement", "investigate", "coding"],
+      "family": "openai",
+      "capabilities": ["coding"],
+      "effortLevels": { "routine": "low", "complex": "low", "hard": "low" }
+    },
+    {
+      "id": "gemini-frontend",
+      "agent": "antigravity",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "surface": "chat",
+      "roles": ["investigate", "implement", "verify"],
+      "family": "gemini",
+      "capabilities": ["frontend", "visual", "docs", "verification"],
+      "effortLevels": { "routine": "low", "complex": "medium", "hard": "high" },
+      "priority": 4
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "name":"orca-super-agent-typed-core",
+  "private":true,
+  "type":"module",
+  "scripts":{"build":"tsc -p tsconfig.json","check-generated":"node check-generated.mjs","audit":"npm run check-generated && node red-green.mjs"},
+  "devDependencies":{"typescript":"5.9.3","@types/node":"22.15.30","z3-solver":"4.15.4"}
+}

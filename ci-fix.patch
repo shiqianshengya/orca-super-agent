@@ -1,0 +1,22 @@
+diff --git a/.github/workflows/orca-windows-local-only.yml b/.github/workflows/orca-windows-local-only.yml
+index 7197483..641e91e 100644
+--- a/.github/workflows/orca-windows-local-only.yml
++++ b/.github/workflows/orca-windows-local-only.yml
+@@ -46,7 +46,7 @@ jobs:
+               'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL','ELECTRON_OVERRIDE_DIST_PATH',
+               'ORCA_REUSE_PREPARED_NATIVE_RUNTIME','ORCA_ORCAD_PREBUILT_SLOTS_DIR',
+               'ORCA_UNIT_MODULE_CACHE_PATH','ORCA_ORCAD_STANDALONE_BUN','ORCA_WSL_GUEST_OUT_ROOT')) {
+-            [Environment]::SetEnvironmentVariable($name,$null,'Process')
++            Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue
+           }
+           $root = Join-Path $env:RUNNER_TEMP 'orca-product-local-ci'
+           if (Test-Path -LiteralPath $root) { throw 'Fresh isolated run directory required' }
+@@ -137,7 +137,7 @@ jobs:
+             $si.FileName=$Program; $si.WorkingDirectory=$Cwd; $si.UseShellExecute=$false
+             $si.RedirectStandardOutput=$true; $si.RedirectStandardError=$true; $si.CreateNoWindow=$true
+             foreach($arg in $Argv){ $si.ArgumentList.Add($arg) }
+-            foreach($environmentKey in @('GITHUB_ENV','GITHUB_OUTPUT','GITHUB_PATH','GITHUB_STEP_SUMMARY','GITHUB_STATE','ACTIONS_RUNTIME_TOKEN','ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL','ACTIONS_CACHE_URL','ACTIONS_RESULTS_URL','GH_TOKEN','GITHUB_TOKEN')) {
++            foreach($environmentKey in @('ORCA_WSL_GUEST_OUT_ROOT','GITHUB_ENV','GITHUB_OUTPUT','GITHUB_PATH','GITHUB_STEP_SUMMARY','GITHUB_STATE','ACTIONS_RUNTIME_TOKEN','ACTIONS_ID_TOKEN_REQUEST_TOKEN','ACTIONS_ID_TOKEN_REQUEST_URL','ACTIONS_CACHE_URL','ACTIONS_RESULTS_URL','GH_TOKEN','GITHUB_TOKEN')) {
+               $null=$si.Environment.Remove($environmentKey)
+             }
+             $p=[Diagnostics.Process]::new();$p.StartInfo=$si

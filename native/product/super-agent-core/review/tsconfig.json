@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "strict": true, "noUncheckedIndexedAccess": true, "exactOptionalPropertyTypes": true,
+    "noEmitOnError": true, "noImplicitOverride": true, "types": ["node"],
+    "rootDir": "src", "outDir": "../outputs/orca-super-agent", "newLine": "lf"
+  },
+  "include": ["src/**/*.mts"]
+}

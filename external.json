@@ -1,0 +1,640 @@
+{
+  "scope": "Unchanged third-party targets only; NOT locally rebuilt or authorized for new download/signing",
+  "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+  "upstreamSourceTree": "e5edcb85007189f25743133f0ddbb8a503a2b874",
+  "releaseAsset": {
+    "id": 835642460,
+    "sha256": "sha256:4188c17dc11f6d2f85f13e9d88cc6bb99419b3c9fd9620375bc7b94de492b605",
+    "bytes": 219279120,
+    "officialTagSigned": false,
+    "officialCiRun": 47488968294,
+    "workflowPolicySHA": "013049da00b266b9e02e31aac175c83ead447e3c",
+    "githubAttestations": "404"
+  },
+  "signedInstallerEmbeddedArchive": {
+    "offset": 188108,
+    "bytes": 218668656,
+    "sha256": "bd9b49cbe9519bf0a937adb3ce9f0bfa01da21598ad8170146634cc0830d502d"
+  },
+  "archiveExtractedManifestSHA": "505e34e9fb8fe5f34293a8cbe08c996cbf2b97c5263cb666d8e662f14e7cb34e",
+  "scopedEqualTree": [
+    "040000 tree 29a87a976554c5bb8361402d53e181823e1578ee\t.github",
+    "100644 blob 1c99cf0e80935dc79a726b43fb1a9de36e07ad46\tconfig/.bun-version",
+    "100644 blob a66381de2d9eba3725961f4778abc0fbc3e45fde\tconfig/bundled-ripgrep-resources.cjs",
+    "040000 tree aa362d3a9cdee208c23822936aad4fc822409a0a\tconfig/patches",
+    "100644 blob 0a9bba4f0b8eab0e0f3b8043cccaa24c3edfbc9a\tconfig/pnpmfile.cjs",
+    "040000 tree 26b87dab48ede80afc7018fa81d151845d31237b\tconfig/scripts/native-build",
+    "040000 tree 3d1cfd1c0be3a1311f5778ca7244554e7149d50c\tconfig/scripts/node-server",
+    "040000 tree 54635b00a112e19545c0eed47e1841bd2998a300\tconfig/scripts/orcad-distribution",
+    "100644 blob f30bff87967ca3453fd71cfd19ad62ae94a06b99\tconfig/windows-package-architecture.cjs",
+    "040000 tree 81fbdb691d7519aa7f0c984422b872f344b225d1\tnative/journal-file-lock",
+    "040000 tree c698caab9b365bf17a942243366606f0825ed575\tnative/provider-exec",
+    "040000 tree eefd272973faa95277802bb9fdd082c7305f83dd\tnative/windows-cli-launcher",
+    "040000 tree 8552831afefa28f391d77da3b0cf5124fff49411\tnative/windows-security",
+    "100644 blob 02e5d1043e390613b744b874c7ff727b20a0d44d\tpackage.json",
+    "100644 blob 938f9b711a76524994e618894ffd1a323dbcc316\tpnpm-lock.yaml",
+    "100644 blob 56e7706376879923a83f95dd3e71343bdac8352a\tpnpm-workspace.yaml",
+    "100644 blob d73c40f4af3b8088b935cab4beb448496031096b\tresources/build/icon.ico",
+    "040000 tree df861698c843119682ec9d55ec0d6cdaa91b0b18\tsrc/main/orcad/artifact-slots",
+    "040000 tree 48928b99e314ae2977f9f61c2b9c119841cb6a89\tsrc/packages/process-host",
+    "040000 tree 0aea6c200794a16d84640c7f784018b398f3ff7e\tsrc/shared/node-runtime",
+    "040000 tree b13ace77e22ed069e2eb70894f8436615bbe16ff\tsrc/shared/remote-runtime/orcad-distribution"
+  ],
+  "count": 66,
+  "files": [
+    {
+      "path": "targets/darwin-arm64/.server-target",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-arm64/.server-target",
+      "sha256": "8d881856b9e9a2991794a6cb91599bddc227db867a3ff50402438c3d5a02cb57",
+      "bytes": 13,
+      "target": "darwin-arm64",
+      "kind": "target-marker"
+    },
+    {
+      "path": "targets/darwin-arm64/.runtime-node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-arm64/.runtime-node",
+      "sha256": "924cc0718326f99fa95d66c6003b48fe34f73cd36add22bf92b7fec1239ce9f3",
+      "bytes": 65,
+      "target": "darwin-arm64",
+      "kind": "pinned-runtime-marker"
+    },
+    {
+      "path": "targets/darwin-arm64/node_modules/@parcel/watcher/watcher.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-arm64/node_modules/@parcel/watcher/watcher.node",
+      "sha256": "ab8bc3d89413ab68ddca894b9b0a217c9209dace11a2056f299d144fba38f230",
+      "bytes": 326112,
+      "target": "darwin-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-arm64/node_modules/node-pty/build/Release/journal-file-lock",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-arm64/node_modules/node-pty/build/Release/journal-file-lock",
+      "sha256": "24228e06cd9d236d739a70a13ea7ce1d0551b8cdc6d41b6f01b892b2db2f39a8",
+      "bytes": 34400,
+      "target": "darwin-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-arm64/node_modules/node-pty/build/Release/pty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-arm64/node_modules/node-pty/build/Release/pty.node",
+      "sha256": "849892cee20ae3b98872d65226d6ba39773da3a7220ee9b95cce2cc665575804",
+      "bytes": 134008,
+      "target": "darwin-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-arm64/node_modules/node-pty/build/Release/spawn-helper",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-arm64/node_modules/node-pty/build/Release/spawn-helper",
+      "sha256": "166adb4541591e5c37f08c4c6be00c3a4fd24a560a38aa8618ce47a3cec79523",
+      "bytes": 50592,
+      "target": "darwin-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-arm64/ripgrep/darwin-arm64/rg",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "ripgrep/darwin-arm64/rg",
+      "sha256": "6ef40346bf31fcce79d9614c7745c198542925a0c7d4911e1ffe794c53392ac1",
+      "bytes": 4528512,
+      "target": "darwin-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-arm64/bin/orca-provider-exec",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-arm64/bin/orca-provider-exec",
+      "sha256": "b633742867c9b0a5d17cb8a04e6a6c22b5030df60fcff60a047e070cb5b93b5a",
+      "bytes": 70256,
+      "target": "darwin-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-x64/.server-target",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-x64/.server-target",
+      "sha256": "2c5ace2d43ad1f7672ed7d113ccf72b831ea468fa659cca1592d901c7066e5ec",
+      "bytes": 11,
+      "target": "darwin-x64",
+      "kind": "target-marker"
+    },
+    {
+      "path": "targets/darwin-x64/.runtime-node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-x64/.runtime-node",
+      "sha256": "486ae054988c2ebf51db275e2972d612dde32b91bc88d06ca212de9948752945",
+      "bytes": 65,
+      "target": "darwin-x64",
+      "kind": "pinned-runtime-marker"
+    },
+    {
+      "path": "targets/darwin-x64/node_modules/@parcel/watcher/watcher.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-x64/node_modules/@parcel/watcher/watcher.node",
+      "sha256": "60c098886f67801f27644d60cfe57201f5b8cca67c1897407349b0454a806eff",
+      "bytes": 329888,
+      "target": "darwin-x64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-x64/node_modules/node-pty/build/Release/journal-file-lock",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-x64/node_modules/node-pty/build/Release/journal-file-lock",
+      "sha256": "1d440af008cc177e13cabba661ce96998f5e0eaf66ee4c3e6d131c4bdceeecd1",
+      "bytes": 9448,
+      "target": "darwin-x64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-x64/node_modules/node-pty/build/Release/pty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-x64/node_modules/node-pty/build/Release/pty.node",
+      "sha256": "cd5b9f33a2653b31c06daad2c917b4d1868113000492dff177c00f3319775383",
+      "bytes": 97616,
+      "target": "darwin-x64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-x64/node_modules/node-pty/build/Release/spawn-helper",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-x64/node_modules/node-pty/build/Release/spawn-helper",
+      "sha256": "a7a871337139f6b47184ac8a9ca920bf9ab573aa49d94e230a56f12a0f5c1475",
+      "bytes": 9344,
+      "target": "darwin-x64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-x64/ripgrep/darwin-x64/rg",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "ripgrep/darwin-x64/rg",
+      "sha256": "f999495980a5e6f1e7d26461ef5768b4013a62df610ed7d77a8b2de247a5b228",
+      "bytes": 4742676,
+      "target": "darwin-x64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/darwin-x64/bin/orca-provider-exec",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/darwin-x64/bin/orca-provider-exec",
+      "sha256": "5ec265c9c7964af21a0d96a3714f1f20d21d66a84bdf446b03d1eb54de3ed356",
+      "bytes": 36864,
+      "target": "darwin-x64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-glibc/.server-target",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-glibc/.server-target",
+      "sha256": "71fdd002e8a09963523a72fa1f611ec06f454c33525130b0a404f089a100b158",
+      "bytes": 18,
+      "target": "linux-arm64-glibc",
+      "kind": "target-marker"
+    },
+    {
+      "path": "targets/linux-arm64-glibc/.runtime-node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-glibc/.runtime-node",
+      "sha256": "693fb7934472f1e823097e9652738ebbe843dcc90252587d5c0df99ba36f8fc7",
+      "bytes": 65,
+      "target": "linux-arm64-glibc",
+      "kind": "pinned-runtime-marker"
+    },
+    {
+      "path": "targets/linux-arm64-glibc/node_modules/@parcel/watcher/watcher.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-glibc/node_modules/@parcel/watcher/watcher.node",
+      "sha256": "7c05ea16fe5d983c4bab7b39abe07c3622bfbc7acdbce9c816a6d1936d855222",
+      "bytes": 469976,
+      "target": "linux-arm64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-glibc/node_modules/node-pty/build/Release/journal-file-lock",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-glibc/node_modules/node-pty/build/Release/journal-file-lock",
+      "sha256": "079678a2559ef97cbaa7cb5366057236cd5b744362cab3bb286000c24e030212",
+      "bytes": 209328,
+      "target": "linux-arm64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-glibc/node_modules/node-pty/build/Release/pty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-glibc/node_modules/node-pty/build/Release/pty.node",
+      "sha256": "47e9e6b7ba3311e9ba1675494f1a1b478e6ddf93231afe1c978c68c34e242b52",
+      "bytes": 213872,
+      "target": "linux-arm64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-glibc/ripgrep/linux-arm64/rg",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "ripgrep/linux-arm64/rg",
+      "sha256": "e152ea689d6e8420357e592f0d8253b96476c164118ca3e6e13074fa1705ddda",
+      "bytes": 4771240,
+      "target": "linux-arm64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-glibc/bin/orca-provider-exec",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-glibc/bin/orca-provider-exec",
+      "sha256": "f75e16b04b2fa96cb57994e4a7237141795d9d47c9588dea689c68a4fd7537ff",
+      "bytes": 212560,
+      "target": "linux-arm64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc/.server-target",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc/.server-target",
+      "sha256": "ffed780ac8653bacfdaa1dd591acf15a0f9c969d0097cc51cfef2ea54952fd98",
+      "bytes": 16,
+      "target": "linux-x64-glibc",
+      "kind": "target-marker"
+    },
+    {
+      "path": "targets/linux-x64-glibc/.runtime-node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc/.runtime-node",
+      "sha256": "487509ecc0bfc7c614b3835e694431262ab01e9f5f29a4d3f9d4d0291f6704b2",
+      "bytes": 65,
+      "target": "linux-x64-glibc",
+      "kind": "pinned-runtime-marker"
+    },
+    {
+      "path": "targets/linux-x64-glibc/node_modules/@parcel/watcher/watcher.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc/node_modules/@parcel/watcher/watcher.node",
+      "sha256": "f5a86a5231fb33c6c1830649eafd2c9e72647edb45aad753148d08cee6a42dea",
+      "bytes": 523152,
+      "target": "linux-x64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc/node_modules/node-pty/build/Release/journal-file-lock",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc/node_modules/node-pty/build/Release/journal-file-lock",
+      "sha256": "44140bc41d10988edb26fa5705e5bbaa075eb30935038e9708c7129a4c704256",
+      "bytes": 23480,
+      "target": "linux-x64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc/node_modules/node-pty/build/Release/pty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc/node_modules/node-pty/build/Release/pty.node",
+      "sha256": "a9f3a3fd94804f146e3f031a883e9dbd08827ea09fbbf5cb4fcf636433e3e16b",
+      "bytes": 77288,
+      "target": "linux-x64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc/ripgrep/linux-x64/rg",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "ripgrep/linux-x64/rg",
+      "sha256": "193906679498de4d939345b937fa24e0e69a03c244bd70c859f5e41232713f21",
+      "bytes": 5728032,
+      "target": "linux-x64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc/bin/orca-provider-exec",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc/bin/orca-provider-exec",
+      "sha256": "a95a502e9404e955a578b493127d1f49efbb36b58cc596af0b5b263559c940e2",
+      "bytes": 43088,
+      "target": "linux-x64-glibc",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-musl/.server-target",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-musl/.server-target",
+      "sha256": "9054b0b271cb949791124f04098a2dff343a8117df3824a874087a0fda1faf7c",
+      "bytes": 17,
+      "target": "linux-arm64-musl",
+      "kind": "target-marker"
+    },
+    {
+      "path": "targets/linux-arm64-musl/.runtime-node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-musl/.runtime-node",
+      "sha256": "dcdc10578372006c09cbc23ced2882f0dde4ba65636eed64dd2606a7a6417f41",
+      "bytes": 65,
+      "target": "linux-arm64-musl",
+      "kind": "pinned-runtime-marker"
+    },
+    {
+      "path": "targets/linux-arm64-musl/node_modules/@parcel/watcher/watcher.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-musl/node_modules/@parcel/watcher/watcher.node",
+      "sha256": "d2851a5a42053a91f8df28e0f81da539809cd2f30752215a6a10358113194cc6",
+      "bytes": 478000,
+      "target": "linux-arm64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-musl/node_modules/node-pty/build/Release/journal-file-lock",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-musl/node_modules/node-pty/build/Release/journal-file-lock",
+      "sha256": "174304ad30cc865c7e1740d0314644b52d0f730f7266f169be48e6907f616b59",
+      "bytes": 73640,
+      "target": "linux-arm64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-musl/node_modules/node-pty/build/Release/pty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-musl/node_modules/node-pty/build/Release/pty.node",
+      "sha256": "7dbeb4dc3f024d47eba885e2f050082b7c20e56068628954a7565483c6c7cc38",
+      "bytes": 82472,
+      "target": "linux-arm64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-musl/ripgrep/linux-arm64/rg",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "ripgrep/linux-arm64/rg",
+      "sha256": "e152ea689d6e8420357e592f0d8253b96476c164118ca3e6e13074fa1705ddda",
+      "bytes": 4771240,
+      "target": "linux-arm64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-arm64-musl/bin/orca-provider-exec",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-arm64-musl/bin/orca-provider-exec",
+      "sha256": "b747d3bef4a2d2d385c51bdaeea405b7c713bb41247a7b95352521cb1dbbcf75",
+      "bytes": 76536,
+      "target": "linux-arm64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-musl/.server-target",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-musl/.server-target",
+      "sha256": "ba69a3e982cc2a74091968fe45c3b60a93bd383b277f62c0b0d779003cfd8667",
+      "bytes": 15,
+      "target": "linux-x64-musl",
+      "kind": "target-marker"
+    },
+    {
+      "path": "targets/linux-x64-musl/.runtime-node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-musl/.runtime-node",
+      "sha256": "cad9c678286b3f1d65f1b016f55915a959ee3d1a64ba52b3afc2a7c794d9e552",
+      "bytes": 65,
+      "target": "linux-x64-musl",
+      "kind": "pinned-runtime-marker"
+    },
+    {
+      "path": "targets/linux-x64-musl/node_modules/@parcel/watcher/watcher.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-musl/node_modules/@parcel/watcher/watcher.node",
+      "sha256": "fea0cee2d578a5aa62c6cdceb61bc4392031d5a3c37a75afb4a3e109a99061f6",
+      "bytes": 511160,
+      "target": "linux-x64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-musl/node_modules/node-pty/build/Release/journal-file-lock",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-musl/node_modules/node-pty/build/Release/journal-file-lock",
+      "sha256": "7a9c269aa95805fb8bbc557bce8efcf71682a5bbc2f7e075859c8edff67fd9cb",
+      "bytes": 19112,
+      "target": "linux-x64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-musl/node_modules/node-pty/build/Release/pty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-musl/node_modules/node-pty/build/Release/pty.node",
+      "sha256": "df19f26b2211014d4bf11fc13e18f80cfc75f327628ee6f073f936afae73c92f",
+      "bytes": 89320,
+      "target": "linux-x64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-musl/ripgrep/linux-x64/rg",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "ripgrep/linux-x64/rg",
+      "sha256": "193906679498de4d939345b937fa24e0e69a03c244bd70c859f5e41232713f21",
+      "bytes": 5728032,
+      "target": "linux-x64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-musl/bin/orca-provider-exec",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-musl/bin/orca-provider-exec",
+      "sha256": "01718559b680aded08180054472603281fdcf8644537c91e11e07df279e858ef",
+      "bytes": 38344,
+      "target": "linux-x64-musl",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/.server-target",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/.server-target",
+      "sha256": "bfe7ef81988d092c602bf7ec846c92e9cc3efd47e836c63e5fc93b6b3cf3e8a9",
+      "bytes": 12,
+      "target": "win32-arm64",
+      "kind": "target-marker"
+    },
+    {
+      "path": "targets/win32-arm64/.runtime-node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/.runtime-node",
+      "sha256": "168bd54091de1b857b0dd10ef8d3b99d95cca93155be5d71c5e982b5a872d30e",
+      "bytes": 65,
+      "target": "win32-arm64",
+      "kind": "pinned-runtime-marker"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/@parcel/watcher/watcher.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/@parcel/watcher/watcher.node",
+      "sha256": "59b1192c48c8a89392e716060d599f62ac7073e4f36eaf3c64cfec1100f87644",
+      "bytes": 569104,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/node-pty/build/Release/journal-file-lock.exe",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/node-pty/build/Release/journal-file-lock.exe",
+      "sha256": "7ebf37242081b472f82719d05188926d2e7d7e07c63fa435aa8a4f32ed1daf0e",
+      "bytes": 159016,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/node-pty/build/Release/conpty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/node-pty/build/Release/conpty.node",
+      "sha256": "52a1b108b88f7fb64f2c46cea93303d8dcbd18cf0781f67458d6c165ef0f4465",
+      "bytes": 2163472,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/node-pty/build/Release/conpty_console_list.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/node-pty/build/Release/conpty_console_list.node",
+      "sha256": "5186f6efe6266094e3f100fc6fd7d03f8c8eea6062f2c2de793b1506628448bd",
+      "bytes": 134440,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/node-pty/build/Release/conpty/conpty.dll",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/node-pty/build/Release/conpty/conpty.dll",
+      "sha256": "b6cca5f1081111f59e5255eec043d924ebd11a86d09986c0d121b680540b3380",
+      "bytes": 106528,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/node-pty/build/Release/conpty/OpenConsole.exe",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/node-pty/build/Release/conpty/OpenConsole.exe",
+      "sha256": "b7763ba27e80d5e84f9e60d1368ec2ddb25dfd10283336c0c9f3f252d35cb2f8",
+      "bytes": 1194024,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/node-pty/build/Release/pty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/node-pty/build/Release/pty.node",
+      "sha256": "787a98054cd422055e453b6092d6b74cbafab6e108f6fb3e1aea12b5d8e0a1e2",
+      "bytes": 305416,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/node-pty/build/Release/winpty.dll",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/node-pty/build/Release/winpty.dll",
+      "sha256": "acea22d4a31a507af232d2043835cd98a56f67d3de465774c827e6b01be7e238",
+      "bytes": 248080,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/node_modules/node-pty/build/Release/winpty-agent.exe",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/node_modules/node-pty/build/Release/winpty-agent.exe",
+      "sha256": "7b8805546c062c4dc6b0663b778e21fe2afbd0b9971f3238212d580db3636614",
+      "bytes": 298776,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/ripgrep/win32-arm64/rg.exe",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "ripgrep/win32-arm64/rg.exe",
+      "sha256": "f841d208f4988211c5fafcf327009aeec9e2467d90587b678abdf16752d43fef",
+      "bytes": 4896008,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/windows-process-tree.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/windows-process-tree.node",
+      "sha256": "6bb6d97724951a3c872730247177aae4ddec2d3c30a8c3b854da978912811def",
+      "bytes": 193328,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/windows-security.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/windows-security.node",
+      "sha256": "ee9dd9d1a7362f39680c8898e3c7b9b029d367e9c4b7735bdfcb4c1799beb88b",
+      "bytes": 193320,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/win32-arm64/bin/orca.exe",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/win32-arm64/bin/orca.exe",
+      "sha256": "ea50dd76bed61ea49fbaec3e8b51c4b02e47cc2146cae00cc0fa28fe167eeccc",
+      "bytes": 380680,
+      "target": "win32-arm64",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc217/.server-target",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc217/.server-target",
+      "sha256": "c68cb72de5f5bd4454cdd517b10d5ce40ac9499f143ee7c2b0f513be5aeb2ce5",
+      "bytes": 19,
+      "target": "linux-x64-glibc217",
+      "kind": "target-marker"
+    },
+    {
+      "path": "targets/linux-x64-glibc217/.runtime-node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc217/.runtime-node",
+      "sha256": "e06ef4118f02fd6eb69b6c121b85079900723337a2da8516a6d16be0a1aa6d4e",
+      "bytes": 65,
+      "target": "linux-x64-glibc217",
+      "kind": "pinned-runtime-marker"
+    },
+    {
+      "path": "targets/linux-x64-glibc217/node_modules/@parcel/watcher/watcher.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc217/node_modules/@parcel/watcher/watcher.node",
+      "sha256": "110f2f5f8078c6cd9cc2edb527946c52b6c8b46e6d6fffb5939382e3fa010772",
+      "bytes": 2474672,
+      "target": "linux-x64-glibc217",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc217/node_modules/node-pty/build/Release/journal-file-lock",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc217/node_modules/node-pty/build/Release/journal-file-lock",
+      "sha256": "80b5c0d8f453ff43846aaf115d1a957ee0206eab5665bdbb636dc0a5a01541e5",
+      "bytes": 17512,
+      "target": "linux-x64-glibc217",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc217/node_modules/node-pty/build/Release/pty.node",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc217/node_modules/node-pty/build/Release/pty.node",
+      "sha256": "26071fd15764db387645728b7e679922cf019215f68553b98cfe35ac1e8a6487",
+      "bytes": 406352,
+      "target": "linux-x64-glibc217",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc217/ripgrep/linux-x64/rg",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "ripgrep/linux-x64/rg",
+      "sha256": "193906679498de4d939345b937fa24e0e69a03c244bd70c859f5e41232713f21",
+      "bytes": 5728032,
+      "target": "linux-x64-glibc217",
+      "kind": "native-file"
+    },
+    {
+      "path": "targets/linux-x64-glibc217/bin/orca-provider-exec",
+      "source": "98bb6c116ee9f2844960515b787a1bfa1e281056",
+      "sourceRel": "orcad-template/targets/linux-x64-glibc217/bin/orca-provider-exec",
+      "sha256": "8c218073678fdb04be37e3af1bb071d64db4f2395806c6f636cd9b50ed83a52e",
+      "bytes": 37168,
+      "target": "linux-x64-glibc217",
+      "kind": "native-file"
+    }
+  ]
+}

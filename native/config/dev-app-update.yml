@@ -1,0 +1,4 @@
+provider: github
+owner: shiqianshengya
+repo: orca-super-agent
+updaterCacheDirName: orca-super-agent-updater

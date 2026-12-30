@@ -1,0 +1,1 @@
+{"version":3,"file":"windows-path-executable.d.ts","sourceRoot":"","sources":["../src/windows-path-executable.ts"],"names":[],"mappings":"AAkCA,wBAAgB,uBAAuB,CAAC,OAAO,EAAE,MAAM,GAAG,OAAO,CAQhE;AAuCD;;;;GAIG;AACH,wBAAgB,4BAA4B,CAC1C,OAAO,EAAE,MAAM,EACf,GAAG,GAAE,MAAM,CAAC,UAAwB,EACpC,QAAQ,GAAE,MAAM,CAAC,QAA2B,EAC5C,MAAM,GAAE,CAAC,QAAQ,EAAE,MAAM,KAAK,OAAuB,GACpD,MAAM,CAiCR"}

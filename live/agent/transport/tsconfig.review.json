@@ -1,0 +1,5 @@
+{
+ "extends":"../tsconfig.json",
+ "compilerOptions":{"rootDir":"..","outDir":"../../work/original-pipe-agent"},
+ "include":["original-owned-pipe.mts","../*.d.cts"]
+}

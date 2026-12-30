@@ -1,0 +1,24 @@
+{
+  "pins": {
+    "native": "f47636955e103fc7d302e212dccaa88514da9502",
+    "client": "b3e3956d06aa7340165269987328d254f15e8785"
+  },
+  "inputs": {
+    "native/src/main/runtime/orchestration/orchestration-error.ts": "2c100baefdc63c6f0d096a4cf614e5ce12c7324b4c34d69410a3bb4c5c90af6a",
+    "native/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-capacity.ts": "105dd0c46322de55abf567755b3adfd97af1aef542ad31d916b0a62ada76d3ec",
+    "native/src/main/runtime/orchestration/db/row-column-lists.ts": "f3fffaa479a08c84d0ff483da92990313ac714197985997357deceb730e8e638",
+    "native/src/shared/orchestration/orchestration-runtime-capabilities.ts": "a8f5734109883ef92f838124c78b96344929201fe4134f896c888a4a58b6b662",
+    "native/src/shared/orchestration/orchestration-retry-request-id.ts": "b662295f82ac1c6905ddb3112990aecae6e091fe22fc07852a0b3f02028b741d",
+    "native/src/main/runtime/orchestration/db/mutation-receipts/replay-only-request.ts": "002b6fc2dddcb002141c782cd796f64fcdb6d6368c19d256cdace00bb9380cab",
+    "native/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts": "b4dc0c21ceb989455280d6e454dc002d445e2fcb5d5c18e8c33a2a245dce9715",
+    "client/outputs/orca-super-agent/policy-decisions.mjs": "8b96aef3f4b7f25a2a5f63fa32430726002098b6c05e6d3c5cf83bf50c07cf70",
+    "client/outputs/orca-super-agent/control-flow.mjs": "28ffa7af085e8568baddcdff590ea357d411a9ed7a3282cd2a91b83152d0b2f5",
+    "client/outputs/orca-super-agent/contract-v2.mjs": "13b10a4f8a2ec0439f378004bff76c2884cfffe1c94aa06b3d66da331ab10d73",
+    "client/outputs/orca-super-agent/operation-journal.mjs": "23481325057591cc52587f2d5a9107e0413804132cf45d0b7aedc843c82c0d04",
+    "client/outputs/orca-super-agent/execution-fence.mjs": "abb854b60d6d1a990fa92aee96f68265fffc71bdb967414d91060426109b305c",
+    "client/outputs/orca-super-agent/native-v2.mjs": "73820a58dde232960e0a980b6e786c7c1c64b355ea2c1c855f7dba0ff91df419",
+    "client/outputs/orca-super-agent/model-v2.mjs": "6b06b48a9cb0f5f16e1013e2ed40ab774da4a510449e21cdf643c4e66d3d5d6c",
+    "live/agent/formal-ports.entry.ts": "45a2a425aa8ed0134ee40df6878ebff1c537ab03f09fcd0f1b05e555edc88706"
+  },
+  "outputSHA256": "495623f799a5739d484f69018cddef32f328df03644574f4328693236221ccf8"
+}
