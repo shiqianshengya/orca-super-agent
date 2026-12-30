@@ -1,0 +1,24 @@
+param([Parameter(Mandatory)][string]$Work,[Parameter(Mandatory)][string]$Evidence)
+$ErrorActionPreference='Stop'
+if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64'){throw 'only GitHub-hosted Windows x64'}
+$tools=Join-Path $Work 'tools';[void][IO.Directory]::CreateDirectory($tools);[void][IO.Directory]::CreateDirectory($Evidence)
+function GetPinned($uri,$dest,$hash,$alg='SHA256'){Invoke-WebRequest -Uri $uri -OutFile $dest -MaximumRetryCount 2;if((Get-FileHash -LiteralPath $dest -Algorithm $alg).Hash -ne $hash){throw "unexpected $alg $uri"}}
+$nodeZip=Join-Path $tools 'node.zip';GetPinned 'https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip' $nodeZip '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc'
+Expand-Archive -LiteralPath $nodeZip -DestinationPath $tools;$nodeDir=Join-Path $tools 'node-v24.24.0-win-x64';$node=Join-Path $nodeDir 'node.exe'
+if((Get-FileHash $node).Hash -ne '48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e'){throw 'Node.exe pin'}
+# Bind the native binary distribution to the exact wrapper pin declared in native/package.json.
+$wrapper=Join-Path $tools 'pnpm-wrapper.tgz'
+GetPinned 'https://registry.npmjs.org/pnpm/-/pnpm-12.18.0.tgz' $wrapper '9d7882d5dc82147ecfc4e062aa34834e0ad0296710a1837a1115ae012127d36b7109e321ac1598a1dd0a65597681b1e99917e12ed0d749eae91187943363beb3' 'SHA512'
+$pkgJson=& tar.exe -xOf $wrapper 'package/package.json';if($LASTEXITCODE){throw 'pnpm wrapper manifest'}
+$pkg=($pkgJson|Out-String|ConvertFrom-Json);if($pkg.version -ne '12.18.0' -or $pkg.optionalDependencies.'@pnpm/exe.win32-x64' -ne '12.18.0'){throw 'wrapper/native package association changed'}
+$pz=Join-Path $tools 'pnpm-win32-x64.tgz';$sig='5FJkghO7RLRkQpWxeVEygW9XsmnNuxzPfXbgwFWCHsFyFhpDn/vOdL88ToQEM0Kt5igdW5s6U0/IDH8Dvkt3pg==';GetPinned 'https://registry.npmjs.org/@pnpm/exe.win32-x64/-/exe.win32-x64-12.18.0.tgz' $pz ([Convert]::ToHexString([Convert]::FromBase64String($sig))) 'SHA512'
+$pnpmDir=Join-Path $tools 'pnpm';[void][IO.Directory]::CreateDirectory($pnpmDir);& tar.exe -xf $pz -C $pnpmDir;if($LASTEXITCODE){throw 'pnpm extraction'};$bin=Join-Path $pnpmDir 'package';$pnpm=Join-Path $bin 'pnpm.exe'
+$pnpmVersion=(& $pnpm --version |Out-String).Trim();if($LASTEXITCODE -or $pnpmVersion -ne '12.18.0'){throw 'pnpm pin'}
+$env:RUSTUP_TOOLCHAIN='1.101.0-x86_64-pc-windows-msvc';& rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal;if($LASTEXITCODE){throw 'Rust toolchain'};$rust=(& rustc -Vv |Out-String);if($LASTEXITCODE -or $rust -notmatch '(?m)^release: 1\.101\.0$' -or $rust -notmatch 'host: x86_64-pc-windows-msvc'){throw 'Rust pin'}
+$python=(Get-Command python.exe).Source;$pv=(& $python --version |Out-String).Trim();if($pv -ne 'Python 3.12.10' -or $LASTEXITCODE){throw 'Python pin'}
+$vs=& (Join-Path $PSScriptRoot 'select-vs.ps1') -Tools $tools
+$vc=Join-Path $vs.installationPath 'VC/Auxiliary/Build/vcvars64.bat';if(!(Test-Path $vc)){throw 'vcvars64 unavailable'}
+$toolVersion=[ordered]@{image=$env:ImageVersion;imageOS=$env:ImageOS;windows=[Environment]::OSVersion.Version.ToString();vs=$vs.catalog.productDisplayVersion;vsInstallation=$vs.installationVersion;python=$pv;rust=$rust;node=(& $node -v);nodeSha256=(Get-FileHash $node).Hash;pnpm=$pnpmVersion;pnpmSha256=(Get-FileHash $pnpm).Hash;pnpmArchiveSha512=[Convert]::ToHexString([Convert]::FromBase64String($sig));dotNetFx=(Get-Item "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe").VersionInfo.FileVersion}
+$toolVersion|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $Evidence 'toolchain.json') -Encoding utf8NoBOM
+@("PROOF_NODE=$node","PROOF_VCVARS=$vc","PROOF_VSROOT=$($vs.installationPath)","PYTHON=$python","npm_config_python=$python","RUSTUP_TOOLCHAIN=$env:RUSTUP_TOOLCHAIN")|Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+@($nodeDir,$bin)|Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
