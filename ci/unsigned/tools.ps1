@@ -14,7 +14,26 @@ $pkg=($pkgJson|Out-String|ConvertFrom-Json);if($pkg.version -ne '12.18.0' -or $p
 $pz=Join-Path $tools 'pnpm-win32-x64.tgz';$sig='5FJkghO7RLRkQpWxeVEygW9XsmnNuxzPfXbgwFWCHsFyFhpDn/vOdL88ToQEM0Kt5igdW5s6U0/IDH8Dvkt3pg==';GetPinned 'https://registry.npmjs.org/@pnpm/exe.win32-x64/-/exe.win32-x64-12.18.0.tgz' $pz ([Convert]::ToHexString([Convert]::FromBase64String($sig))) 'SHA512'
 $pnpmDir=Join-Path $tools 'pnpm';[void][IO.Directory]::CreateDirectory($pnpmDir);& tar.exe -xf $pz -C $pnpmDir;if($LASTEXITCODE){throw 'pnpm extraction'};$bin=Join-Path $pnpmDir 'package';$pnpm=Join-Path $bin 'pnpm.exe'
 $pnpmVersion=(& $pnpm --version |Out-String).Trim();if($LASTEXITCODE -or $pnpmVersion -ne '12.18.0'){throw 'pnpm pin'}
-$env:RUSTUP_TOOLCHAIN='1.101.0-x86_64-pc-windows-msvc';& rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal;if($LASTEXITCODE){throw 'Rust toolchain'};$rust=(& rustc -Vv |Out-String);if($LASTEXITCODE -or $rust -notmatch '(?m)^release: 1\.101\.0$' -or $rust -notmatch 'host: x86_64-pc-windows-msvc'){throw 'Rust pin'}
+function Assert-RustIdentity([string[]]$Lines,[int]$ExitCode) {
+ if($ExitCode -ne 0){throw "rustc -Vv exit $ExitCode"}
+ $fields=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+ foreach($entry in $Lines){foreach($line in ($entry -split '\r?\n')){
+   $m=[regex]::Match($line.TrimEnd([char]13),'^(host|release): ([A-Za-z0-9._+-]+)$')
+   if(!$m.Success -and $line -cmatch '^(host|release):'){throw 'Invalid rustc identity field'}
+   if($m.Success -and !$fields.TryAdd($m.Groups[1].Value,$m.Groups[2].Value)){throw 'Duplicate rustc identity field'}
+ }}
+ if(!$fields.ContainsKey('release') -or !$fields.ContainsKey('host')){throw 'Missing rustc release/host'}
+ if($fields['release'] -cne '1.101.0' -or $fields['host'] -cne 'x86_64-pc-windows-msvc'){throw "Rust identity mismatch: release=$($fields['release']), host=$($fields['host'])"}
+ return [ordered]@{release=$fields['release'];host=$fields['host']}
+}
+$env:RUSTUP_TOOLCHAIN='1.101.0-x86_64-pc-windows-msvc'
+& rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal;if($LASTEXITCODE){throw 'Rust toolchain'}
+$rustLines=@(& rustup run $env:RUSTUP_TOOLCHAIN rustc -Vv);$rustExit=$LASTEXITCODE
+$rust=$rustLines -join [Environment]::NewLine
+# Fixed tool metadata is public. Log the actual invocation data before the assertion to distinguish a bad executable from a parser error.
+[ordered]@{requested=$env:RUSTUP_TOOLCHAIN;exit=$rustExit;stdout=$rustLines}|ConvertTo-Json -Depth 3|Set-Content -LiteralPath (Join-Path $Evidence 'rustc-identity.json') -Encoding utf8NoBOM
+$rustIdentity=Assert-RustIdentity -Lines $rustLines -ExitCode $rustExit
+Write-Host "Verified Rust release $($rustIdentity.release) / $($rustIdentity.host)"
 $python=(Get-Command python.exe).Source;$pv=(& $python --version |Out-String).Trim();if($pv -ne 'Python 3.12.10' -or $LASTEXITCODE){throw 'Python pin'}
 $vs=& (Join-Path $PSScriptRoot 'select-vs.ps1') -Tools $tools
 $vc=Join-Path $vs.installationPath 'VC/Auxiliary/Build/vcvars64.bat';if(!(Test-Path $vc)){throw 'vcvars64 unavailable'}
