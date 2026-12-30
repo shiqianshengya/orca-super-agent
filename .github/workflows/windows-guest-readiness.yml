@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 4
     steps:
-      - name: Check only this hosted guest and its own test window
+      - name: Check only this hosted guest and its own neutral WPF test window
         env:
           PROBE_HOST_KIND: ${{ runner.environment }}
         shell: powershell
@@ -21,110 +21,221 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:PROBE_HOST_KIND -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Requires the named GitHub-hosted Windows x64 job; no local run.' }
           if ($env:GITHUB_REPOSITORY -ne 'shiqianshengya/orca-super-agent' -or $env:GITHUB_REF -ne 'refs/heads/ci-review/windows-guest-readiness-20261230') { throw 'Unexpected review job identity.' }
-          # These runtime strings restrict this harmless probe, they NEVER admit an installer, source, signer or recovery test.
-          $drive = [IO.DriveInfo]::new('D')
-          if (-not $drive.IsReady -or $drive.AvailableFreeSpace -lt 6GB) { throw 'At least 6 GiB in the disposable D volume is required; no C fallback.' }
-          $desktop = [Environment]::UserInteractive
-          if (-not $desktop) { throw 'No interactive desktop here; product GUI tests are not admissible.' }
-          Add-Type -AssemblyName System.Windows.Forms
-          $form = [Windows.Forms.Form]::new()
-          $button = [Windows.Forms.Button]::new()
-          $button.Text = 'Confirm disposable guest probe'
-          $button.Width = 225
-          $form.Text = 'Disposable guest readiness only'
-          $form.Width = 280
-          $form.Height = 110
-          $form.ShowInTaskbar = $false
-          $form.Controls.Add($button)
-          $state = [pscustomobject]@{ clicks = 0 }
-          $button.Add_Click({ $state.clicks++ })
-          $job = $null
-          try {
-            $form.Show()
-            [Windows.Forms.Application]::DoEvents()
-            if (-not $form.Visible -or -not $button.IsHandleCreated) { throw 'No visible fixture window.' }
-            # Only the HWND just created by this process. Never enumerate windows, desktop content, processes or accounts.
-            $job = Start-Job -ArgumentList $button.Handle.ToInt64(),$PID -ScriptBlock {
-              param([long]$buttonHandle, [int]$expectedPid)
-              $ErrorActionPreference = 'Stop'
-              $phase = 'load-UIAutomation-assemblies'
-              $ownElement = $null
-              $identityVerified = $false
-              try {
-                Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-                $phase = 'resolve-exact-handle'
-                $el = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new($buttonHandle))
-                $phase = 'check-exact-private-PID-and-name'
-                if ($el.Current.ProcessId -ne $expectedPid -or $el.Current.Name -ne 'Confirm disposable guest probe') { throw 'Not the exact private fixture button.' }
-                $ownElement = $el
-                $identityVerified = $true
-                $phase = 'obtain-InvokePattern'
-                $invoke = $el.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
-                $phase = 'invoke-exact-private-button'
-                $invoke.Invoke()
-                'fixture-invoked'
-              } catch {
-                # Capture the failing phase before the parent discards the job.
-                $problem = $_
-                try {
-                  $errors = @()
-                  $ex = $problem.Exception
-                  while ($ex -and $errors.Count -lt 5) {
-                    $errors += @{ type=$ex.GetType().FullName; hresult=$ex.HResult }
-                    $ex = $ex.InnerException
-                  }
-                  $diag = [ordered]@{
-                    phase=$phase; errorId=$problem.FullyQualifiedErrorId; errors=$errors
-                    childSession=[Diagnostics.Process]::GetCurrentProcess().SessionId
-                    childInteractive=[Environment]::UserInteractive
-                    childApartment=[Threading.Thread]::CurrentThread.GetApartmentState().ToString()
-                    childPS=$PSVersionTable.PSVersion.ToString()
-                    identityVerified=$identityVerified
-                  }
-                  # Inspect metadata only for the exact button whose identity already matched.
-                  # This extra information never admits the GUI and only runs after failure.
-                  if ($identityVerified -and $phase -eq 'obtain-InvokePattern') {
-                    try {
-                      $diag.ownClass = $ownElement.Current.ClassName
-                      $diag.ownControlType = $ownElement.Current.ControlType.ProgrammaticName
-                      $diag.supportedPatterns = @($ownElement.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName })
-                    } catch { $diag.supportedPatternProbeError = $_.FullyQualifiedErrorId }
-                  }
-                  'NEUTRAL_CHILD_FAILURE ' + ($diag | ConvertTo-Json -Depth 8 -Compress)
-                } catch { 'NEUTRAL_CHILD_FAILURE_REPORT_FAILED' }
-                throw $problem
+          if ($env:GITHUB_RUN_ID -notmatch '^\d+$' -or $env:GITHUB_RUN_ATTEMPT -notmatch '^\d+$') { throw 'Invalid run identity.' }
+          # This one neutral workload never admits product, installation, a signer or recovery test.
+          $drive=[IO.DriveInfo]::new('D')
+          if (-not $drive.IsReady -or $drive.AvailableFreeSpace -lt 6GB) { throw 'At least 6 GiB in disposable D is required; no C fallback.' }
+          if (-not [Environment]::UserInteractive) { throw 'No interactive desktop; not admissible.' }
+          $dir=Join-Path 'D:\' ('orca-neutral-wpf-readiness-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $dir) {throw 'Expected fresh neutral fixture directory'}
+          New-Item -Path $dir -ItemType Directory | Out-Null
+          $scratch=Join-Path $dir 'temp'
+          New-Item -Path $scratch -ItemType Directory | Out-Null
+          $env:TEMP=$scratch; $env:TMP=$scratch
+          $client=@'
+          using System;
+          using System.Collections.Generic;
+          using System.Diagnostics;
+          using System.Linq;
+          using System.Threading;
+          using System.Web.Script.Serialization;
+          using System.Windows.Automation;
+          
+          internal static class NeutralUiaClient
+          {
+              static int Denied(Dictionary<string,object> r, string reason)
+              {
+                  r["error"] = reason;
+                  Console.WriteLine(new JavaScriptSerializer().Serialize(r));
+                  return 3;
               }
-            }
-            $watch = [Diagnostics.Stopwatch]::StartNew()
-            while ($watch.Elapsed.TotalSeconds -lt 30 -and ($state.clicks -ne 1 -or $job.State -ne 'Completed')) {
-              [Windows.Forms.Application]::DoEvents()
-              if ($job.State -in @('Failed','Stopped','Disconnected')) {
-                try {
-                  $diagErrors = @()
-                  $report = @(Receive-Job -Job $job -Keep -ErrorAction SilentlyContinue -ErrorVariable diagErrors)
-                  foreach ($record in $report) {
-                    if ($record -is [string] -and $record.StartsWith('NEUTRAL_CHILD_FAILURE')) { Write-Output $record }
-                  }
-                  [ordered]@{
-                    status=[string]$job.State; ownClicks=$state.clicks
-                    parentSession=[Diagnostics.Process]::GetCurrentProcess().SessionId
-                    parentApartment=[Threading.Thread]::CurrentThread.GetApartmentState().ToString()
-                    errorIds=@($diagErrors | ForEach-Object { $_.FullyQualifiedErrorId })
-                  } | ConvertTo-Json -Depth 5 -Compress | Write-Output
-                } catch { Write-Output 'NEUTRAL_PARENT_FAILURE_REPORT_FAILED' }
-                throw 'Independent UI Automation helper did not complete.'
+          
+              [MTAThread]
+              static int Main(string[] args)
+              {
+                  var r=new Dictionary<string,object>();
+                  r["scope"]="only exact self-created neutral fixture"; r["success"]=false; r["phase"]="init";
+                  r["childPid"]=Process.GetCurrentProcess().Id;
+                  r["session"]=Process.GetCurrentProcess().SessionId;
+                  r["interactive"]=Environment.UserInteractive;
+                  r["apartment"]=Thread.CurrentThread.GetApartmentState().ToString();
+                  r["rootIdentity"]=false; r["controlIdentity"]=false;
+                  try {
+                      if(args.Length!=3) return Denied(r,"fixed neutral invocation requires three parameters");
+                      long handle=Int64.Parse(args[0]); int fixturePid=Int32.Parse(args[1]); string test=args[2];
+                      r["case"]=test;
+                      string[] allowed={"normal","wrong-pid","wrong-window-name","wrong-control-name","wrong-control-id","wrong-role","missing-invoke-pattern","zero-click"};
+                      if(!allowed.Contains(test)) return Denied(r,"invalid case");
+                      r["phase"]="root-identity";
+                      var root=AutomationElement.FromHandle(new IntPtr(handle));
+                      r["rootActualPid"]=root.Current.ProcessId; r["rootName"]=root.Current.Name; r["rootRole"]=root.Current.ControlType.ProgrammaticName;
+                      int expectedPid=test=="wrong-pid"?fixturePid+1:fixturePid;
+                      string expectedRoot=test=="wrong-window-name"?"Incorrect neutral test window":"Neutral WPF readiness fixture";
+                      if(root.Current.ProcessId!=expectedPid || root.Current.Name!=expectedRoot || root.Current.ControlType!=ControlType.Window)
+                          return Denied(r,"OWN_ROOT_IDENTITY_MISMATCH");
+                      r["rootIdentity"]=true;
+                      // Only descend from the verified HWND/PID/Name of the fixture created by our parent.
+                      r["phase"]="locate-control";
+                      bool label=test=="wrong-role" || test=="missing-invoke-pattern";
+                      string id=label?"NeutralWpfLabel":test=="wrong-control-id"?"AbsentNeutralId":"NeutralWpfButton";
+                      var matches=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,id));
+                      r["matchCount"]=matches.Count;
+                      if(matches.Count!=1) return Denied(r,"OWN_CONTROL_CARDINALITY_MISMATCH");
+                      var el=matches[0]; var cur=el.Current;
+                      r["phase"]="control-identity"; r["controlPid"]=cur.ProcessId; r["controlName"]=cur.Name;
+                      r["controlId"]=cur.AutomationId; r["controlRole"]=cur.ControlType.ProgrammaticName;
+                      r["controlClass"]=cur.ClassName; r["enabled"]=cur.IsEnabled; r["offscreen"]=cur.IsOffscreen;
+                      string expectedName=label?"Neutral inert label":test=="wrong-control-name"?"Incorrect neutral control name":"Confirm neutral WPF readiness";
+                      if(cur.ProcessId!=fixturePid || cur.Name!=expectedName || cur.AutomationId!=id)
+                          return Denied(r,"OWN_CONTROL_IDENTITY_MISMATCH");
+                      if(test=="missing-invoke-pattern"){
+                          if(cur.ControlType!=ControlType.Text) return Denied(r,"TEST_LABEL_ROLE_MISMATCH");
+                      } else if(cur.ControlType!=ControlType.Button || !cur.IsEnabled || cur.IsOffscreen)
+                          return Denied(r,"OWN_CONTROL_ROLE_NOT_VISIBLE_ENABLED_BUTTON");
+                      r["controlIdentity"]=true; r["phase"]="obtain-InvokePattern";
+                      r["supportedPatterns"]=el.GetSupportedPatterns().Select(x=>x.ProgrammaticName).ToArray();
+                      object obj; bool has=el.TryGetCurrentPattern(InvokePattern.Pattern,out obj);
+                      r["invokePatternAvailable"]=has;
+                      // Negative diagnostic is deliberately limited to our inert label; never invoke it.
+                      if(test=="missing-invoke-pattern") return Denied(r,has?"TEST_LABEL_UNEXPECTED_INVOKE_PATTERN":"OWN_CONTROL_INVOKE_PATTERN_UNAVAILABLE");
+                      if(!has || !(obj is InvokePattern)) return Denied(r,"OWN_CONTROL_INVOKE_PATTERN_UNAVAILABLE");
+                      if(test=="zero-click"){ r["phase"]="deliberately-no-invocation-negative"; r["success"]=true; }
+                      else if(test=="normal") { r["phase"]="invoke"; ((InvokePattern)obj).Invoke(); r["phase"]="invoke-returned"; r["success"]=true; }
+                      else return Denied(r,"negative case may not invoke");
+                      Console.WriteLine(new JavaScriptSerializer().Serialize(r)); return 0;
+                  } catch(Exception e) { r["exceptionType"]=e.GetType().FullName; r["hresult"]=e.HResult; return Denied(r,e.Message); }
               }
-              Start-Sleep -Milliseconds 40
-            }
-            if ($state.clicks -ne 1 -or $job.State -ne 'Completed' -or ((Receive-Job -Job $job) -join '') -ne 'fixture-invoked') {
-              try {
-                [ordered]@{ status=[string]$job.State; ownClicks=$state.clicks; elapsedMs=$watch.ElapsedMilliseconds } | ConvertTo-Json -Compress | Write-Output
-              } catch { Write-Output 'NEUTRAL_TIMEOUT_REPORT_FAILED' }
-              throw 'No independent invocation evidence.'
-            }
-            [ordered]@{ test='neutral-infrastructure-only'; osVersion=[Environment]::OSVersion.Version.ToString(); arch=$env:RUNNER_ARCH; session=[Diagnostics.Process]::GetCurrentProcess().SessionId; hostedImage=$env:ImageVersion; runId=$env:GITHUB_RUN_ID; commit=$env:GITHUB_SHA; interactive=$desktop; dFreeMiB=[math]::Floor($drive.AvailableFreeSpace/1MB); privateWindowClicked=$state.clicks; productDownloaded=$false; productInstalled=$false; productRegistryOperationRequested=$false; guestAdmissionGranted=$false; rollbackVerified=$false } | ConvertTo-Json -Compress
-          } finally {
-            if ($null -ne $job) { if ($job.State -notin @('Completed','Failed','Stopped')) { Stop-Job -Job $job }; Remove-Job -Job $job -Force }
-            $form.Close()
-            $form.Dispose()
           }
+          '@
+          $fixture=@'
+          using System;
+          using System.Collections.Generic;
+          using System.Diagnostics;
+          using System.IO;
+          using System.Linq;
+          using System.Reflection;
+          using System.Threading;
+          using System.Web.Script.Serialization;
+          using System.Windows;
+          using System.Windows.Automation;
+          using System.Windows.Controls;
+          using System.Windows.Interop;
+          using System.Windows.Threading;
+          
+          internal static class NeutralFixture
+          {
+            [STAThread]
+            static int Main(string[] args)
+            {
+              var js=new JavaScriptSerializer();
+              var r=new Dictionary<string,object>();
+              string[] allowed={"normal","wrong-pid","wrong-window-name","wrong-control-name","wrong-control-id","wrong-role","missing-invoke-pattern","zero-click"};
+              if(args.Length!=1 || !allowed.Contains(args[0])) { Console.Error.WriteLine("invalid fixed neutral case");return 3; }
+              string test=args[0]; r["scope"]="local neutral WPF infrastructure only, not hosted guest or product";
+              r["case"]=test; r["parentPid"]=Process.GetCurrentProcess().Id; r["parentSession"]=Process.GetCurrentProcess().SessionId;
+              r["parentInteractive"]=Environment.UserInteractive; r["parentApartment"]=Thread.CurrentThread.GetApartmentState().ToString();
+              r["os"]=Environment.OSVersion.VersionString; r["productInstalled"]=false; r["guestAdmissionGranted"]=false;
+              r["rollbackVerified"]=false; r["success"]=false;
+              Window w=null; DispatcherTimer timer=null; Process child=null;
+              int clicks=0,ticks=0; bool timedOut=false, success=false;
+              var watch=Stopwatch.StartNew();
+              try {
+                if(!Environment.UserInteractive || Thread.CurrentThread.GetApartmentState()!=ApartmentState.STA) throw new InvalidOperationException("Requires interactive STA parent");
+                w=new Window{Title="Neutral WPF readiness fixture", Width=350,Height=145,ShowActivated=false,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.Manual,Left=24,Top=24};
+                AutomationProperties.SetName(w,"Neutral WPF readiness fixture");
+                var layout=new StackPanel{Margin=new Thickness(10)};
+                var button=new Button{Content="Confirm neutral WPF readiness",Height=30};
+                AutomationProperties.SetName(button,"Confirm neutral WPF readiness");AutomationProperties.SetAutomationId(button,"NeutralWpfButton");
+                var label=new TextBlock{Text="Neutral inert label"};
+                AutomationProperties.SetName(label,"Neutral inert label");AutomationProperties.SetAutomationId(label,"NeutralWpfLabel");
+                layout.Children.Add(button);layout.Children.Add(label);w.Content=layout;
+                button.Click += delegate {clicks++;};
+                w.Show();w.UpdateLayout();
+                var h=new WindowInteropHelper(w).Handle;
+                if(h==IntPtr.Zero || !w.IsVisible || !button.IsVisible)throw new InvalidOperationException("No visible own neutral fixture");
+                r["rootHandleNonzero"]=true;
+                string helper=Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location),"neutral-uia-client.exe");
+                child=Process.Start(new ProcessStartInfo(helper,h.ToInt64().ToString()+" "+Process.GetCurrentProcess().Id+" "+test){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true});
+                var frame=new DispatcherFrame();
+                timer=new DispatcherTimer(DispatcherPriority.Background);timer.Interval=TimeSpan.FromMilliseconds(40);
+                timer.Tick += delegate {
+                  ticks++;
+                  if(watch.Elapsed.TotalSeconds>=15){timedOut=true;frame.Continue=false;return;}
+                  if(child.HasExited && (child.ExitCode!=0 || test!="normal" || clicks>0))frame.Continue=false;
+                };
+                timer.Start();Dispatcher.PushFrame(frame);timer.Stop();
+                r["elapsedMillis"]=watch.ElapsedMilliseconds;r["timedOut"]=timedOut;r["dispatcherTicks"]=ticks;
+                if(!child.HasExited)throw new InvalidOperationException("Independent client did not exit");
+                r["childExit"]=child.ExitCode;r["childPid"]=child.Id;
+                string stdout=child.StandardOutput.ReadToEnd();r["childStderr"]=child.StandardError.ReadToEnd();
+                var cr=js.Deserialize<Dictionary<string,object>>(stdout);r["child"]=cr;
+                bool identity=(int)cr["childPid"]==child.Id && child.Id!=Process.GetCurrentProcess().Id && (int)cr["session"]==Process.GetCurrentProcess().SessionId && (string)cr["apartment"]=="MTA" && (bool)cr["interactive"];
+                r["independentChildIdentity"]=identity;
+                if(!identity)throw new InvalidOperationException("Independent client identity mismatch");
+                success=test=="normal" && !timedOut && clicks==1 && child.ExitCode==0 && (bool)cr["success"] && (bool)cr["rootIdentity"] && (bool)cr["controlIdentity"] && cr.ContainsKey("invokePatternAvailable") && (bool)cr["invokePatternAvailable"] && (string)cr["phase"]=="invoke-returned";
+                r["success"]=success;
+                if(!success)r["reason"]="No exact one-click independent InvokePattern evidence";
+              }catch(Exception e){r["error"]=e.Message;r["exceptionType"]=e.GetType().FullName;r["hresult"]=e.HResult;}
+              finally {
+                if(timer!=null)timer.Stop();
+                if(child!=null){if(!child.HasExited){child.Kill();child.WaitForExit(3000);}child.Dispose();}
+                if(w!=null)w.Close();
+                r["clicks"]=clicks;
+                Console.WriteLine(js.Serialize(r));
+              }
+              return success?0:3;
+            }
+          }
+          '@
+          [IO.File]::WriteAllText((Join-Path $dir 'neutral-uia-client.cs'),$client+[char]10,[Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText((Join-Path $dir 'neutral-fixture.cs'),$fixture+[char]10,[Text.UTF8Encoding]::new($false))
+          $f=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319'
+          $w=Join-Path $f 'WPF'
+          $csc=Join-Path $f 'csc.exe'
+          $paths=@($csc,(Join-Path $f 'System.Web.Extensions.dll'),(Join-Path $f 'System.Xaml.dll'),(Join-Path $w 'UIAutomationTypes.dll'),(Join-Path $w 'UIAutomationClient.dll'),(Join-Path $w 'PresentationFramework.dll'),(Join-Path $w 'PresentationCore.dll'),(Join-Path $w 'WindowsBase.dll'))
+          foreach($p in $paths) {if(-not (Test-Path -LiteralPath $p -PathType Leaf)) {throw 'Required built-in .NET desktop tool or assembly missing.'}}
+          $toolReport=@(foreach($p in $paths){[ordered]@{file=[IO.Path]::GetFileName($p);sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash}})
+          'NEUTRAL_WPF_TOOL_OBSERVATION '+($toolReport | ConvertTo-Json -Depth 4 -Compress)
+          $common=@('/nologo','/target:exe','/platform:x64',('/reference:'+($f+'\System.Web.Extensions.dll')),('/reference:'+($w+'\UIAutomationTypes.dll')))
+          & $csc @common ('/reference:'+($w+'\UIAutomationClient.dll')) ('/out:'+($dir+'\neutral-uia-client.exe')) ($dir+'\neutral-uia-client.cs')
+          if($LASTEXITCODE -ne 0) {throw 'Own neutral client compilation failed'}
+          & $csc @common ('/reference:'+($w+'\PresentationFramework.dll')) ('/reference:'+($w+'\PresentationCore.dll')) ('/reference:'+($w+'\WindowsBase.dll')) ('/reference:'+($f+'\System.Xaml.dll')) ('/out:'+($dir+'\neutral-fixture.exe')) ($dir+'\neutral-fixture.cs')
+          if($LASTEXITCODE -ne 0) {throw 'Own neutral fixture compilation failed'}
+          $exe=Join-Path $dir 'neutral-fixture.exe'
+          $expected=@{
+            'wrong-pid'=@('root-identity','OWN_ROOT_IDENTITY_MISMATCH')
+            'wrong-window-name'=@('root-identity','OWN_ROOT_IDENTITY_MISMATCH')
+            'wrong-control-name'=@('control-identity','OWN_CONTROL_IDENTITY_MISMATCH')
+            'wrong-control-id'=@('locate-control','OWN_CONTROL_CARDINALITY_MISMATCH')
+            'wrong-role'=@('control-identity','OWN_CONTROL_ROLE_NOT_VISIBLE_ENABLED_BUTTON')
+            'missing-invoke-pattern'=@('obtain-InvokePattern','OWN_CONTROL_INVOKE_PATTERN_UNAVAILABLE')
+          }
+          $positive=0; $negative=0
+          $cases=@('normal','wrong-pid','wrong-window-name','wrong-control-name','wrong-control-id','wrong-role','missing-invoke-pattern','zero-click','normal')
+          $i=0
+          foreach($test in $cases) {
+            $i++
+            $raw=& $exe $test
+            $rc=$LASTEXITCODE
+            $observation=($raw -join [string][char]10)
+            # Each neutral executable writes exactly one JSON line. Report the actual process metadata as observed.
+            'NEUTRAL_WPF_CASE '+$i+' '+$observation
+            $r=$observation | ConvertFrom-Json
+            if(-not $r.independentChildIdentity -or $r.parentApartment -ne 'STA' -or $r.child.apartment -ne 'MTA' -or $r.child.session -ne $r.parentSession -or $r.childPid -eq $r.parentPid -or $r.timedOut -or $r.case -ne $test) {throw 'Independent own-window process evidence absent.'}
+            if($test -eq 'normal'){
+              if($rc -ne 0 -or $r.clicks -ne 1 -or -not $r.success -or $r.childExit -ne 0 -or -not $r.child.success -or -not $r.child.rootIdentity -or -not $r.child.controlIdentity -or $r.child.controlPid -ne $r.parentPid -or $r.child.controlRole -ne 'ControlType.Button' -or $r.child.controlName -cne 'Confirm neutral WPF readiness' -or $r.child.controlId -cne 'NeutralWpfButton' -or -not $r.child.invokePatternAvailable -or $r.child.phase -ne 'invoke-returned') {throw 'No exact one-click actual InvokePattern evidence.'}
+              $positive++
+            } else {
+              if($rc -ne 3 -or $r.clicks -ne 0 -or $r.success) {throw 'Negative case unexpectedly accepted or clicked.'}
+              if($test -eq 'zero-click'){
+                if($r.childExit -ne 0 -or -not $r.child.invokePatternAvailable -or $r.child.phase -ne 'deliberately-no-invocation-negative'){throw 'Zero-click negative did not exercise actual supported button pattern.'}
+              } else {
+                if($r.childExit -ne 3 -or $r.child.phase -ne $expected[$test][0] -or $r.child.error -cne $expected[$test][1]) {throw 'Negative did not reach its specific reason.'}
+                if($test -eq 'missing-invoke-pattern' -and ($r.child.controlRole -ne 'ControlType.Text' -or $r.child.invokePatternAvailable -ne $false)){throw 'Expected actual missing pattern on own inert text.'}
+                if($test -eq 'wrong-role' -and $r.child.controlRole -ne 'ControlType.Text'){throw 'Expected actual own wrong control role.'}
+              }
+              $negative++
+            }
+          }
+          if($positive -ne 2 -or $negative -ne 7){throw 'Incomplete neutral positive/negative matrix'}
+          [ordered]@{test='neutral-wpf-infrastructure-only';osVersion=[Environment]::OSVersion.Version.ToString();arch=$env:RUNNER_ARCH;session=[Diagnostics.Process]::GetCurrentProcess().SessionId;hostedImage=$env:ImageVersion;runId=$env:GITHUB_RUN_ID;commit=$env:GITHUB_SHA;interactive=[Environment]::UserInteractive;dFreeMiB=[math]::Floor($drive.AvailableFreeSpace/1MB);positiveEachClickedOnce=$positive;negativeEachNoClick=$negative;privateWindowClicked=1;productDownloaded=$false;productInstalled=$false;productRegistryOperationRequested=$false;guestAdmissionGranted=$false;rollbackVerified=$false} | ConvertTo-Json -Compress
