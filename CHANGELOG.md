@@ -1,5 +1,21 @@
 # 更新记录
 
+## 2026-12-30 · 1.4.291-superagent.20261230 Windows x64 未签名预览（9 模块运行时接入与桌面 E2E 验收）
+
+- **9 模块运行时接入与权限修复**（完整源码快照见孤儿分支 [`source/windows-x64-superagent-20261230`](https://github.com/shiqianshengya/orca-super-agent/tree/source/windows-x64-superagent-20261230)，提交 `6b40ccc38f0b0bdb014f6ad294b798050098c0c1`）：
+  - 接入桌面主进程 `Owner Main` Ed25519 身份注册与退出 fail-closed（`super-agent-owner-main-enrollment.ts`）。
+  - 将审批插件 `stablyai.superagent-approvals` 纳入内置启动插件清单并补齐首次安装引导与显式授权入口。
+  - 接入 `Super-Agent` 核心包完整性校验、`Controller` 原生任务队列、`Worker` 选档执行回传、`Watchdog` 心跳/有界恢复与退出清理（`super-agent-core-runtime-host.ts`）。
+  - 补齐默认关闭的自我进化按项目授权、验证门禁与回滚机制（`super-agent-evolution-manager.ts`），以及运行时凭据注入与预算限额模型自动调度网关（`super-agent-model-router-host.ts` / `super-agent-model-gateway.ts`）。
+  - 补齐 OrcaLive `InstallVerification.cs` / `OwnedProcess.cs` / `AgentChannel.cs` 的可信主机注册及视频/控制通道授权 fail-closed 边界。
+  - 合入 `worker-test.patch`、`catalog.patch`，修复 `win-crash-survival-e2e` 中异步特性提示弹窗拦截终端点击的竞态。
+- **构建与实测验收**：
+  - 本机完成 C++/Rust 原生模块编译与 Windows x64 NSIS 未签名安装包（`NotSigned`，SHA-256 `3c3abd4a08a4a2cbc07c7952d1e2833da15861b1dbc165311efe38687d9c08b7`）封装，解包 `5,181` 文件校验及隔离首次启动/重启/卸载实测全部通过。
+  - `typecheck --compiler=native`、`oxlint`、`oxfmt`、本地化提取（25,337 键）、Rust 测试（42/42）、OrcaLive C++/C# 及 `agent-tests`（183/183）、Native Vitest 套件、回环 HTTP 预算/进化回滚联调、Playwright 黄金路径（3/3）及 `win-crash-survival-e2e`（默认 8 秒 soak 连续两轮 6/6）全部通过。
+- **外部限制与发行链接**：
+  - 预发布版见 [`v1.4.291-superagent.20261230`](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v1.4.291-superagent.20261230)（已重新下载复核安装包与源码包 SHA-256）；未覆盖 `v2.0.0` Latest 与旧发行。
+  - 仍缺外部 SignPath / Authenticode 代码签名证书（OrcaLive 受保护目录签发态主机验证保持 fail-closed）与外部付费模型云端凭据。
+
 ## 2026-12-27 · Watchdog 巡检和调度者会话恢复
 
 - 新增只读 `patrol` 命令。巡检只核对当前派工和待回收终端，队列空闲时可直接结束。用户指定保留的终端不会列入回收候选。
