@@ -160,6 +160,23 @@ export class SuperAgentEvolutionManager {
     return this.authorizations.get(key) ?? null
   }
 
+  getStatusSummary(): Readonly<{
+    authorizedProjectCount: number
+    enabledProjectCount: number
+  }> {
+    let authorizedProjectCount = 0
+    let enabledProjectCount = 0
+    for (const auth of this.authorizations.values()) {
+      if (auth.authorized) {
+        authorizedProjectCount += 1
+        if (auth.settings.enabled) {
+          enabledProjectCount += 1
+        }
+      }
+    }
+    return Object.freeze({ authorizedProjectCount, enabledProjectCount })
+  }
+
   getEffectiveEvolutionConfig(projectPath: string): EvolutionProjectSettings {
     const auth = this.getAuthorization(projectPath)
     if (!auth || !auth.authorized || !auth.settings.enabled) {

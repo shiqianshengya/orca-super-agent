@@ -17995,7 +17995,22 @@
             "description": "Bundled skill installation above is separate from verified runtime connections. This check does not start a service, grant access, or install another copy.",
             "pluginWorker": "Approval plugin worker status: {{state}} (not native dispatch proof)",
             "refresh": "Check again",
-            "openApprovals": "Open approvals / Plugin Manager"
+            "openApprovals": "Open approvals / Plugin Manager",
+            "enrolledActive": "Trusted Owner Main is enrolled and active in this desktop runtime.",
+            "approvalConnected": "Approval panel installed and connected",
+            "needsConsent": "Bundled approval panel installed; open Plugin Manager to approve and activate",
+            "coreConnected": "Core integrity verified and bound to desktop runtime",
+            "dispatcherConnected": "Connected to native task queue and dispatch host",
+            "workerConnected": "Connected to native Worker executor and model tier selector",
+            "watchdogRunning": "Running (heartbeat healthy, anomaly recovery active)",
+            "watchdogDegraded": "Running (heartbeat stale, recovering)",
+            "evolutionEnabled": "Authorized and enabled on project(s) with verification gate and rollback",
+            "evolutionBoundDefaultOff": "Bound to runtime (off by default; enable per project with explicit authorization and rollback)",
+            "liveSignedReady": "Verified signed Windows host ready",
+            "liveUnsignedPreview": "Compiled data and host code bundled; requires external code-signing certificate and C:\\Program Files\\OrcaLive install for signed host verification",
+            "modelRouter": "Model auto-routing",
+            "modelRouterConfigured": "Connected with authorized budget account",
+            "modelRouterReady": "Connected to runtime (awaiting runtime API credentials and budget cap)"
           },
           "AgentCapabilitiesSetupAction": {
             "excludeFromInstall": "Exclude {{title}} from this installation",

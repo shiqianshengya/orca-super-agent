@@ -17204,7 +17204,22 @@
             "description": "上方的隨附技能安裝與實際執行階段接入不同。此檢查不會啟動服務、授予權限或安裝另一份軟體。",
             "pluginWorker": "審批外掛程式 Worker 狀態：{{state}}（不是原生派工回執）",
             "refresh": "重新檢查",
-            "openApprovals": "開啟審批／外掛程式管理員"
+            "openApprovals": "開啟審批／外掛程式管理員",
+            "enrolledActive": "受信任的 Owner Main 已註冊並在本機桌面執行階段活躍。",
+            "approvalConnected": "審批面板已安裝並連線",
+            "needsConsent": "審批面板已隨附安裝，請點擊下方按鈕在外掛程式管理員中核准啟用",
+            "coreConnected": "核心套件完整性已核驗並接入桌面執行階段",
+            "dispatcherConnected": "已連線原生任務佇列與調度宿主",
+            "workerConnected": "已連線原生 Worker 執行器與模型自動選檔",
+            "watchdogRunning": "執行中（心跳正常，已接入異常恢復）",
+            "watchdogDegraded": "執行中（心跳逾時，正在執行恢復）",
+            "evolutionEnabled": "已按專案顯式授權啟用（具備驗證門禁與回滾）",
+            "evolutionBoundDefaultOff": "已接入執行階段（預設關閉；按專案顯式授權後可啟用與回滾）",
+            "liveSignedReady": "Windows 簽章宿主已核驗並就緒",
+            "liveUnsignedPreview": "已包含編譯資料與主機程式碼；需外部正式程式碼簽章憑證並部署至 C:\\Program Files\\OrcaLive 後完成簽發態驗證",
+            "modelRouter": "模型自動調度",
+            "modelRouterConfigured": "已連線並設定授權預算帳戶",
+            "modelRouterReady": "已連線執行階段（等待執行階段注入 API 憑證與預算上限）"
           },
           "AgentCapabilitiesSetupAction": {
             "excludeFromInstall": "本次不安裝 {{title}}",

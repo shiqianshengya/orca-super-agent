@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { observeSuperAgentInitializationHost } from '../../../../../../shared/orchestration/super-agent-initialization-status'
+import {
+  observeSuperAgentInitializationHost,
+  observeSuperAgentRuntimeHost
+} from '../../../../../../shared/orchestration/super-agent-initialization-status'
 import { SuperAgentInitializationStatus } from './SuperAgentInitializationStatus'
 
 const fixture = vi.hoisted(() => ({
@@ -131,7 +134,11 @@ describe('visible unified setup uses the current local read-only bridge', () => 
     expect(screen.getAllByText('Verified connection unavailable; no automatic start')).toHaveLength(
       3
     )
-    expect(screen.getByText('Core bundled; project opt-in not verified. Off by default; no automatic install or publish.')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Core bundled; project opt-in not verified. Off by default; no automatic install or publish.'
+      )
+    ).toBeTruthy()
     expect(screen.getByRole('status').textContent).toContain('not enrolled')
     expect(fixture.openApprovals).not.toHaveBeenCalled()
   })
@@ -169,5 +176,67 @@ describe('visible unified setup uses the current local read-only bridge', () => 
       expect(screen.getByRole('status').textContent).toContain('Select this computer')
     )
     expect(screen.queryByText('Approval panel not installed')).toBeNull()
+  })
+
+  it('renders live connected protocol v3 status for Owner Main, Controller, Worker, Watchdog, Evolution, Model Router, and bundled approvals', async () => {
+    fixture.host.mockResolvedValue(
+      observeSuperAgentRuntimeHost({
+        ownerMain: 'enrolled-active',
+        corePayload: 'verified-bytes',
+        dispatcher: 'connected',
+        worker: 'connected',
+        watchdog: 'running',
+        evolution: 'disabled-default',
+        modelRouter: 'ready-no-credentials',
+        orcaLive: 'compiled-data-unsigned'
+      })
+    )
+    fixture.plugins.mockResolvedValue([
+      {
+        pluginKey: 'stablyai.superagent-approvals',
+        publisher: 'stablyai',
+        official: true,
+        bundled: true,
+        isDev: false,
+        execution: 'trusted-worker',
+        hasWorker: true,
+        consentFingerprint: `sha256-${'A'.repeat(43)}=`,
+        needsReconsent: false,
+        status: 'pending',
+        source: {
+          kind: 'bundled',
+          reference: 'bundled:stablyai.superagent-approvals',
+          resolvedCommit: null,
+          contentHash: 'b'.repeat(64)
+        },
+        panels: [
+          {
+            id: 'superagent-approvals',
+            title: 'Approval',
+            tabKey: 'plugin:stablyai.superagent-approvals/superagent-approvals'
+          }
+        ]
+      }
+    ])
+    render(
+      <SuperAgentInitializationStatus localScope={true} refreshSkills={fixture.refreshSkills} />
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('enrolled and active')
+    )
+    expect(screen.getByText('Core integrity verified and bound to desktop runtime')).toBeTruthy()
+    expect(screen.getByText('Connected to native task queue and dispatch host')).toBeTruthy()
+    expect(
+      screen.getByText('Connected to native Worker executor and model tier selector')
+    ).toBeTruthy()
+    expect(screen.getByText('Running (heartbeat healthy, anomaly recovery active)')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Bundled approval panel installed; open Plugin Manager to approve and activate'
+      )
+    ).toBeTruthy()
+    expect(
+      screen.getByText('Connected to runtime (awaiting runtime API credentials and budget cap)')
+    ).toBeTruthy()
   })
 })

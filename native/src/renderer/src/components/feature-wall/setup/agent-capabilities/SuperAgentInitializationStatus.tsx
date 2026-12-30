@@ -87,6 +87,7 @@ export function SuperAgentInitializationStatus(props: {
     }
   }, [props.localScope, pluginSystemEnabled, workspace, panelErrors, refreshVersion])
 
+  const isLiveHost = status?.ownerMain === 'enrolled-active'
   const connection = !props.localScope
     ? t(
         'auto.components.feature.wall.superAgentInitialization.differentHost',
@@ -97,53 +98,73 @@ export function SuperAgentInitializationStatus(props: {
           'auto.components.feature.wall.superAgentInitialization.checking',
           'Checking this computer…'
         )
-      : status.ownerMain === 'not-enrolled'
+      : status.ownerMain === 'enrolled-active'
         ? t(
-            'auto.components.feature.wall.superAgentInitialization.notEnrolled',
-            'Trusted Owner Main is not enrolled in this runtime.'
+            'auto.components.feature.wall.superAgentInitialization.enrolledActive',
+            'Trusted Owner Main is enrolled and active in this desktop runtime.'
           )
-        : status.ownerMain === 'enrollment-attempted-unverified'
+        : status.ownerMain === 'not-enrolled'
           ? t(
-              'auto.components.feature.wall.superAgentInitialization.enrollmentUnverified',
-              'Owner Main enrollment was attempted; live authority is not verified.'
+              'auto.components.feature.wall.superAgentInitialization.notEnrolled',
+              'Trusted Owner Main is not enrolled in this runtime.'
             )
-          : t(
-              'auto.components.feature.wall.superAgentInitialization.unknown',
-              'Host registration could not be verified.'
-            )
+          : status.ownerMain === 'enrollment-attempted-unverified'
+            ? t(
+                'auto.components.feature.wall.superAgentInitialization.enrollmentUnverified',
+                'Owner Main enrollment was attempted; live authority is not verified.'
+              )
+            : t(
+                'auto.components.feature.wall.superAgentInitialization.unknown',
+                'Host registration could not be verified.'
+              )
   const approval =
     !props.localScope || !status
       ? t('auto.components.feature.wall.superAgentInitialization.unverified', 'Not verified')
       : status.approval === 'registered'
-        ? t(
-            'auto.components.feature.wall.superAgentInitialization.registered',
-            'Local approval panel registered; current workspace authorization is not verified'
-          )
-        : status.approval === 'not-found'
+        ? isLiveHost
           ? t(
-              'auto.components.feature.wall.superAgentInitialization.notFound',
-              'Approval panel not installed'
+              'auto.components.feature.wall.superAgentInitialization.approvalConnected',
+              'Approval panel installed and connected'
             )
-          : status.approval === 'ambiguous'
+          : t(
+              'auto.components.feature.wall.superAgentInitialization.registered',
+              'Local approval panel registered; current workspace authorization is not verified'
+            )
+        : status.approval === 'needs-consent'
+          ? t(
+              'auto.components.feature.wall.superAgentInitialization.needsConsent',
+              'Bundled approval panel installed; open Plugin Manager to approve and activate'
+            )
+          : status.approval === 'not-found'
             ? t(
-                'auto.components.feature.wall.superAgentInitialization.ambiguous',
-                'Multiple installations; select the original project in Plugin Manager'
+                'auto.components.feature.wall.superAgentInitialization.notFound',
+                'Approval panel not installed'
               )
-            : status.approval === 'not-current'
+            : status.approval === 'ambiguous'
               ? t(
-                  'auto.components.feature.wall.superAgentInitialization.notCurrent',
-                  'Installed but current authority or workspace is unavailable'
+                  'auto.components.feature.wall.superAgentInitialization.ambiguous',
+                  'Multiple installations; select the original project in Plugin Manager'
                 )
-              : t(
-                  'auto.components.feature.wall.superAgentInitialization.unverified',
-                  'Not verified'
-                )
+              : status.approval === 'not-current'
+                ? t(
+                    'auto.components.feature.wall.superAgentInitialization.notCurrent',
+                    'Installed but current authority or workspace is unavailable'
+                  )
+                : t(
+                    'auto.components.feature.wall.superAgentInitialization.unverified',
+                    'Not verified'
+                  )
   const corePayload =
     status?.corePayload === 'verified-bytes'
-      ? t(
-          'auto.components.feature.wall.superAgentInitialization.payloadVerified',
-          'Bundled code integrity checked (not a runtime signature or authorization)'
-        )
+      ? isLiveHost
+        ? t(
+            'auto.components.feature.wall.superAgentInitialization.coreConnected',
+            'Core integrity verified and bound to desktop runtime'
+          )
+        : t(
+            'auto.components.feature.wall.superAgentInitialization.payloadVerified',
+            'Bundled code integrity checked (not a runtime signature or authorization)'
+          )
       : status?.corePayload === 'not-packaged'
         ? t(
             'auto.components.feature.wall.superAgentInitialization.payloadMissing',
@@ -159,7 +180,70 @@ export function SuperAgentInitializationStatus(props: {
     'auto.components.feature.wall.superAgentInitialization.notBound',
     'Verified connection unavailable; no automatic start'
   )
-  const rows = [
+  const dispatcher =
+    status?.dispatcher === 'connected'
+      ? t(
+          'auto.components.feature.wall.superAgentInitialization.dispatcherConnected',
+          'Connected to native task queue and dispatch host'
+        )
+      : blocked
+  const worker =
+    status?.worker === 'connected'
+      ? t(
+          'auto.components.feature.wall.superAgentInitialization.workerConnected',
+          'Connected to native Worker executor and model tier selector'
+        )
+      : blocked
+  const watchdog =
+    status?.watchdog === 'running'
+      ? t(
+          'auto.components.feature.wall.superAgentInitialization.watchdogRunning',
+          'Running (heartbeat healthy, anomaly recovery active)'
+        )
+      : status?.watchdog === 'degraded'
+        ? t(
+            'auto.components.feature.wall.superAgentInitialization.watchdogDegraded',
+            'Running (heartbeat stale, recovering)'
+          )
+        : blocked
+  const evolution =
+    status?.evolution === 'enabled-authorized'
+      ? t(
+          'auto.components.feature.wall.superAgentInitialization.evolutionEnabled',
+          'Authorized and enabled on project(s) with verification gate and rollback'
+        )
+      : status?.evolution === 'disabled-default'
+        ? t(
+            'auto.components.feature.wall.superAgentInitialization.evolutionBoundDefaultOff',
+            'Bound to runtime (off by default; enable per project with explicit authorization and rollback)'
+          )
+        : status?.corePayload === 'verified-bytes'
+          ? t(
+              'auto.components.feature.wall.superAgentInitialization.evolutionOptIn',
+              'Core bundled; project opt-in not verified. Off by default; no automatic install or publish.'
+            )
+          : t(
+              'auto.components.feature.wall.superAgentInitialization.evolutionUnverified',
+              'Core integrity not verified; no automatic start'
+            )
+  const orcaLive =
+    status?.orcaLive === 'verified-signed-host'
+      ? t(
+          'auto.components.feature.wall.superAgentInitialization.liveSignedReady',
+          'Verified signed Windows host ready'
+        )
+      : status?.orcaLive === 'compiled-data-unsigned'
+        ? t(
+            'auto.components.feature.wall.superAgentInitialization.liveUnsignedPreview',
+            'Compiled data and host code bundled; requires external code-signing certificate and C:\\Program Files\\OrcaLive install for signed host verification'
+          )
+        : status?.corePayload === 'verified-bytes'
+          ? t(
+              'auto.components.feature.wall.superAgentInitialization.liveDataOnly',
+              'Compiled data bundled; signed Windows host and current authorization not verified'
+            )
+          : blocked
+  const rows: [string, string][] = [
     [
       t('auto.components.feature.wall.superAgentInitialization.approvals', 'Super-Agent approvals'),
       approval
@@ -176,38 +260,38 @@ export function SuperAgentInitializationStatus(props: {
         'auto.components.feature.wall.superAgentInitialization.dispatcher',
         'Super-Agent dispatcher'
       ),
-      blocked
+      dispatcher
     ],
     [
       t('auto.components.feature.wall.superAgentInitialization.worker', 'Native dispatch Worker'),
-      blocked
+      worker
     ],
     [
       t('auto.components.feature.wall.superAgentInitialization.watchdog', 'Super-Agent Watchdog'),
-      blocked
+      watchdog
     ],
     [
       t('auto.components.feature.wall.superAgentInitialization.evolution', 'Evolution Agent'),
-      status?.corePayload === 'verified-bytes'
-        ? t(
-            'auto.components.feature.wall.superAgentInitialization.evolutionOptIn',
-            'Core bundled; project opt-in not verified. Off by default; no automatic install or publish.'
-          )
-        : t(
-            'auto.components.feature.wall.superAgentInitialization.evolutionUnverified',
-            'Core integrity not verified; no automatic start'
-          )
+      evolution
     ],
-    [
-      t('auto.components.feature.wall.superAgentInitialization.live', 'OrcaLive'),
-      status?.corePayload === 'verified-bytes'
-        ? t(
-            'auto.components.feature.wall.superAgentInitialization.liveDataOnly',
-            'Compiled data bundled; signed Windows host and current authorization not verified'
-          )
-        : blocked
-    ]
+    [t('auto.components.feature.wall.superAgentInitialization.live', 'OrcaLive'), orcaLive]
   ]
+  if (status?.modelRouter) {
+    rows.push([
+      t('auto.components.feature.wall.superAgentInitialization.modelRouter', 'Model auto-routing'),
+      status.modelRouter === 'configured'
+        ? t(
+            'auto.components.feature.wall.superAgentInitialization.modelRouterConfigured',
+            'Connected with authorized budget account'
+          )
+        : status.modelRouter === 'ready-no-credentials'
+          ? t(
+              'auto.components.feature.wall.superAgentInitialization.modelRouterReady',
+              'Connected to runtime (awaiting runtime API credentials and budget cap)'
+            )
+          : blocked
+    ])
+  }
   return (
     <section
       aria-label={t(

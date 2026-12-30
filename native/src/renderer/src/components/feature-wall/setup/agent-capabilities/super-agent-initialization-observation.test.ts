@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { PluginHostListEntry } from '../../../../../../shared/plugins/plugin-list-entry'
-import { observeSuperAgentInitializationHost } from '../../../../../../shared/orchestration/super-agent-initialization-status'
+import {
+  observeSuperAgentInitializationHost,
+  observeSuperAgentRuntimeHost
+} from '../../../../../../shared/orchestration/super-agent-initialization-status'
 import {
   classifySuperAgentInitialization,
   observeSuperAgentInitialization
@@ -210,5 +213,63 @@ describe('Unified initialization only reports observed local facts', () => {
         }
       }
     }
+  })
+
+  it('reports protocol v3 live runtime state and bundled approval consent lifecycle', () => {
+    const bundledPending = {
+      ...plugin({
+        pluginKey: 'stablyai.superagent-approvals',
+        publisher: 'stablyai',
+        official: true,
+        bundled: true,
+        status: 'pending',
+        source: {
+          kind: 'bundled',
+          reference: 'bundled:stablyai.superagent-approvals',
+          resolvedCommit: null,
+          contentHash: 'b'.repeat(64)
+        },
+        panels: [
+          {
+            id: 'superagent-approvals',
+            title: 'Approval',
+            tabKey: 'plugin:stablyai.superagent-approvals/superagent-approvals'
+          }
+        ]
+      })
+    } as PluginHostListEntry
+    const liveHost = observeSuperAgentRuntimeHost({
+      ownerMain: 'enrolled-active',
+      corePayload: 'verified-bytes',
+      dispatcher: 'connected',
+      worker: 'connected',
+      watchdog: 'running',
+      evolution: 'disabled-default',
+      modelRouter: 'ready-no-credentials',
+      orcaLive: 'compiled-data-unsigned'
+    })
+    const pendingObserved = classifySuperAgentInitialization(liveHost, [bundledPending], {
+      ...options,
+      hasWorkspace: false
+    })
+    expect(pendingObserved).toEqual({
+      ownerMain: 'enrolled-active',
+      corePayload: 'verified-bytes',
+      dispatcher: 'connected',
+      worker: 'connected',
+      watchdog: 'running',
+      evolution: 'disabled-default',
+      modelRouter: 'ready-no-credentials',
+      orcaLive: 'compiled-data-unsigned',
+      approval: 'needs-consent',
+      pluginWorkerStatus: null
+    })
+    const activeObserved = classifySuperAgentInitialization(
+      liveHost,
+      [{ ...bundledPending, status: 'running' }],
+      { ...options, hasWorkspace: false }
+    )
+    expect(activeObserved.approval).toBe('registered')
+    expect(activeObserved.pluginWorkerStatus).toBe('running')
   })
 })

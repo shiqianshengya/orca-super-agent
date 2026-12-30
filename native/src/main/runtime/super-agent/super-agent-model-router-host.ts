@@ -151,6 +151,23 @@ export class SuperAgentModelRouterHost {
     })
   }
 
+  getStatusSummary(): Readonly<{
+    profileCount: number
+    activeAccountCount: number
+  }> {
+    const now = Date.now()
+    let activeAccountCount = 0
+    for (const ledger of this.ledgers.values()) {
+      if (ledger.authorization.authorizationExpiresAt > now) {
+        activeAccountCount += 1
+      }
+    }
+    return Object.freeze({
+      profileCount: this.profiles.size,
+      activeAccountCount
+    })
+  }
+
   getBudgetSnapshot(accountId: string): {
     readonly authorized: boolean
     readonly callsUsed: number

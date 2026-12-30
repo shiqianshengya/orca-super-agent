@@ -146,6 +146,14 @@ export class SuperAgentCoreRuntimeHost {
     )
   }
 
+  hasWorkerExecutor(): boolean {
+    return Boolean(this.options.workerExecutor)
+  }
+
+  getCoreClosure(): ProductSuperAgentCodeClosure | null {
+    return this.verifiedClosure
+  }
+
   // --- Controller: native task queue binding ---
 
   enqueueTask(input: {

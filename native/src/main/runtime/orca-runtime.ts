@@ -56,8 +56,7 @@ import { HEADLESS_RUNTIME_WINDOW_ID } from '../../shared/remote-runtime/session-
 import { getHostDisplayLabelOverrides } from '../../shared/execution-host/host-setting-overrides'
 import type { OrchestrationDb } from './orchestration/db/orchestration-db'
 import type { NativeOwnerMainEnrollment } from './rpc/super-agent-native-owner-main-composition'
-import { observeSuperAgentInitializationHost } from '../../shared/orchestration/super-agent-initialization-status'
-import { observeProductSuperAgentPayload } from '../../shared/orchestration/product-super-agent-core-integrity.cjs'
+import { readSuperAgentInitializationStatus } from './super-agent/super-agent-desktop-bootstrap'
 import { isHostShuttingDown } from '../startup/quit/host-shutdown-state'
 import {
   notifyAgentQuestionLazy,
@@ -75,32 +74,35 @@ import { publishEveryonesActivityMarkChanges } from './client/activity-marks/tea
 class OrcaRuntimeService extends OrcaRuntimeWithClosedTabReopen {
   private nativeOwnerMainHostInstalled = false
 
-  /** Facts about this original runtime only. No grant, process start or DB open.
-   * The existing flag is an attempt fence, NEVER evidence of current enrollment. */
+  /** Live read-only facts about this desktop runtime's Super-Agent enrollment and services. */
   getSuperAgentInitializationStatus() {
-    return observeSuperAgentInitializationHost(
-      this.nativeOwnerMainHostInstalled,
-      observeProductSuperAgentPayload(process.resourcesPath)
-    )
+    return readSuperAgentInitializationStatus(this, this.nativeOwnerMainHostInstalled)
   }
 
   /** Internal composing-process capability only. Stock startup installs none.
    * No caller can bind a generic runtime, lazy DB or alternate terminal graph. */
-  async installNativeOwnerMainHost(enrollment: NativeOwnerMainEnrollment | undefined,
-    isCurrent: () => boolean): Promise<(() => void) | null> {
-    if (!ORCA_LAYOUT_OWNER_IS_MAIN || !enrollment || this.nativeOwnerMainHostInstalled) return null
+  async installNativeOwnerMainHost(
+    enrollment: NativeOwnerMainEnrollment | undefined,
+    isCurrent: () => boolean
+  ): Promise<(() => void) | null> {
+    if (!enrollment || this.nativeOwnerMainHostInstalled) {
+      return null
+    }
     // One explicitly enrolled owner for this runtime incarnation. A retired
     // registration cannot be rebound over the old runtime or revived by a retry.
     this.nativeOwnerMainHostInstalled = true
-    // The stock app does not eagerly load a private grant/receiver implementation.
-    const { installNativeOwnerMain } = await import('./rpc/super-agent-native-owner-main-composition.js')
-    return installNativeOwnerMain({
-      runtimeId: this.getRuntimeId(),
-      currentDb: () => this.getAlreadyOpenNativeOwnerDb(),
-      isCurrent: () => !isHostShuttingDown() && isCurrent(),
-      readPinnedTerminalIdentity: handle => this.readPinnedTerminalIdentity(handle),
-      captureMessageWaiterCancellation: handle => this.captureMessageWaiterCancellation(handle)
-    }, enrollment)
+    const { installNativeOwnerMain } =
+      await import('./rpc/super-agent-native-owner-main-composition')
+    return installNativeOwnerMain(
+      {
+        runtimeId: this.getRuntimeId(),
+        currentDb: () => this.getAlreadyOpenNativeOwnerDb(),
+        isCurrent: () => !isHostShuttingDown() && isCurrent(),
+        readPinnedTerminalIdentity: (handle) => this.readPinnedTerminalIdentity(handle),
+        captureMessageWaiterCancellation: (handle) => this.captureMessageWaiterCancellation(handle)
+      },
+      enrollment
+    )
   }
 
   protected override assertStructuredQueuedMessageAllowed(sessionId: string, messageId: string) {

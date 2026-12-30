@@ -16608,7 +16608,22 @@
             "description": "上方的随包技能安装与真实运行时接入不同。此检查不会启动服务、授予权限或安装另一份软件。",
             "pluginWorker": "审批插件 Worker 状态：{{state}}（不是原生派工回执）",
             "refresh": "重新检查",
-            "openApprovals": "打开审批／插件管理器"
+            "openApprovals": "打开审批／插件管理器",
+            "enrolledActive": "受信任的 Owner Main 已注册并在本机桌面运行时活跃。",
+            "approvalConnected": "审批面板已安装并连接",
+            "needsConsent": "审批面板已随包安装，请点击下方按钮在插件管理器中批准启用",
+            "coreConnected": "核心包完整性已核验并接入桌面运行时",
+            "dispatcherConnected": "已连接原生任务队列与调度宿主",
+            "workerConnected": "已连接原生 Worker 执行器与模型自动选档",
+            "watchdogRunning": "运行中（心跳正常，已接入异常恢复）",
+            "watchdogDegraded": "运行中（心跳超时，正在执行恢复）",
+            "evolutionEnabled": "已按项目显式授权启用（具备验证门禁与回滚）",
+            "evolutionBoundDefaultOff": "已接入运行时（默认关闭；按项目显式授权后可启用与回滚）",
+            "liveSignedReady": "Windows 签名宿主已核验并就绪",
+            "liveUnsignedPreview": "已包含编译数据与主机代码；需外部正式代码签名证书并部署至 C:\\Program Files\\OrcaLive 后完成签发态验证",
+            "modelRouter": "模型自动调度",
+            "modelRouterConfigured": "已连接并配置授权预算账户",
+            "modelRouterReady": "已连接运行时（等待运行时注入 API 凭据与预算上限）"
           },
           "AgentCapabilitiesSetupAction": {
             "excludeFromInstall": "本次不安装 {{title}}",

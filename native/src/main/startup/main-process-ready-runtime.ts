@@ -32,13 +32,7 @@ import {
 import type { Store } from '../persistence/loading-store/store'
 import type { RuntimeDesktopWindowStatus } from '../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import { windowHearsPty } from '../runtime/client/events/window-relay-guard'
-import { createDesktopOwnerMainEnrollment } from '../runtime/super-agent/super-agent-owner-main-enrollment'
-import {
-  resolveSuperAgentCoreRoot,
-  SuperAgentCoreRuntimeHost
-} from '../runtime/super-agent/super-agent-core-runtime-host'
-import { SuperAgentEvolutionManager } from '../runtime/super-agent/super-agent-evolution-manager'
-import { SuperAgentModelRouterHost } from '../runtime/super-agent/super-agent-model-router-host'
+import { createDesktopSuperAgentBootstrap } from '../runtime/super-agent/super-agent-desktop-bootstrap'
 
 function liveBrowserGuest(browserPageId: string): Electron.WebContents | null {
   const id = browserManager.getGuestWebContentsId(browserPageId)
@@ -223,39 +217,12 @@ export async function initializeReadyRuntimeServices(): Promise<void> {
     await refuseRealtimeSchedulingUnderZeroRtTime()
   }
   await codexRolloutReady
-  const evolutionManager = new SuperAgentEvolutionManager()
-  const modelRouter = new SuperAgentModelRouterHost({
-    credentialResolver: () => null
-  })
-  let superAgentHost: SuperAgentCoreRuntimeHost | null = null
-  const ownerMainEnrollment = createDesktopOwnerMainEnrollment({
+  const superAgentBootstrap = createDesktopSuperAgentBootstrap({
     isDesktopActive: () => !state.isQuitting && !isNativeUpdateInstallUnderWay(),
-    readSource: {
-      current: () => null
-    },
-    onIngressAttached: () => {
-      if (!superAgentHost) {
-        superAgentHost = new SuperAgentCoreRuntimeHost({
-          coreRoot: resolveSuperAgentCoreRoot({
-            isPackaged: app.isPackaged,
-            resourcesPath: process.resourcesPath,
-            appPath: app.getAppPath()
-          }),
-          getIngress: () => ownerMainEnrollment.getIngress(),
-          modelRouter,
-          evolutionManager
-        })
-      }
-      const integrity = superAgentHost.verifyCoreIntegrity()
-      if (integrity.ok) {
-        superAgentHost.start()
-      } else {
-        console.warn('[super-agent] core payload verification failed:', integrity.reason)
-      }
-    },
-    onIngressDetached: () => {
-      superAgentHost?.close()
-    }
+    getCore: () => state.core,
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath()
   })
   await composeDesktopCore(state.core, {
     store,
@@ -265,12 +232,12 @@ export async function initializeReadyRuntimeServices(): Promise<void> {
       isPackaged: app.isPackaged
     },
     native: desktopCoreNative(store),
-    nativeOwnerMainEnrollment: ownerMainEnrollment.enrollment,
+    nativeOwnerMainEnrollment: superAgentBootstrap.enrollment,
     registerCleanup: (cleanup) =>
       app.once('will-quit', () => {
-        superAgentHost?.close()
-        ownerMainEnrollment.retire()
+        superAgentBootstrap.shutdown(state.core)
         cleanup()
       })
   })
+  superAgentBootstrap.attachToCore(state.core)
 }
