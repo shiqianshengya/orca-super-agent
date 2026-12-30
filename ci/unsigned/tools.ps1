@@ -13,6 +13,13 @@ $pkgJson=& tar.exe -xOf $wrapper 'package/package.json';if($LASTEXITCODE){throw 
 $pkg=($pkgJson|Out-String|ConvertFrom-Json);if($pkg.version -ne '12.18.0' -or $pkg.optionalDependencies.'@pnpm/exe.win32-x64' -ne '12.18.0'){throw 'wrapper/native package association changed'}
 $pz=Join-Path $tools 'pnpm-win32-x64.tgz';$sig='5FJkghO7RLRkQpWxeVEygW9XsmnNuxzPfXbgwFWCHsFyFhpDn/vOdL88ToQEM0Kt5igdW5s6U0/IDH8Dvkt3pg==';GetPinned 'https://registry.npmjs.org/@pnpm/exe.win32-x64/-/exe.win32-x64-12.18.0.tgz' $pz ([Convert]::ToHexString([Convert]::FromBase64String($sig))) 'SHA512'
 $pnpmDir=Join-Path $tools 'pnpm';[void][IO.Directory]::CreateDirectory($pnpmDir);& tar.exe -xf $pz -C $pnpmDir;if($LASTEXITCODE){throw 'pnpm extraction'};$bin=Join-Path $pnpmDir 'package';$pnpm=Join-Path $bin 'pnpm.exe'
+# Official standalone 7zr release 26.07. This binary is hash-pinned from its author release; it is not claimed Authenticode-signed.
+$seven=Join-Path $tools '7zr-26.07.exe'
+GetPinned 'https://github.com/ip7z/7zip/releases/download/26.07/7zr.exe' $seven '62eaefc9b69b9e9946438f552ba465521988c10611ed5e703e6bbb15747f2beb'
+if((Get-Item -LiteralPath $seven).Length -ne 601600){throw 'fixed author 7zr asset length'}
+$sevenVersion=@(& $seven i|Select-Object -First 5)
+if($LASTEXITCODE -or -not (($sevenVersion -join ' ') -match '7-Zip\s+\(r\)\s+26\.07\b')){throw 'unexpected standalone 7zr version'}
+$sevenSigner=(Get-AuthenticodeSignature -LiteralPath $seven).Status.ToString()
 $pnpmVersion=(& $pnpm --version |Out-String).Trim();if($LASTEXITCODE -or $pnpmVersion -ne '12.18.0'){throw 'pnpm pin'}
 function Assert-RustIdentity([string[]]$Lines,[int]$ExitCode) {
  if($ExitCode -ne 0){throw "rustc -Vv exit $ExitCode"}
@@ -45,7 +52,7 @@ $pythonAlias=Join-Path $pythonCopy 'python3.exe'
 if((& $pythonAlias --version|Out-String).Trim() -ne 'Python 3.12.10' -or $LASTEXITCODE -or (Get-FileHash $pythonAlias).Hash -ne (Get-FileHash $python).Hash){throw 'pinned python3 alias validation'}
 $vs=& (Join-Path $PSScriptRoot 'select-vs.ps1') -Tools $tools
 $vc=$env:ORCA_COMPARISON_VCVARS;if(!(Test-Path $vc)){throw 'vcvars64 unavailable'}
-$toolVersion=[ordered]@{scope='VS17.14.46 comparison, not reference 17.14.47 reproducibility';image=$env:ImageVersion;imageOS=$env:ImageOS;windows=[Environment]::OSVersion.Version.ToString();vs=$vs.catalog.productDisplayVersion;vsInstallation=$vs.installationVersion;python=$pv;rust=$rust;node=(& $node -v);nodeSha256=(Get-FileHash $node).Hash;pnpm=$pnpmVersion;pnpmSha256=(Get-FileHash $pnpm).Hash;pnpmArchiveSha512=[Convert]::ToHexString([Convert]::FromBase64String($sig));dotNetFx=(Get-Item "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe").VersionInfo.FileVersion}
+$toolVersion=[ordered]@{scope='VS17.14.46 comparison, not reference 17.14.47 reproducibility';image=$env:ImageVersion;imageOS=$env:ImageOS;windows=[Environment]::OSVersion.Version.ToString();vs=$vs.catalog.productDisplayVersion;vsInstallation=$vs.installationVersion;python=$pv;rust=$rust;node=(& $node -v);nodeSha256=(Get-FileHash $node).Hash;pnpm=$pnpmVersion;pnpmSha256=(Get-FileHash $pnpm).Hash;pnpmArchiveSha512=[Convert]::ToHexString([Convert]::FromBase64String($sig));sevenzipVersion='26.07';sevenzipSha256=(Get-FileHash $seven).Hash;sevenzipAuthenticode=$sevenSigner;dotNetFx=(Get-Item "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe").VersionInfo.FileVersion}
 $toolVersion|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $Evidence 'toolchain.json') -Encoding utf8NoBOM
-@("PROOF_NODE=$node","PROOF_VCVARS=$vc","PROOF_VSROOT=$($vs.installationPath)","PYTHON=$python","npm_config_python=$python","RUSTUP_TOOLCHAIN=$env:RUSTUP_TOOLCHAIN")|Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+@("PROOF_NODE=$node","PROOF_SEVENZIP=$seven","PROOF_VCVARS=$vc","PROOF_VSROOT=$($vs.installationPath)","PYTHON=$python","npm_config_python=$python","RUSTUP_TOOLCHAIN=$env:RUSTUP_TOOLCHAIN")|Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 @($nodeDir,$bin,$pythonCopy)|Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
