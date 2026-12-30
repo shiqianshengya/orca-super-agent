@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-30 · 1.4.291-superagent.20261230.2 实机运行时全连接修复
+
+- 解除 `orca-runtime.ts` 中 `installNativeOwnerMainHost` 对内部宏 `ORCA_LAYOUT_OWNER_IS_MAIN` 的生产拦截，抽离 `super-agent-desktop-bootstrap.ts` 并接入真实 `workerExecutor` 与协议 `orca-superagent-initialization/3` 实时状态查询。
+- 更新 `SuperAgentInitializationStatus.tsx` 与 `super-agent-initialization-observation.ts`：识别随包内置审批插件 `stablyai.superagent-approvals`（区分待授权与已连接），实时展示 `Owner Main`、`核心包`、`调度者`、`原生 Worker`、`Watchdog`、`自我进化`、`模型自动调度` 与 `OrcaLive` 状态。
+- 修复 `stablyai.superagent-approvals/src/worker.mjs` 在未绑定 `local.json` 时报错的问题并更新内置插件树哈希。
+- 重建 Windows x64 未签名安装包（SHA-256 `5da2126c67877699378f86c27995e4e30570d506ec3fa8233d99d7e3f240f272`），在打包后的真实中文 `Orca.exe` 界面中实测确认全部本地模块连上且审批插件授权激活无错，并复验 `win-crash-survival-e2e` 6/6 通过。预发布版见 [`v1.4.291-superagent.20261230.2`](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v1.4.291-superagent.20261230.2)（源码提交 `711b4d016571859f3cd2be917de1c17c7b63e60b`）。
+
 ## 2026-12-30 · 1.4.291-superagent.20261230 Windows x64 未签名预览（9 模块运行时接入与桌面 E2E 验收）
 
 - **9 模块运行时接入与权限修复**（完整源码快照见孤儿分支 [`source/windows-x64-superagent-20261230`](https://github.com/shiqianshengya/orca-super-agent/tree/source/windows-x64-superagent-20261230)，提交 `6b40ccc38f0b0bdb014f6ad294b798050098c0c1`）：

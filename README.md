@@ -4,11 +4,11 @@
 
 Local multi-agent orchestration and auditable execution on top of Orca.
 
-维护者：**浅笙** · [Windows x64 下载](https://github.com/shiqianshengya/orca-super-agent/releases/download/v1.4.291-superagent.20261230/Orca-Super-Agent-1.4.291-Windows-x64-unsigned.exe) · [发布说明](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v1.4.291-superagent.20261230) · [完整源码快照](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1)
+维护者：**浅笙** · [Windows x64 下载](https://github.com/shiqianshengya/orca-super-agent/releases/download/v1.4.291-superagent.20261230.2/Orca-Super-Agent-1.4.291-Windows-x64-unsigned.exe) · [发布说明](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v1.4.291-superagent.20261230.2) · [完整源码快照](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b)
 
 [为什么做这个项目](#about) · [功能](#features) · [架构与执行流程](#architecture) · [下载和试用](#download) · [源码与构建](#source) · [项目路线图](#roadmap) · [许可与贡献](#license)
 
-> **当前提供 Windows x64 未签名预览（`v1.4.291-superagent.20261230`）。** 已完成 9 大模块运行时接入修复、本机 C++/Rust 原生编译、解包与完整性校验、隔离首次启动/重启/卸载实测及 Playwright 桌面端黄金路径（3/3）与崩溃存活（6/6×2）E2E 验证；外部 SignPath / Authenticode 代码签名、OrcaLive 签发态受保护部署及云端付费模型实测仍受外部条件限制。与上游官方 Orca 发行、历史扩展版本分开理解。
+> **当前提供 Windows x64 未签名预览（`v1.4.291-superagent.20261230.2`）。** 已完成 9 大模块正式运行时接入与实机 UI 实时连接修复（在打包中文界面实测确认 `Owner Main`、`Super-Agent 审批`、`核心包`、`调度者`、`原生 Worker`、`Watchdog`、`自我进化`、`模型自动调度` 全部接通）、本机 C++/Rust 编译、解包校验、隔离首次启动/重启/卸载实测及 Playwright 黄金路径（3/3）与崩溃存活（6/6）E2E 验证；外部 SignPath / Authenticode 代码签名（OrcaLive 签发态受保护部署）及云端付费模型凭据仍受外部条件限制。与上游官方 Orca 发行、历史扩展版本分开理解。
 
 <a id="about"></a>
 ## 为什么做 Orca Super-Agent
@@ -30,13 +30,13 @@ Orca Super-Agent 将上游 Orca 桌面宿主能力与项目自身的多 Agent �
 - 多 Worker 可分别执行不同工作，主控汇总报告、待处理问题、返工与验收情况。
 - 保留真实 Worker、Run、原操作与执行上下文关系；主控不会仅凭一个消息就推断所有子操作已经完成。
 
-**实现资料：** [既有调度、模型与恢复扩展](outputs/orca-super-agent/README.md) · [桌面主进程 Owner Main 注册](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/super-agent/super-agent-owner-main-enrollment.ts) · [Super-Agent 核心运行时宿主](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/super-agent/super-agent-core-runtime-host.ts) · [owner-main 组合接线源码](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/rpc/super-agent-native-owner-main-composition.ts)。已完成主进程启动接入与隔离联调；真实云端付费模型与签发态生产环境仍需外部凭据和代码签名。
+**实现资料：** [既有调度、模型与恢复扩展](outputs/orca-super-agent/README.md) · [桌面主进程 Owner Main 注册](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/super-agent/super-agent-owner-main-enrollment.ts) · [Super-Agent 核心运行时宿主](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/super-agent/super-agent-core-runtime-host.ts) · [owner-main 组合接线源码](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/rpc/super-agent-native-owner-main-composition.ts)。已完成主进程启动接入与隔离联调；真实云端付费模型与签发态生产环境仍需外部凭据和代码签名。
 
 ### 2. 持久化任务、队列与恢复
 
 项目不以一个进程或一轮聊天的结束作为任务已经完成的证明。Run、Worker、派工记录、请求、原状态和执行结果需要能够在重启后由已有记录追踪；异常恢复时应读取原任务/原操作，而不是新建一个可能重复执行的操作。
 
-当前原生源码包括 [Run 持久化与绑定](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/orchestration/db/runs)、[Worker dispatch 生命周期](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/orchestration/db/worker-dispatch) 与 Watchdog 心跳/异常恢复接线。已完成隔离首次启动、重启、卸载实测以及 Windows 主进程崩溃后守护进程与存活终端重连验证（`win-crash-survival-e2e` 连续两轮 6/6 通过）。
+当前原生源码包括 [Run 持久化与绑定](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/orchestration/db/runs)、[Worker dispatch 生命周期](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/orchestration/db/worker-dispatch) 与 Watchdog 心跳/异常恢复接线。已完成隔离首次启动、重启、卸载实测以及 Windows 主进程崩溃后守护进程与存活终端重连验证（`win-crash-survival-e2e` 连续两轮 6/6 通过）。
 
 ### 3. 权威回执、重复执行防护
 
@@ -47,7 +47,7 @@ Orca Super-Agent 将上游 Orca 桌面宿主能力与项目自身的多 Agent �
 - **结果未知：** 保持去重约束、停在未确认状态，直到获得能核验的证据。503 和超时本身不证明未执行。
 - **迟到回执与跨进程恢复：** 必须绑定原操作、身份和作用范围，不能用另外一个请求的证据推进原任务。
 
-当前实现可查 [mutation receipt 持久化源码](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/orchestration/db/mutation-receipts)、[原生 stop fence](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/orchestration/db/worker-dispatch/native-worker-stop-fence.ts) 和 [原操作只读查询](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/orchestration/db/runs/super-agent-original-native-read.ts)。这些原生安全组件已通过单元测试与本地隔离联调；正式签名接收端仍需外部代码签名证书登记，不能将本地测试替代生产签名证据。
+当前实现可查 [mutation receipt 持久化源码](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/orchestration/db/mutation-receipts)、[原生 stop fence](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/orchestration/db/worker-dispatch/native-worker-stop-fence.ts) 和 [原操作只读查询](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/orchestration/db/runs/super-agent-original-native-read.ts)。这些原生安全组件已通过单元测试与本地隔离联调；正式签名接收端仍需外部代码签名证书登记，不能将本地测试替代生产签名证据。
 
 ### 4. 审批、验收卡与监督
 
@@ -55,13 +55,13 @@ Orca Super-Agent 将上游 Orca 桌面宿主能力与项目自身的多 Agent �
 - 审批需要绑定实际目标、版本和权限范围；拒绝、过期或不确定的授权都不能用来扩大执行权限。
 - 主控与已有 Worker 审批流负责组织需要人工处理的信息。涉及正式部署、权限提升或发布等项目规定的人工作用边界，自动化不能绕过。
 
-[既有验收卡](outputs/orca-approval-card/README.md) · [内置启动审批插件 `stablyai.superagent-approvals`](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/resources/plugins/launch/stablyai.superagent-approvals) · [原生 Worker 审批实现](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/orchestration/workers/approvals) · [桌面审批入口实现](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/renderer/src/components/plugins/integration/open-super-agent-approvals.ts)。审批插件已纳入安装包并在隔离首次启动中自动引导至 `plugins.lock.json`，首次使用需用户显式授权。
+[既有验收卡](outputs/orca-approval-card/README.md) · [内置启动审批插件 `stablyai.superagent-approvals`](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/resources/plugins/launch/stablyai.superagent-approvals) · [原生 Worker 审批实现](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/orchestration/workers/approvals) · [桌面审批入口实现](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/renderer/src/components/plugins/integration/open-super-agent-approvals.ts)。审批插件已纳入安装包并在隔离首次启动中自动引导至 `plugins.lock.json`，首次使用需用户显式授权。
 
 ### 5. 自动化、异常恢复与自我进化
 
 既有扩展示范将本地 CI 失败转成项目工作项，在可信隔离工作区复现、修复、独立复核和回归，最后回到相应审批链路。它不是一个自动替用户合并或上传代码的许可。
 
-当前原生宿主包含 [自动化 RPC 实现](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/rpc/methods/automations)、[自我进化管理器](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/super-agent/super-agent-evolution-manager.ts)（默认关闭，支持按项目显式授权、验证门禁与版本回滚）以及 [模型自动调度与预算网关](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/super-agent/super-agent-model-router-host.ts)（支持运行时凭据注入、预算上限与自动降档/拦截；真实云端计费模型需用户自行注入凭据）。
+当前原生宿主包含 [自动化 RPC 实现](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/rpc/methods/automations)、[自我进化管理器](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/super-agent/super-agent-evolution-manager.ts)（默认关闭，支持按项目显式授权、验证门禁与版本回滚）以及 [模型自动调度与预算网关](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/super-agent/super-agent-model-router-host.ts)（支持运行时凭据注入、预算上限与自动降档/拦截；真实云端计费模型需用户自行注入凭据）。
 
 ### 6. 移动配套控制中心
 
@@ -73,7 +73,7 @@ Orca Super-Agent 将上游 Orca 桌面宿主能力与项目自身的多 Agent �
 
 本项目以 Orca 上游的基础桌面宿主、会话、原生终端组件等源码作为载体，保留上游来源及相应原生资源。此次真实 Windows x64 构建在本机重新编译了 C++/Rust 原生模块并核验了完整远端目标模板结构和哈希；其余平台的目标专用原始制品来自可核验的上游官方发行来源。Windows 以外没有完成实际运行验收，本次不发布其他平台安装包。
 
-[原基础 Orca 源码与完整说明](https://github.com/stablyai/orca) · [此次公开完整源码快照（6b40ccc3…）](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1)。
+[原基础 Orca 源码与完整说明](https://github.com/stablyai/orca) · [此次公开完整源码快照（6b40ccc3…）](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b)。
 
 ### 8. OrcaLive、ThesisFlow 与可信更新
 
@@ -81,7 +81,7 @@ Orca Super-Agent 将上游 Orca 桌面宿主能力与项目自身的多 Agent �
 
 | 模块 | 开发方向 | 本次状态 |
 | --- | --- | --- |
-| OrcaLive | 独立辅助与监督、观察屏幕、经授权的输入和真实 Worker 连接 | 主机注册与视频/控制通道授权源码已合入本次快照 [`live/`](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/live) 并通过 C++/C# 及 183 项 agent-tests；因缺少外部 SignPath / Authenticode 证书，受保护目录 `C:\Program Files\OrcaLive` 签发态主机验证保持 fail-closed |
+| OrcaLive | 独立辅助与监督、观察屏幕、经授权的输入和真实 Worker 连接 | 主机注册与视频/控制通道授权源码已合入本次快照 [`live/`](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/live) 并通过 C++/C# 及 183 项 agent-tests；因缺少外部 SignPath / Authenticode 证书，受保护目录 `C:\Program Files\OrcaLive` 签发态主机验证保持 fail-closed |
 | ThesisFlow | 论文与文档相关的实验扩展 | 独立实验；不在当前固定 EXE 源码树中作为已交付正式模块 |
 | 可信自动升级 | 同一产品更新源、版本和制品签名验证 | 安全边界已有源码；未完成正式签名、受信安装和更新联合验收，此预览不提供自动更新元数据 |
 | 正式 V2 宿主与模型 | 可信身份登记、原操作承诺与独立证据、预算和真实模型侧接口 | 桌面主进程 Owner Main、核心包、Controller/Worker/Watchdog 与回环 HTTP 预算选档网关已完成接入与隔离验收；真实外部云端付费模型需运行时注入用户凭据 |
@@ -125,21 +125,21 @@ flowchart TD
 <a id="download"></a>
 ## 下载 Windows x64
 
-[**下载 Orca Super-Agent 1.4.291-superagent.20261230 Windows x64 未签名预览安装器（EXE）**](https://github.com/shiqianshengya/orca-super-agent/releases/download/v1.4.291-superagent.20261230/Orca-Super-Agent-1.4.291-Windows-x64-unsigned.exe)
+[**下载 Orca Super-Agent 1.4.291-superagent.20261230.2 Windows x64 未签名预览安装器（EXE）**](https://github.com/shiqianshengya/orca-super-agent/releases/download/v1.4.291-superagent.20261230.2/Orca-Super-Agent-1.4.291-Windows-x64-unsigned.exe)
 
-[发布说明与资产](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v1.4.291-superagent.20261230) · [源码归档 ZIP](https://github.com/shiqianshengya/orca-super-agent/releases/download/v1.4.291-superagent.20261230/Orca-Super-Agent-source-20261230.zip) · [SHA256SUMS.txt](https://github.com/shiqianshengya/orca-super-agent/releases/download/v1.4.291-superagent.20261230/SHA256SUMS.txt) · [上一版基线预览](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v1.4.291-super-agent-win64-baseline-b42c86ff) · [全部历史发布](https://github.com/shiqianshengya/orca-super-agent/releases)
+[发布说明与资产](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v1.4.291-superagent.20261230.2) · [源码归档 ZIP](https://github.com/shiqianshengya/orca-super-agent/releases/download/v1.4.291-superagent.20261230.2/Orca-Super-Agent-source-20261230.2.zip) · [SHA256SUMS.txt](https://github.com/shiqianshengya/orca-super-agent/releases/download/v1.4.291-superagent.20261230.2/SHA256SUMS.txt) · [上一版基线预览](https://github.com/shiqianshengya/orca-super-agent/releases/tag/v1.4.291-super-agent-win64-baseline-b42c86ff) · [全部历史发布](https://github.com/shiqianshengya/orca-super-agent/releases)
 
 | 项目 | 信息 |
 | --- | --- |
-| 发布版本 | `1.4.291-superagent.20261230`（Windows x64 Unsigned Preview） |
+| 发布版本 | `1.4.291-superagent.20261230.2`（Windows x64 Unsigned Preview） |
 | 安装器 | `Orca-Super-Agent-1.4.291-Windows-x64-unsigned.exe` |
-| 大小 | 240,094,871 字节（约 228.97 MiB） |
-| SHA-256（安装器） | `3c3abd4a08a4a2cbc07c7952d1e2833da15861b1dbc165311efe38687d9c08b7` |
-| SHA-256（源码包） | `841bd5be599687beef67f0174322dc91c2ad0b7ac0c5ee1e857d22229a8f355d`（`Orca-Super-Agent-source-20261230.zip`，135,904,500 字节） |
+| 大小 | 240,114,768 字节（约 228.99 MiB） |
+| SHA-256（安装器） | `5da2126c67877699378f86c27995e4e30570d506ec3fa8233d99d7e3f240f272` |
+| SHA-256（源码包） | `6b44b0352b4a466bc68c4abc7585aeb2665596b2472797b14233028f399024d0`（`Orca-Super-Agent-source-20261230.2.zip`，136,582,783 字节） |
 | 代码签名 | **NotSigned**，未进行 Authenticode / SignPath 签名 |
-| 验证 | 本机 C++/Rust 编译、NSIS 打包与 5,181 文件解包校验、隔离首次启动/重启/卸载实测、`smoke:windows-pty-native-capability`、Rust 42/42、OrcaLive `agent-tests` 183/183、Playwright 黄金路径 3/3 与崩溃存活 6/6（连续 2 轮）均已通过，发布后已重新下载核对 SHA-256 |
+| 验证 | 真实打包 `Orca.exe` 中文界面实测确认 8 项运行时状态全部连通、内置审批插件授权激活无错、NSIS 打包与 5,181 文件解包校验、`smoke:windows-pty-native-capability`、Vitest 63/63、Rust 42/42、OrcaLive `agent-tests` 183/183、Playwright 黄金路径 3/3 与崩溃存活 6/6 全部通过，发布后已重新下载核对 SHA-256 |
 | 重要边界 | 缺少外部代码签名证书（OrcaLive 受保护目录签发态主机验证保持 fail-closed）、不含硬编码外部付费模型凭据、不提供自动更新元数据 |
-| 发布标签 | `v1.4.291-superagent.20261230`（prerelease、非 latest；不替换旧正式版本） |
+| 发布标签 | `v1.4.291-superagent.20261230.2`（prerelease、非 latest；不替换旧正式版本） |
 
 ### Windows 快速试用与完整性验证
 
@@ -161,7 +161,7 @@ Get-AuthenticodeSignature -LiteralPath .\Orca-Super-Agent-1.4.291-Windows-x64-un
 ## 完整源码与本地开发
 
 - [此次 Windows 预览完整源码分支 `source/windows-x64-superagent-20261230`](https://github.com/shiqianshengya/orca-super-agent/tree/source/windows-x64-superagent-20261230)。
-- [不可变公开源码快照 `6b40ccc38f0b0bdb014f6ad294b798050098c0c1`](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1)（Git Tree `92f46760d984996e143dd88e559956999eb1b50b`，共 41,985 个干净源码文件，与 `Orca-Super-Agent-source-20261230.zip` 一致）。
+- [不可变公开源码快照 `711b4d016571859f3cd2be917de1c17c7b63e60b`](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b)（Git Tree `7da5782795ab8610551db96ca1992034487622ee`，与 `Orca-Super-Agent-source-20261230.2.zip` 一致）。
 - 上一版基线源码分支 [`source/windows-x64-baseline-b42c86ff`](https://github.com/shiqianshengya/orca-super-agent/tree/source/windows-x64-baseline-b42c86ff)（`e6d773d25a4aeeb2473d216e435d532cfb0c41bb`）保留不变。
 - 当前默认分支 `main` 保持轻量扩展仓库与发布索引结构（符合 [LICENSE-SCOPE.md](LICENSE-SCOPE.md)）；完整桌面与 OrcaLive 源码位于上述独立源码快照分支。
 
@@ -169,19 +169,19 @@ Get-AuthenticodeSignature -LiteralPath .\Orca-Super-Agent-1.4.291-Windows-x64-un
 
 | 路径 | 职责 |
 | --- | --- |
-| [native/src/main/runtime/super-agent](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/super-agent) | Owner Main 注册、核心包运行宿主、Controller/Worker/Watchdog、自我进化与模型自动调度网关 |
-| [native/src/main/runtime/orchestration](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/orchestration) | 原生运行期协调、Run、Worker 派工与持久化 |
-| [native/src/main/runtime/rpc](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/main/runtime/rpc) | 受保护的运行期 RPC、主控接线和原操作入口 |
-| [native/src/renderer](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/src/renderer) | Electron 前端与审批等交互入口 |
-| [native/resources/plugins/launch](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/resources/plugins/launch) | 内置启动插件清单（含 `stablyai.superagent-approvals`） |
-| [native/native](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/native) | 平台专用 Rust/C++ 原生组件与真实系统资源边界 |
-| [live](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/live) | OrcaLive 主机验证、视频捕获与控制授权源码及测试 |
-| [native/config](https://github.com/shiqianshengya/orca-super-agent/tree/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/config) | 构建、验证、类型检查和软件打包配置 |
+| [native/src/main/runtime/super-agent](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/super-agent) | Owner Main 注册、核心包运行宿主、Controller/Worker/Watchdog、自我进化与模型自动调度网关 |
+| [native/src/main/runtime/orchestration](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/orchestration) | 原生运行期协调、Run、Worker 派工与持久化 |
+| [native/src/main/runtime/rpc](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/main/runtime/rpc) | 受保护的运行期 RPC、主控接线和原操作入口 |
+| [native/src/renderer](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/src/renderer) | Electron 前端与审批等交互入口 |
+| [native/resources/plugins/launch](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/resources/plugins/launch) | 内置启动插件清单（含 `stablyai.superagent-approvals`） |
+| [native/native](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/native) | 平台专用 Rust/C++ 原生组件与真实系统资源边界 |
+| [live](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/live) | OrcaLive 主机验证、视频捕获与控制授权源码及测试 |
+| [native/config](https://github.com/shiqianshengya/orca-super-agent/tree/711b4d016571859f3cd2be917de1c17c7b63e60b/native/config) | 构建、验证、类型检查和软件打包配置 |
 | `outputs/orca-super-agent`、`outputs/orca-approval-card`（main） | 原有扩展调度/审批及历史开发资料 |
 
 ### 构建与开发入口
 
-固定快照实际 [native/package.json](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/package.json) 要求 Node.js **24**（验证版本 `24.24.0`）、锁定 pnpm **12.18.0**。开发还涉及固定原生工具链、Electron 45.4.1、Windows SDK/MSVC（VS 2022 C++ Build Tools）、Rust（`1.101.0`）、Python 3.12、项目定义的共享构建产物及完整远端目标模板（详见快照内 [BUILD-zh.md](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/BUILD-zh.md)）。遵循项目锁文件和安全策略，不要为完成构建而跳过完整性验证。
+固定快照实际 [native/package.json](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/package.json) 要求 Node.js **24**（验证版本 `24.24.0`）、锁定 pnpm **12.18.0**。开发还涉及固定原生工具链、Electron 45.4.1、Windows SDK/MSVC（VS 2022 C++ Build Tools）、Rust（`1.101.0`）、Python 3.12、项目定义的共享构建产物及完整远端目标模板（详见快照内 [BUILD-zh.md](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/BUILD-zh.md)）。遵循项目锁文件和安全策略，不要为完成构建而跳过完整性验证。
 
 取得上述固定源码和批准的锁定依赖后，实际 package scripts 包括：
 
@@ -232,7 +232,7 @@ pnpm run build:win
 
 - [GitHub Issues](https://github.com/shiqianshengya/orca-super-agent/issues)：说明所用版本、平台、复现步骤、预期结果与实际结果，移除凭据、Cookie、私钥和项目秘密。
 - 不提交未经独立复核的正式接收端身份、签名密钥或能绕过权限边界的修改。超时或未知状态必须保留原失败/去重语义。
-- [固定原生源码快照的 LICENSE](https://github.com/shiqianshengya/orca-super-agent/blob/6b40ccc38f0b0bdb014f6ad294b798050098c0c1/native/LICENSE) 保留上游 MIT License 与 Lovecast Inc. 版权。用户新增原创的 MIT 许可范围以 [LICENSE-SCOPE.md](LICENSE-SCOPE.md)（见 [PR #22](https://github.com/shiqianshengya/orca-super-agent/pull/22)）为准，不替上游或其他第三方重新授权。
+- [固定原生源码快照的 LICENSE](https://github.com/shiqianshengya/orca-super-agent/blob/711b4d016571859f3cd2be917de1c17c7b63e60b/native/LICENSE) 保留上游 MIT License 与 Lovecast Inc. 版权。用户新增原创的 MIT 许可范围以 [LICENSE-SCOPE.md](LICENSE-SCOPE.md)（见 [PR #22](https://github.com/shiqianshengya/orca-super-agent/pull/22)）为准，不替上游或其他第三方重新授权。
 - 上游来源：[stablyai/orca](https://github.com/stablyai/orca)；保留其及第三方组件实际版权、许可和归属，不使用上游身份冒充本项目正式签名。
 - [隐私说明](PRIVACY.md)：实际数据范围、配对和外部适配器以相应文档与授权设置为准。
 
